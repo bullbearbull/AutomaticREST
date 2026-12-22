@@ -8,6 +8,9 @@ requires-python = ">=3.10"
 dependencies = []
 dynamic = ["version"]
 
+[project.scripts]
+automaticrest = "automaticrest.cli:main"
+
 [dependency-groups]
 dev = [
     "mypy>=1.13",

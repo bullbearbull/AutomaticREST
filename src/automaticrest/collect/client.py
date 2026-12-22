@@ -1,4 +1,4 @@
-"""수집기 공통 틀 — API 키 가리기, HTTPS 전송, 호출 간격 제한, JSON 풀기, CSV 저장."""
+"""수집기 공통 틀 — API 키 가리기, 호출 간격 제한, JSON 풀기, CSV 저장."""
 
 from __future__ import annotations
 
@@ -8,13 +8,10 @@ import os
 import re
 import tempfile
 import time
-import urllib.error
 import urllib.parse
-import urllib.request
 import xml.parsers.expat
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from http.client import HTTPMessage
 from pathlib import Path
 from typing import IO, Any, Protocol
 
@@ -39,7 +36,6 @@ MASK = "****"
 _READ_CHUNK_BYTES = 64 * 1024
 #: 짝 없는 서로게이트(U+D800~U+DFFF) — UTF-8로 쓸 수 없어 대체 문자로 바꾼다.
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
-_USER_AGENT = "automaticrest-collect/0.1"
 #: 오류 메시지에 담기는 주소에서 값을 가릴 쿼리 파라미터 이름들.
 SECRET_PARAM_NAMES = ("crtfc_key", "serviceKey", "service_key", "api_key", "apiKey")
 
@@ -50,6 +46,10 @@ class CollectError(Exception):
 
 class MissingApiKeyError(CollectError):
     """직접 준 키도 환경 변수도 없을 때. 메시지에는 환경 변수 이름만 담는다."""
+
+
+class OutboundRequiredError(CollectError):
+    """`transport`로 출구를 받지 않아 요청을 보내지 않았을 때."""
 
 
 class ApiConnectionError(CollectError):
@@ -323,57 +323,20 @@ def reject_dtd_declarations(data: bytes) -> None:
         return
 
 
-class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
-    """리다이렉트를 따라가지 않는 핸들러 — 3xx는 `HTTPError`로 올라온다."""
-
-    def redirect_request(
-        self,
-        req: urllib.request.Request,
-        fp: IO[bytes],
-        code: int,
-        msg: str,
-        headers: HTTPMessage,
-        newurl: str,
-    ) -> urllib.request.Request | None:
-        """어떤 3xx에도 새 요청을 만들지 않는다(`None`)."""
-        return None
-
-
-#: 리다이렉트를 따라가지 않는 오프너. 3xx 응답은 `HTTPError`로 돌아온다.
-_OPENER = urllib.request.build_opener(_NoRedirectHandler())
-
-
 def urllib_transport(
     url: str,
     timeout: float = DEFAULT_TIMEOUT,
     *,
-    max_bytes: int = MAX_RESPONSE_BYTES,
     headers: Mapping[str, str] | None = None,
 ) -> tuple[int, bytes]:
-    """표준 라이브러리로 HTTPS GET을 보내 (상태 코드, 본문)을 돌려준다.
+    """`transport`를 받지 않은 수집기의 기본값. 보내지 않고 `OutboundRequiredError`를 낸다.
 
-    HTTPS가 아닌 주소는 `ValueError`로 거부하고, HTTP 오류는 상태 코드와 본문으로
-    돌려준다. 리다이렉트는 따라가지 않고 3xx 상태 코드로 돌려준다. 연결 실패는
-    `ApiConnectionError`이며, 메시지의 주소에서 키 파라미터 값은 가린다.
-    `headers`는 요청 헤더에 더한다. 성공 응답은 `max_bytes`를 넘으면 오류지만, HTTP 오류
-    응답의 본문은 `max_bytes`와 `MAX_ERROR_BODY_BYTES` 가운데 작은 값까지만 잘라 돌려준다.
+    밖으로 요청을 보내는 것은 `automaticrest.outbound.Outbound`뿐이다.
     """
-    scheme = urllib.parse.urlsplit(url).scheme.lower()
-    if scheme != "https":
-        raise ValueError(f"https 주소만 보낼 수 있습니다(받은 스킴: {scheme or '없음'}).")
-    request_headers = {"User-Agent": _USER_AGENT}
-    if headers is not None:
-        request_headers.update(headers)
-    request = urllib.request.Request(url, headers=request_headers)
-    try:
-        with _OPENER.open(request, timeout=timeout) as response:
-            return int(response.status), read_limited(response, max_bytes)
-    except urllib.error.HTTPError as exc:
-        with exc:
-            return int(exc.code), read_capped(exc, min(max_bytes, MAX_ERROR_BODY_BYTES))
-    except OSError as exc:
-        masked = mask_secret_params(url, SECRET_PARAM_NAMES)
-        raise ApiConnectionError(f"연결하지 못했습니다({type(exc).__name__}): {masked}") from None
+    raise OutboundRequiredError(
+        "출구를 받지 않아 요청을 보내지 않았습니다. "
+        "transport에 automaticrest.outbound.Outbound(연결 이름)를 넘겨 주세요."
+    )
 
 
 class RateLimiter:

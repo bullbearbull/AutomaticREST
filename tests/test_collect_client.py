@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import csv
-import io
 import urllib.error
 import urllib.parse
 import urllib.request
 import xml.parsers.expat
 from collections.abc import Mapping
-from email.message import Message
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +21,6 @@ from automaticrest.collect.client import (
     ApiError,
     ApiKey,
     ApiLimitExceeded,
-    ApiResponseTooLargeError,
     CollectError,
     CsvTooWideError,
     DtdDeclarationError,
@@ -42,7 +39,6 @@ from automaticrest.collect.client import (
     read_int,
     reject_dtd_declarations,
     resolve_api_key,
-    urllib_transport,
     write_rows_csv,
 )
 from automaticrest.collect.spreadsheet import spreadsheet_safe_cell
@@ -68,63 +64,6 @@ MAX_DIGIT_TOKEN = "9" * MAX_INT_DIGITS
 OVER_DIGIT_TOKEN = "9" * (MAX_INT_DIGITS + 1)
 #: 테스트가 줄여 끼우는 쪽 상한.
 SMALL_PAGE_LIMIT = 2
-
-
-class _FakeResponse:
-    """`OpenerDirector`가 돌려주는 응답 대역. 읽은 만큼 본문에서 덜어 낸다."""
-
-    def __init__(self, body: bytes, status: int = 200, *, location: str | None = None) -> None:
-        self._body = body
-        self.status = status
-        self.code = status
-        self.msg = "OK"
-        self.closed = False
-        self._headers = Message()
-        if location is not None:
-            self._headers["Location"] = location
-
-    def read(self, size: int = -1) -> bytes:
-        if size < 0:
-            data, self._body = self._body, b""
-            return data
-        data, self._body = self._body[:size], self._body[size:]
-        return data
-
-    def info(self) -> Message:
-        return self._headers
-
-    def geturl(self) -> str:
-        return ""
-
-    def close(self) -> None:
-        self._body = b""
-        self.closed = True
-
-    def __enter__(self) -> _FakeResponse:
-        return self
-
-    def __exit__(self, exc_type: object, exc: object, traceback: object) -> None:
-        return None
-
-
-class _FakeOpener:
-    """`OpenerDirector.open` 대역 — 정해진 응답을 돌려주거나 오류를 낸다."""
-
-    def __init__(
-        self, *, response: _FakeResponse | None = None, error: Exception | None = None
-    ) -> None:
-        self._response = response
-        self._error = error
-        self.requests: list[str] = []
-        self.request_objects: list[urllib.request.Request] = []
-
-    def open(self, request: urllib.request.Request, timeout: float) -> _FakeResponse:
-        self.requests.append(request.full_url)
-        self.request_objects.append(request)
-        if self._error is not None:
-            raise self._error
-        assert self._response is not None
-        return self._response
 
 
 class _FakeClock:
@@ -201,58 +140,6 @@ def test_mask_secret_params_leaves_urls_without_query_alone() -> None:
     assert mask_secret_params(url, ["crtfc_key"]) == url
 
 
-def test_urllib_transport_rejects_non_https_urls() -> None:
-    with pytest.raises(ValueError) as info:
-        urllib_transport("ftp://example.com/api/list.json")
-    assert "https" in str(info.value)
-
-
-def test_urllib_transport_keeps_the_key_out_of_the_scheme_error() -> None:
-    with pytest.raises(ValueError) as info:
-        urllib_transport(f"ftp://example.com/api/list.json?crtfc_key={TEST_KEY}")
-    assert TEST_KEY not in str(info.value)
-
-
-def test_urllib_transport_returns_body_and_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    opener = _FakeOpener(response=_FakeResponse(b'{"status":"000"}'))
-    monkeypatch.setattr(collect_client, "_OPENER", opener)
-    status, body = urllib_transport("https://example.com/api/company.json", 5.0)
-    assert status == 200
-    assert body == b'{"status":"000"}'
-
-
-def test_urllib_transport_sends_extra_headers(monkeypatch: pytest.MonkeyPatch) -> None:
-    opener = _FakeOpener(response=_FakeResponse(b"{}"))
-    monkeypatch.setattr(collect_client, "_OPENER", opener)
-    urllib_transport("https://example.com/api/list.json", 5.0, headers={"AUTH_KEY": TEST_KEY})
-    request = opener.request_objects[0]
-    assert request.get_header("Auth_key") == TEST_KEY
-    assert request.get_header("User-agent") == "automaticrest-collect/0.1"
-
-
-def test_urllib_transport_sends_only_the_user_agent_without_extra_headers(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    opener = _FakeOpener(response=_FakeResponse(b"{}"))
-    monkeypatch.setattr(collect_client, "_OPENER", opener)
-    urllib_transport("https://example.com/api/list.json", 5.0)
-    assert opener.request_objects[0].header_items() == [("User-agent", "automaticrest-collect/0.1")]
-
-
-def test_urllib_transport_does_not_follow_a_302(monkeypatch: pytest.MonkeyPatch) -> None:
-    requested: list[str] = []
-
-    def fake_https_open(handler: object, request: urllib.request.Request) -> _FakeResponse:
-        requested.append(request.full_url)
-        return _FakeResponse(b"moved body", 302, location="https://example.com/moved")
-
-    monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", fake_https_open)
-    status, body = urllib_transport("https://example.com/api/list.json", 5.0)
-    assert status == 302
-    assert body == b"moved body"
-    assert requested == ["https://example.com/api/list.json"]
-
-
 def test_reject_dtd_declarations_accepts_plain_xml() -> None:
     reject_dtd_declarations(b"<result><status>000</status></result>")
 
@@ -284,39 +171,6 @@ def test_reject_dtd_declarations_rejects_a_doctype(encoding: str) -> None:
     data = xml.encode(encoding)
     with pytest.raises(DtdDeclarationError):
         reject_dtd_declarations(data)
-
-
-def test_urllib_transport_rejects_an_oversized_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    opener = _FakeOpener(response=_FakeResponse(b"x" * 100))
-    monkeypatch.setattr(collect_client, "_OPENER", opener)
-    with pytest.raises(ApiResponseTooLargeError):
-        urllib_transport("https://example.com/api/corpCode.xml", 5.0, max_bytes=10)
-
-
-def test_urllib_transport_returns_http_error_status(monkeypatch: pytest.MonkeyPatch) -> None:
-    error = urllib.error.HTTPError(
-        "https://example.com/api/company.json",
-        500,
-        "server error",
-        Message(),
-        io.BytesIO(b'{"status":"900"}'),
-    )
-    monkeypatch.setattr(collect_client, "_OPENER", _FakeOpener(error=error))
-    status, body = urllib_transport("https://example.com/api/company.json", 5.0)
-    assert status == 500
-    assert body == b'{"status":"900"}'
-
-
-def test_urllib_transport_masks_the_key_in_connection_errors(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    opener = _FakeOpener(error=urllib.error.URLError("connection refused"))
-    monkeypatch.setattr(collect_client, "_OPENER", opener)
-    url = f"https://opendart.fss.or.kr/api/list.json?crtfc_key={TEST_KEY}"
-    with pytest.raises(ApiConnectionError) as info:
-        urllib_transport(url, 5.0)
-    assert TEST_KEY not in str(info.value)
-    assert "crtfc_key=****" in str(info.value)
 
 
 def test_rate_limiter_waits_between_calls() -> None:
@@ -538,27 +392,6 @@ def test_read_capped_rejects_a_bad_limit(limit: object) -> None:
     stream = _RecordingStream(SHORT_BODY)
     with pytest.raises(ValueError):
         read_capped(stream, limit)  # type: ignore[arg-type]
-
-
-def test_urllib_transport_caps_a_large_error_body(monkeypatch: pytest.MonkeyPatch) -> None:
-    url = "https://example.com/api/list.json"
-    body = b"x" * (collect_client.MAX_ERROR_BODY_BYTES + 10)
-    error = urllib.error.HTTPError(url, 429, "too many requests", Message(), io.BytesIO(body))
-    monkeypatch.setattr(collect_client, "_OPENER", _FakeOpener(error=error))
-    status, received = urllib_transport(url, 5.0)
-    assert status == 429
-    assert len(received) == collect_client.MAX_ERROR_BODY_BYTES
-
-
-def test_urllib_transport_caps_an_error_body_to_the_smaller_limit(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    url = "https://example.com/api/list.json"
-    error = urllib.error.HTTPError(url, 429, "too many requests", Message(), io.BytesIO(b"abcdef"))
-    monkeypatch.setattr(collect_client, "_OPENER", _FakeOpener(error=error))
-    status, received = urllib_transport(url, 5.0, max_bytes=4)
-    assert status == 429
-    assert received == EXACT_BODY
 
 
 @pytest.mark.parametrize(

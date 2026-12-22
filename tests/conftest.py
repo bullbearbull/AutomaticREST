@@ -4,11 +4,22 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterator
+from pathlib import Path
 
 import pytest
 
+from automaticrest.settings import HOME_ENV_VAR
+
 #: 기본 정수 자릿수 제한 — 5,000자리 정수가 풀리지 않는 값.
 INT_DIGIT_LIMIT = 4300
+
+
+@pytest.fixture(autouse=True)
+def fresh_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """설정 폴더를 테스트마다 새 폴더로 바꾼다. 갓 설치한 상태와 같고, 실제 설정은 쓰지 않는다."""
+    home = tmp_path / "automaticrest-home"
+    monkeypatch.setenv(HOME_ENV_VAR, str(home))
+    return home
 
 
 @pytest.fixture
