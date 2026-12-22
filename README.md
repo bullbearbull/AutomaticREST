@@ -2,6 +2,33 @@
 
 외부 API에서 데이터를 가져와 저장하는 파이썬 패키지입니다. 지금은 개발 초기이고, 아직 배포한 버전이 없습니다.
 
+## 지원하는 API
+
+모듈은 모두 `automaticrest.collect.presets` 아래에 있습니다. API 키는 함수에 직접 주거나 환경 변수로 줍니다.
+
+| 서비스 | 모으는 것 | 모듈 | 키 환경 변수 |
+| -- | -- | -- | -- |
+| [공공데이터포털](https://www.data.go.kr) | 아파트 매매 실거래가 | `apt_trade` | `AUTOMATICREST_DATA_GO_KR_API_KEY` |
+| [공공데이터포털](https://www.data.go.kr) | 기상청 단기예보 | `kma_forecast` | `AUTOMATICREST_DATA_GO_KR_API_KEY` |
+| [한국은행 ECOS](https://ecos.bok.or.kr) | 경제통계 | `ecos` | `AUTOMATICREST_ECOS_API_KEY` |
+| [금융감독원 금융상품 비교공시](https://finlife.fss.or.kr) | 금융상품 | `finlife` | `AUTOMATICREST_FINLIFE_AUTH_KEY` |
+| [FRED](https://fred.stlouisfed.org) | 미국 경제 지표 | `fred` | `AUTOMATICREST_FRED_API_KEY` |
+| [KOSIS](https://kosis.kr) | 국가통계 | `kosis` | `AUTOMATICREST_KOSIS_API_KEY` |
+| [KRX](https://openapi.krx.co.kr) | 한국거래소 시세와 지수 등 31종 | `krx` | `AUTOMATICREST_KRX_AUTH_KEY` |
+| [국가법령정보](https://open.law.go.kr) | 법령, 판례, 행정규칙, 자치법규, 법령해석례 목록 | `law_go_kr` | `AUTOMATICREST_LAW_OC` |
+| [OpenDART](https://opendart.fss.or.kr) | 기업 개황, 공시 목록, 재무제표 | `opendart` | `AUTOMATICREST_OPENDART_API_KEY` |
+| [세계은행](https://data.worldbank.org) | 나라별 지표 | `worldbank` | 필요 없음 |
+
+결과는 CSV 파일로 저장합니다. 키가 필요 없는 세계은행을 예로 들면 이렇게 씁니다.
+
+```python
+from pathlib import Path
+
+from automaticrest.collect.presets.worldbank import collect_worldbank
+
+path = collect_worldbank(Path("out"), "SP.POP.TOTL", "KOR", date="2015:2024")
+```
+
 ## 개발 환경
 
 Python 3.10 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다.
