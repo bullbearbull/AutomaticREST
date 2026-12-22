@@ -6,7 +6,7 @@ import datetime
 import re
 import urllib.parse
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -14,13 +14,13 @@ from automaticrest.collect.client import (
     ApiError,
     ApiKey,
     ApiLimitExceeded,
-    CollectError,
     RateLimiter,
     Transport,
     check_page_echo,
     check_page_limit,
     decode_json_object,
-    mask_secret_in_error,
+    mask_secret_in_rows,
+    masked_errors,
     read_int,
     resolve_api_key,
     urllib_transport,
@@ -181,13 +181,12 @@ class FredClient:
         return _pages(fetch, limit)
 
     def _fetch(self, url: str, row_key: str) -> _Page:
-        """한 쪽을 요청하고, 오류의 글에서 키 값을 가린다."""
-        try:
+        """한 쪽을 요청하고, 오류의 글과 받은 행에서 키 값을 가린다."""
+        with masked_errors(self._api_key.secret):
             self._limiter.wait()
             status, body = self._transport(url, self._timeout)
-            return _page_from_body(body, status, row_key)
-        except CollectError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
+            page = _page_from_body(body, status, row_key)
+        return replace(page, rows=mask_secret_in_rows(page.rows, self._api_key.secret))
 
 
 def collect_fred(

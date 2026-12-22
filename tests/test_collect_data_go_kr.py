@@ -448,12 +448,44 @@ def test_get_items_rejects_a_bad_max_pages() -> None:
 
 
 def test_errors_keep_the_key_out() -> None:
-    transport = FakeTransport([(200, GATEWAY_XML.encode("utf-8"))])
+    text = "등록되지 않은 서비스 키"
+    body = GATEWAY_XML.replace(text, f"{text}: {TEST_KEY}")
+    transport = FakeTransport([(200, body.encode("utf-8"))])
     client = _client(transport)
     with pytest.raises(ApiError) as info:
         client.get_items(PATH, {})
     assert TEST_KEY not in str(info.value)
     assert TEST_KEY not in repr(info.value)
+    assert info.value.message == f"{text}: ****"
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/1234567/Sample Service",
+        "/1234567/Sample#Service",
+        "/1234567/Sample?a=b",
+        "/1234567/Sample\n",
+        "/1234567/Sample\x7f",
+        "/1234567/가나다",
+        "1234567/SampleService",
+        "@example.com/SampleService",
+        "",
+    ],
+)
+def test_get_items_rejects_a_path_that_is_not_a_plain_url_path(path: str) -> None:
+    transport = FakeTransport([(200, _json_page([], 0))])
+    with pytest.raises(ValueError) as info:
+        _client(transport).get_items(path, {})
+    assert TEST_KEY not in str(info.value)
+    assert transport.urls == []
+
+
+@pytest.mark.parametrize("path", [PATH, "/1360000/Sample_2.0/getSample", "/a/%EA%B0%80~b-c"])
+def test_get_items_sends_a_plain_url_path_as_it_is(path: str) -> None:
+    transport = FakeTransport([(200, _json_page([], 0))])
+    _client(transport).get_items(path, {})
+    assert urllib.parse.urlsplit(transport.urls[0]).path == path
 
 
 #: 잘린 JSON 본문 — 같은 오류가 나는지 견주는 기준.

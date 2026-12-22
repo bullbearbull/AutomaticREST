@@ -29,6 +29,8 @@ from automaticrest.collect.presets.worldbank import collect_worldbank
 path = collect_worldbank(Path("out"), "SP.POP.TOTL", "KOR", date="2015:2024")
 ```
 
+오류 글이나 받은 데이터에 API 키가 들어 있으면 그 자리를 `****`로 가립니다. 받은 링크에 키가 들어 있을 때도 같으므로, 그 링크를 열 때는 키를 다시 넣어야 합니다.
+
 ## 개발 환경
 
 Python 3.10 이상과 [uv](https://docs.astral.sh/uv/)가 필요합니다.
