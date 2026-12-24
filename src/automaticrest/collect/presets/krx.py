@@ -1,4 +1,7 @@
-"""KRX 일별 매매정보 프리셋 — 지수·주식·채권·파생·일반상품·ESG 시세 수집."""
+"""KRX 일별 매매정보 프리셋 — 지수·주식·채권·파생·일반상품·ESG 시세 수집.
+
+이용약관에 따라 비상업적인 목적으로만 쓸 수 있고, 받은 정보를 제3자에게 제공할 수 없다.
+"""
 
 from __future__ import annotations
 
@@ -159,6 +162,11 @@ def collect_krx(
     rows = client.daily(name, start) if end is None else client.period(name, start, end)
     file_name = f"krx_{name.replace('/', '_')}.csv"
     return write_rows_csv(rows, Path(out_dir) / file_name)
+
+
+def weekdays(start: str, end: str) -> list[str]:
+    """`start`부터 `end`까지(양 끝 포함) 토·일을 뺀 날짜를 `YYYYMMDD`로 돌려준다."""
+    return [_date_token(day) for day in _period_days(_check_date(start), _check_date(end))]
 
 
 def _check_key(key: ApiKey) -> ApiKey:

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import urllib.parse
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
 from automaticrest.audit import AuditLog, AuditLogError
+from automaticrest.collect.client import MASK, ApiKey
 from automaticrest.collect.presets import (
     data_go_kr,
     ecos,
@@ -28,6 +29,10 @@ class Connection:
 
     API 키를 주소에 싣는 서비스는 그 자리를 적어 둔다. 조건에 실으면 `key_param`이 그 이름이고,
     경로에 실으면 `key_segment`가 경로를 `/`로 나눈 조각의 번호다(맨 앞의 빈 조각이 0번).
+
+    `key_env`는 키를 읽는 환경 변수이고, 없으면 키가 필요 없는 서비스다. `client`는 키를 받아
+    프리셋의 클라이언트를 만들며, 키의 모양이 틀리면 `ValueError`를 낸다. `key_hidden`이 참이면
+    키의 끝 4자리도 보여 주지 않는다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
     """
 
     name: str
@@ -35,6 +40,14 @@ class Connection:
     host: str
     key_param: str | None = None
     key_segment: int | None = None
+    key_env: str | None = None
+    client: Callable[[str], object] | None = None
+    key_hidden: bool = False
+    terms: str = ""
+
+    def masked(self, key: ApiKey) -> str:
+        """키를 화면에 보여 줄 모양 — 끝 4자리나 `****`."""
+        return MASK if self.key_hidden else key.masked()
 
 
 def _connection(
@@ -44,10 +57,14 @@ def _connection(
     *,
     key_param: str | None = None,
     key_segment: int | None = None,
+    key_env: str | None = None,
+    client: Callable[[str], object] | None = None,
+    key_hidden: bool = False,
+    terms: str = "",
 ) -> Connection:
     """프리셋의 기본 주소에서 호스트를 꺼내 연결을 만든다."""
     host = urllib.parse.urlsplit(base_url).netloc
-    return Connection(name, title, host, key_param, key_segment)
+    return Connection(name, title, host, key_param, key_segment, key_env, client, key_hidden, terms)
 
 
 #: 연결 이름(프리셋의 `SERVICE`)으로 찾는 전체 목록.
@@ -59,24 +76,84 @@ CONNECTIONS: Mapping[str, Connection] = {
             "공공데이터포털",
             data_go_kr.BASE_URL,
             key_param=data_go_kr.KEY_PARAM,
+            key_env=data_go_kr.KEY_ENV_VAR,
+            client=data_go_kr.DataGoKrClient,
+            terms="데이터마다 이용허락범위가 다릅니다. 기상청 단기예보는 출처를 표시해야 합니다.",
         ),
         # /api/<서비스>/<키>/json/kr/…
-        _connection(ecos.SERVICE, "한국은행 ECOS", ecos.BASE_URL, key_segment=3),
+        _connection(
+            ecos.SERVICE,
+            "한국은행 ECOS",
+            ecos.BASE_URL,
+            key_segment=3,
+            key_env=ecos.KEY_ENV_VAR,
+            client=ecos.EcosClient,
+            terms="출처를 표시해야 합니다. 한국은행이 아닌 기관이 만든 통계는 상업적으로 쓰려면 "
+            "그 기관의 승인을 받아야 합니다.",
+        ),
         _connection(
             finlife.SERVICE,
             "금융감독원 금융상품 비교공시",
             finlife.BASE_URL,
             key_param=finlife.KEY_PARAM,
+            key_env=finlife.KEY_ENV_VAR,
+            client=finlife.FinlifeClient,
+            terms="이용약관이 받은 정보를 복제하거나 저장하거나 전송하는 것을 금지합니다. "
+            "모으기 전에 약관을 확인하세요.",
         ),
-        _connection(fred.SERVICE, "FRED", fred.BASE_URL, key_param=fred.KEY_PARAM),
-        _connection(kosis.SERVICE, "KOSIS", kosis.BASE_URL, key_param=kosis.KEY_PARAM),
-        # 키를 요청 헤더로 보내므로 주소에는 키의 자리가 없다.
-        _connection(krx.SERVICE, "KRX", krx.BASE_URL),
         _connection(
-            law_go_kr.SERVICE, "국가법령정보", law_go_kr.BASE_URL, key_param=law_go_kr.KEY_PARAM
+            fred.SERVICE,
+            "FRED",
+            fred.BASE_URL,
+            key_param=fred.KEY_PARAM,
+            key_env=fred.KEY_ENV_VAR,
+            client=fred.FredClient,
+            terms="이용약관이 받은 데이터를 저장하거나 데이터베이스에 넣는 것을 제한합니다. "
+            "모으기 전에 약관을 확인하세요.",
         ),
-        _connection(opendart.SERVICE, "OpenDART", opendart.BASE_URL, key_param=opendart.KEY_PARAM),
-        _connection(worldbank.SERVICE, "세계은행", worldbank.BASE_URL),
+        _connection(
+            kosis.SERVICE,
+            "KOSIS",
+            kosis.BASE_URL,
+            key_param=kosis.KEY_PARAM,
+            key_env=kosis.KEY_ENV_VAR,
+            client=kosis.KosisClient,
+            terms="출처를 표시해야 하고, 받은 그대로 제3자에게 유료로 제공할 수 없습니다.",
+        ),
+        # 키를 요청 헤더로 보내므로 주소에는 키의 자리가 없다.
+        _connection(
+            krx.SERVICE,
+            "KRX",
+            krx.BASE_URL,
+            key_env=krx.KEY_ENV_VAR,
+            client=krx.KrxClient,
+            terms="비상업적인 목적으로만 쓸 수 있고, 제3자에게 제공할 수 없습니다. "
+            "API마다 이용 승인을 받아야 합니다.",
+        ),
+        _connection(
+            law_go_kr.SERVICE,
+            "국가법령정보",
+            law_go_kr.BASE_URL,
+            key_param=law_go_kr.KEY_PARAM,
+            key_env=law_go_kr.KEY_ENV_VAR,
+            client=law_go_kr.LawClient,
+            key_hidden=True,
+            terms="출처를 표시해야 합니다. 요청을 보내는 IP나 도메인을 등록해야 합니다.",
+        ),
+        _connection(
+            opendart.SERVICE,
+            "OpenDART",
+            opendart.BASE_URL,
+            key_param=opendart.KEY_PARAM,
+            key_env=opendart.KEY_ENV_VAR,
+            client=opendart.OpenDartClient,
+        ),
+        _connection(
+            worldbank.SERVICE,
+            "세계은행",
+            worldbank.BASE_URL,
+            terms="기본 이용허락은 CC BY 4.0이고, 출처를 표시해야 합니다.",
+        ),
     )
 }
 

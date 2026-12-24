@@ -334,7 +334,7 @@ def test_send_sends_extra_headers(monkeypatch: pytest.MonkeyPatch) -> None:
     _send("https://example.com/api/list.json", 5.0, host=HOST, headers={"AUTH_KEY": TEST_KEY})
     request = opener.request_objects[0]
     assert request.get_header("Auth_key") == TEST_KEY
-    assert request.get_header("User-agent") == "automaticrest-collect/0.1"
+    assert request.get_header("User-agent") == f"automaticrest/{automaticrest.__version__}"
 
 
 def test_send_sends_only_the_user_agent_without_extra_headers(
@@ -343,7 +343,9 @@ def test_send_sends_only_the_user_agent_without_extra_headers(
     opener = _FakeOpener(response=_FakeResponse(b"{}"))
     monkeypatch.setattr(outbound, "_OPENER", opener)
     _send("https://example.com/api/list.json", 5.0, host=HOST)
-    assert opener.request_objects[0].header_items() == [("User-agent", "automaticrest-collect/0.1")]
+    assert opener.request_objects[0].header_items() == [
+        ("User-agent", f"automaticrest/{automaticrest.__version__}")
+    ]
 
 
 def test_send_does_not_follow_a_302(monkeypatch: pytest.MonkeyPatch) -> None:

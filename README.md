@@ -1,29 +1,143 @@
 # AutomaticREST
 
-외부 API에서 데이터를 가져와 저장하는 파이썬 패키지입니다. 지금은 개발 초기이고, 아직 배포한 버전이 없습니다.
+외부 API에서 데이터를 가져와 저장하는 파이썬 패키지입니다. 명령으로도, 파이썬에서도 쓸 수 있습니다. 지금은 개발 초기이고, 아직 배포한 버전이 없습니다.
+
+## 시작하기
+
+세계은행은 API 키 없이 쓸 수 있습니다. 인구를 모아 CSV로 내보내면 이렇습니다.
+
+```bash
+automaticrest connection enable worldbank
+automaticrest collect worldbank_data --indicators SP.POP.TOTL --countries KOR --date 2015:2024
+automaticrest data export worldbank_data out/population.csv
+```
+
+키가 필요한 서비스는 [키를 한 번 넣은 뒤](#api-키) 같은 방법으로 씁니다.
+
+```bash
+automaticrest key set ecos
+automaticrest connection enable ecos
+automaticrest collect ecos_key_statistic
+```
 
 ## 지원하는 API
 
-모듈은 모두 `automaticrest.collect.presets` 아래에 있습니다. API 키는 함수에 직접 주거나 환경 변수로 줍니다.
-
-| 서비스 | 모으는 것 | 모듈 | 키 환경 변수 |
+| 서비스 | 연결 이름 | 모으는 것 | 키 환경 변수 |
 | -- | -- | -- | -- |
-| [공공데이터포털](https://www.data.go.kr) | 아파트 매매 실거래가 | `apt_trade` | `AUTOMATICREST_DATA_GO_KR_API_KEY` |
-| [공공데이터포털](https://www.data.go.kr) | 기상청 단기예보 | `kma_forecast` | `AUTOMATICREST_DATA_GO_KR_API_KEY` |
-| [한국은행 ECOS](https://ecos.bok.or.kr) | 경제통계 | `ecos` | `AUTOMATICREST_ECOS_API_KEY` |
-| [금융감독원 금융상품 비교공시](https://finlife.fss.or.kr) | 금융상품 | `finlife` | `AUTOMATICREST_FINLIFE_AUTH_KEY` |
-| [FRED](https://fred.stlouisfed.org) | 미국 경제 지표 | `fred` | `AUTOMATICREST_FRED_API_KEY` |
-| [KOSIS](https://kosis.kr) | 국가통계 | `kosis` | `AUTOMATICREST_KOSIS_API_KEY` |
-| [KRX](https://openapi.krx.co.kr) | 한국거래소 시세와 지수 등 31종 | `krx` | `AUTOMATICREST_KRX_AUTH_KEY` |
-| [국가법령정보](https://open.law.go.kr) | 법령, 판례, 행정규칙, 자치법규, 법령해석례 목록 | `law_go_kr` | `AUTOMATICREST_LAW_OC` |
-| [OpenDART](https://opendart.fss.or.kr) | 기업 개황, 공시 목록, 재무제표 | `opendart` | `AUTOMATICREST_OPENDART_API_KEY` |
-| [세계은행](https://data.worldbank.org) | 나라별 지표 | `worldbank` | 필요 없음 |
+| [공공데이터포털](https://www.data.go.kr) | `data.go.kr` | 아파트 매매 실거래가, 기상청 단기예보 | `AUTOMATICREST_DATA_GO_KR_API_KEY` |
+| [한국은행 ECOS](https://ecos.bok.or.kr) | `ecos` | 경제통계 | `AUTOMATICREST_ECOS_API_KEY` |
+| [금융감독원 금융상품 비교공시](https://finlife.fss.or.kr) | `finlife` | 금융상품 | `AUTOMATICREST_FINLIFE_AUTH_KEY` |
+| [FRED](https://fred.stlouisfed.org) | `fred` | 미국 경제 지표 | `AUTOMATICREST_FRED_API_KEY` |
+| [KOSIS](https://kosis.kr) | `kosis` | 국가통계 | `AUTOMATICREST_KOSIS_API_KEY` |
+| [KRX](https://openapi.krx.co.kr) | `krx` | 한국거래소 시세와 지수 등 31종 | `AUTOMATICREST_KRX_AUTH_KEY` |
+| [국가법령정보](https://open.law.go.kr) | `law` | 법령, 판례, 행정규칙, 자치법규, 법령해석례 목록 | `AUTOMATICREST_LAW_OC` |
+| [OpenDART](https://opendart.fss.or.kr) | `opendart` | 기업 개황, 공시 목록, 재무제표 | `AUTOMATICREST_OPENDART_API_KEY` |
+| [세계은행](https://data.worldbank.org) | `worldbank` | 나라별 지표 | 필요 없음 |
 
-결과는 CSV 파일로 저장합니다. 세계은행의 지표 값은 [데이터베이스에 쌓을](#데이터베이스에-쌓기) 수도 있습니다. 요청은 [켠 연결](#연결-켜고-끄기)로만 나갑니다. 키가 필요 없는 세계은행을 예로 들면, 연결을 켠 뒤 이렇게 씁니다.
+### 이용 조건
+
+데이터를 쓸 때는 서비스마다 정한 조건을 따라야 합니다. 모으기 전에 확인하세요. 아래는 2026년 12월에 확인한 것 가운데 눈에 띄는 것입니다.
+
+* [KRX](https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO002.jsp): 비상업적인 목적으로만 쓸 수 있고, 받은 정보를 제3자에게 제공할 수 없습니다. API마다 이용 승인을 받아야 합니다.
+* [FRED](https://fred.stlouisfed.org/legal/): API로 받은 데이터를 저장하거나 데이터베이스에 넣는 것을 제한합니다.
+* [금융감독원 금융상품 비교공시](https://finlife.fss.or.kr/finlife/api/finlifeApiKey/list.do?menuNo=700034): 받은 정보를 복제하거나 저장하거나 전송하는 것을 금지합니다.
+* [KOSIS](https://kosis.kr/serviceInfo/applicationClause.do): 출처를 표시해야 하고, 받은 그대로 제3자에게 유료로 제공할 수 없습니다.
+* [한국은행 ECOS](https://ecos.bok.or.kr) (첫 화면 아래의 통계정보이용지침): 출처를 표시해야 합니다. 한국은행이 아닌 기관이 만든 통계는 상업적으로 쓰려면 그 기관의 승인을 받아야 합니다.
+* [국가법령정보](https://open.law.go.kr/LSO/information/guide.do): 출처를 표시해야 합니다. 요청을 보내는 IP나 도메인을 등록해야 합니다.
+* 공공데이터포털: 데이터마다 이용허락범위가 다릅니다. [기상청 단기예보](https://www.data.go.kr/data/15084084/openapi.do)는 출처를 표시해야 합니다.
+* [세계은행](https://datacatalog.worldbank.org/public-licenses): 기본 이용허락은 CC BY 4.0이고, 출처를 표시해야 합니다.
+
+## API 키
+
+키는 한 번 넣어 두면 다음부터 물어보지 않습니다.
+
+```bash
+automaticrest key set ecos
+automaticrest key status
+automaticrest key remove ecos
+```
+
+* `key set`은 터미널에서 키를 물어봅니다. 입력하는 키는 화면에 나오지 않고, 명령의 인자로는 받지 않습니다.
+* 위 표의 환경 변수로도 줄 수 있습니다. 둘 다 있으면 환경 변수를 먼저 씁니다.
+* 화면에는 끝 4자리만 보여 줍니다. 국가법령정보의 `OC`는 모두 가립니다.
+* 키는 [설정 폴더](#설정-폴더)의 `config/keys`에 연결마다 파일 하나로 저장합니다. macOS와 Linux에서는 내 계정만 읽을 수 있는 권한으로 만듭니다. 이 폴더는 다른 사람에게 보내거나 인터넷에 올리지 마세요.
+* 오류 글이나 받은 데이터에 키가 들어 있으면 그 자리를 `****`로 가립니다. 받은 링크에 키가 들어 있을 때도 같으므로, 그 링크를 열 때는 키를 다시 넣어야 합니다.
+
+## 데이터 모으기
+
+모을 수 있는 데이터셋과 조건은 명령으로 봅니다.
+
+```bash
+automaticrest dataset list
+automaticrest dataset list --connection kosis
+automaticrest dataset describe apt_trade
+```
+
+`dataset describe`가 알려 주는 조건을 옵션으로 줍니다.
+
+```bash
+automaticrest collect apt_trade --lawd-cds 11110 11140 --deal-ymds 202411 202412
+automaticrest collect ecos_statistic --stat-code 722Y001 --cycle M --start 202401 --end 202412
+automaticrest collect opendart_financial_statement --corp-codes 00126380 --bsns-years 2023 2024
+```
+
+* 수집은 조각으로 나누어 받습니다. 지역과 달, 회사와 사업연도, 날짜 같은 것 하나가 조각 하나이고, 조각마다 한 번에 저장합니다. 도중에 끊기면 그 전에 끝난 조각만 남습니다.
+* 같은 수집을 다시 실행하면 처음부터 받습니다. 같은 행이 두 번 들어가지는 않습니다.
+* 조건이 틀리면 요청을 보내지 않고 알려 줍니다.
+
+## 모은 데이터
+
+```bash
+automaticrest run show
+automaticrest data show apt_trade --limit 10
+automaticrest data export apt_trade out/apt_trade.csv
+```
+
+* 데이터는 [설정 폴더](#설정-폴더)의 `data/data.sqlite3`에 데이터셋마다 표 하나로 들어갑니다. SQLite 파일 하나이고, 따로 설치할 것은 없습니다.
+* 다시 받은 값이 달라졌으면 새 값으로 바꾸고, 옛 값은 `replaced_rows` 표에 남깁니다.
+* 아파트 매매 실거래가처럼 행마다 번호가 없는 데이터는 지역과 달 같은 묶음을 통째로 견줍니다. 다시 받은 묶음에 없는 행은 빼서 `replaced_rows`에 남깁니다. 받은 행이 하나도 없으면 저장해 둔 행을 그대로 둡니다.
+* 값은 모두 글자로 저장합니다. 숫자로 견주거나 계산할 때는 `CAST(value AS REAL)`처럼 바꿔서 씁니다.
+* 언제 어떤 조건으로 모았는지는 `runs` 표(수집)와 `pieces` 표(끝난 조각)에 남고, `run show`로 봅니다.
+* `data export`는 이미 있는 파일을 바꾸지 않습니다. 바꾸려면 `--overwrite`를 줍니다.
+
+## 다른 프로그램에서 쓰기
+
+모든 명령에 `--json`을 줄 수 있습니다. 결과는 JSON 하나로 표준 출력에, 진행 상황은 표준 오류에 씁니다.
+
+```json
+{"ok": true, "run_id": "run_…", "dataset": "worldbank_data", "piece_count": 1, "received": 10, "added": 10, "changed": 0, "unchanged": 0, "removed": 0}
+{"ok": false, "error": {"name": "ConnectionDisabledError", "message": "…"}}
+```
+
+| 종료 코드 | 뜻 |
+| -- | -- |
+| 0 | 성공 |
+| 1 | 실패(서비스의 오류, 저장 오류, 사람이 하지 않기로 함) |
+| 2 | 명령이나 조건이 틀림 |
+| 3 | 연결이 꺼져 있음 |
+| 4 | API 키가 없음 |
+| 5 | 서비스가 요청 한도를 넘었다고 답함 |
+| 130 | 실행하는 도중에 멈춤 |
+
+파이썬에서는 이렇게 씁니다.
 
 ```python
 from pathlib import Path
 
+from automaticrest.catalog import CATALOG
+from automaticrest.load import DataStore
+from automaticrest.runner import collect
+
+population = CATALOG["worldbank_data"]
+result = collect(population.plan({"indicators": ["SP.POP.TOTL"], "countries": ["KOR"]}))
+print(result.loaded)
+
+DataStore().export_csv(population.dataset, Path("out/population.csv"))
+```
+
+데이터베이스에 넣지 않고 CSV로 바로 받으려면 `automaticrest.collect.presets` 아래의 모듈을 씁니다.
+
+```python
 from automaticrest.collect.presets.worldbank import collect_worldbank
 from automaticrest.outbound import Outbound
 
@@ -36,33 +150,7 @@ path = collect_worldbank(
 )
 ```
 
-`transport`에는 그 서비스의 연결 이름으로 만든 `Outbound`를 넘깁니다. 넘기지 않으면 요청을 보내지 않고 오류를 냅니다.
-
-오류 글이나 받은 데이터에 API 키가 들어 있으면 그 자리를 `****`로 가립니다. 받은 링크에 키가 들어 있을 때도 같으므로, 그 링크를 열 때는 키를 다시 넣어야 합니다.
-
-## 데이터베이스에 쌓기
-
-세계은행의 나라별 지표 값은 이 PC의 SQLite 파일 하나에 쌓을 수 있습니다. 따로 설치할 것은 없습니다.
-
-```python
-from pathlib import Path
-
-from automaticrest.datasets import WORLDBANK_DATA, worldbank_data
-from automaticrest.load import DataStore
-from automaticrest.runner import collect
-
-result = collect(worldbank_data(["SP.POP.TOTL", "NY.GDP.MKTP.CD"], "KOR", date="2015:2024"))
-print(result.loaded)
-
-DataStore().export_csv(WORLDBANK_DATA, Path("out/worldbank_data.csv"))
-```
-
-* 데이터는 [설정 폴더](#설정-폴더)의 `data/data.sqlite3`에 `worldbank_data` 표로 들어갑니다. `export_csv`는 이 표를 CSV로 내보냅니다.
-* 같은 수집을 다시 실행해도 같은 행이 두 번 들어가지 않습니다. 출처, 지표, 나라, 시점이 같으면 같은 행입니다.
-* 다시 받은 값이 달라졌으면 새 값으로 바꾸고, 옛 값은 `replaced_rows` 표에 남깁니다.
-* 지표 하나의 행을 한 번에 저장합니다. 도중에 끊기면 그 전에 끝난 지표만 남습니다.
-* 값은 모두 글자로 저장합니다. 숫자로 견주거나 계산할 때는 `CAST(value AS REAL)`처럼 바꿔서 씁니다.
-* 언제 어떤 조건으로 모았는지는 `runs` 표(수집)와 `pieces` 표(끝난 지표)에 남습니다.
+`transport`에는 그 서비스의 연결 이름으로 만든 `Outbound`를 넘깁니다. 넘기지 않으면 요청을 보내지 않고 오류를 냅니다. 키가 필요한 모듈은 키를 함수의 인자로 받거나 환경 변수에서 읽습니다. `key set`으로 넣은 키는 읽지 않습니다.
 
 ## 연결 켜고 끄기
 
@@ -82,7 +170,7 @@ automaticrest connection disable worldbank
 
 ## 감사 로그
 
-밖으로 나간 요청과 연결을 켜고 끈 일을 감사 로그에 남깁니다.
+밖으로 나간 요청, 연결을 켜고 끈 일, API 키를 넣고 지운 일을 감사 로그에 남깁니다.
 
 ```bash
 automaticrest audit show
@@ -92,9 +180,9 @@ automaticrest audit verify
 
 * 요청마다 보내기 전에 한 번, 끝난 뒤에 한 번 기록합니다. 실패한 요청과 꺼진 연결이라 막은 요청도 남습니다.
 * 시각, 연결, 호스트, 결과, HTTP 상태, 크기, 걸린 시간, 실행한 계정을 적습니다. 실패한 요청에는 오류의 종류를 적습니다.
-* 데이터베이스에 쌓는 수집의 요청에는 데이터셋 이름, 수집 번호, 조각 번호도 적습니다. `runs`와 `pieces` 표의 번호와 같습니다.
+* 명령이나 `collect()`로 모을 때의 요청에는 데이터셋 이름, 수집 번호, 조각 번호도 적습니다. `runs`와 `pieces` 표의 번호와 같습니다.
 * API 키, 요청 주소와 조건, 받은 내용은 적지 않습니다. 요청 내용은 해시로만 남습니다.
-* 기록을 남기지 못하면 요청을 보내지 않고 `AuditLogError`를 냅니다. 연결도 켜지지 않습니다. 끄는 것은 기록을 남기지 못해도 됩니다.
+* 기록을 남기지 못하면 요청을 보내지 않고 `AuditLogError`를 냅니다. 연결도 켜지지 않고 키도 바뀌지 않습니다. 연결을 끄고 키를 지우는 것은 기록을 남기지 못해도 됩니다.
 * 기록은 더하기만 합니다. 고치거나 지우는 기능은 없습니다.
 * `audit show`는 마지막 기록 20개를 보여 줍니다. 로그를 본 일도 기록에 남습니다.
 * `audit verify`는 기록이 빠지거나 바뀌지 않았는지 검사합니다. 문제가 있거나 확인할 수 없으면 종료 코드가 1입니다.

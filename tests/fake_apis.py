@@ -1,0 +1,232 @@
+"""아홉 서비스의 대역 — 요청에 맞는 모양의 응답을 돌려주고, 받은 키를 되돌려준다.
+
+네트워크와 실제 키는 쓰지 않는다. 테스트가 `automaticrest.outbound._OPENER`에 끼운다.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import urllib.error
+import urllib.parse
+import urllib.request
+import zipfile
+from collections.abc import Callable, Mapping
+from email.message import Message
+from typing import Any
+from xml.sax.saxutils import escape
+
+from automaticrest.collect.presets import krx
+
+Query = Mapping[str, str]
+
+
+class FakeResponse(io.BytesIO):
+    """`OpenerDirector`가 돌려주는 응답 대역."""
+
+    status = 200
+
+
+class FakeApis:
+    """`OpenerDirector.open` 대역 — 서비스마다 정상 응답이나 오류 응답을 돌려준다.
+
+    응답에는 요청 주소와 요청에 실린 키를 되돌려 넣는다. `failing`이 참이면 서비스마다의
+    오류 응답을, `status`가 200이 아니면 HTTP 오류를 돌려준다.
+    """
+
+    def __init__(self) -> None:
+        self.failing = False
+        self.status = 200
+        #: 연결하지 못하게 할 때 낼 오류를 만드는 함수. 주소와 키가 든 글을 받는다.
+        self.error: Callable[[str], BaseException] | None = None
+        self.requests: list[urllib.request.Request] = []
+        self.keys: list[str] = []
+
+    def open(self, request: urllib.request.Request, timeout: float) -> FakeResponse:
+        """요청을 적어 두고 준비한 응답을 돌려준다."""
+        self.requests.append(request)
+        parts = urllib.parse.urlsplit(request.full_url)
+        query = dict(urllib.parse.parse_qsl(parts.query, keep_blank_values=True))
+        key = _sent_key(request, parts.path, query)
+        self.keys.append(key)
+        note = f"{request.full_url} 원문 {key} 인코딩 {urllib.parse.quote(key, safe='')}"
+        if self.error is not None:
+            raise self.error(note)
+        reply = _ERRORS if self.failing else _ROWS
+        body = reply[parts.netloc](parts.path, query, note)
+        if self.status != 200:
+            raise urllib.error.HTTPError(
+                request.full_url, self.status, note, Message(), io.BytesIO(body)
+            )
+        return FakeResponse(body)
+
+
+def _sent_key(request: urllib.request.Request, path: str, query: Query) -> str:
+    """요청에 실린 키. 키를 보내지 않은 요청이면 빈 글자다."""
+    header = request.get_header(krx.KEY_HEADER.capitalize())
+    if header is not None:
+        return str(header)
+    if request.host == "ecos.bok.or.kr":
+        return urllib.parse.unquote(path.split("/")[3])
+    names = ("serviceKey", "auth", "api_key", "apiKey", "OC", "crtfc_key")
+    return next((query[name] for name in names if name in query), "")
+
+
+def _json(payload: object) -> bytes:
+    return json.dumps(payload, ensure_ascii=False).encode()
+
+
+def _portal(path: str, query: Query, note: str) -> bytes:
+    if path.endswith("getVilageFcst"):
+        row = {
+            "baseDate": query["base_date"],
+            "baseTime": query["base_time"],
+            "nx": int(query["nx"]),
+            "ny": int(query["ny"]),
+            "fcstDate": query["base_date"],
+            "fcstTime": "0600",
+            "fcstValue": note,
+        }
+        items = [{**row, "category": name} for name in ("TMP", "SKY")]
+        body = {"items": {"item": items}, "pageNo": 1, "totalCount": 2}
+        header = {"resultCode": "00", "resultMsg": "OK"}
+        return _json({"response": {"header": header, "body": body}})
+    trade = f"<item><aptNm>{escape(note)}</aptNm><dealAmount>82,500</dealAmount></item>"
+    # 같은 값의 거래가 두 건이면 둘 다 진짜다.
+    return (
+        "<response><header><resultCode>000</resultCode><resultMsg>OK</resultMsg></header>"
+        f"<body><items>{trade * 2}</items><pageNo>1</pageNo><totalCount>2</totalCount></body>"
+        "</response>"
+    ).encode()
+
+
+def _portal_error(_path: str, _query: Query, note: str) -> bytes:
+    return (
+        "<OpenAPI_ServiceResponse><cmmMsgHeader>"
+        f"<returnAuthMsg>{escape(note)}</returnAuthMsg>"
+        "<returnReasonCode>30</returnReasonCode></cmmMsgHeader></OpenAPI_ServiceResponse>"
+    ).encode()
+
+
+def _ecos(path: str, _query: Query, note: str) -> bytes:
+    service, args = path.split("/")[2], path.split("/")[8:]
+    rows: dict[str, dict[str, Any]] = {
+        "StatisticSearch": {
+            "STAT_CODE": args[0] if args else "",
+            "ITEM_CODE1": "0101000",
+            "ITEM_CODE2": None,
+            "ITEM_CODE3": None,
+            "ITEM_CODE4": None,
+            "TIME": "202401",
+            "DATA_VALUE": "3.5",
+        },
+        "StatisticTableList": {"STAT_CODE": "722Y001", "STAT_NAME": "기준금리", "CYCLE": "D"},
+        "StatisticItemList": {"STAT_CODE": "722Y001", "ITEM_CODE": "0101000", "CYCLE": "D"},
+        "KeyStatisticList": {"CLASS_NAME": "시장금리", "KEYSTAT_NAME": "기준금리"},
+    }
+    row = {**rows[service], "NOTE": note}
+    return _json({service: {"list_total_count": 1, "row": [row]}})
+
+
+def _finlife(path: str, query: Query, note: str) -> bytes:
+    row = {"dcls_month": "202412", "fin_co_no": "0010001", "fin_prdt_cd": "A1", "etc_note": note}
+    options = [{**row, "save_trm": term} for term in ("6", "12")]
+    result = {"err_cd": "000", "max_page_no": 1, "now_page_no": 1}
+    return _json({"result": {**result, "baseList": [row], "optionList": options}})
+
+
+def _fred(path: str, query: Query, note: str) -> bytes:
+    times = {"realtime_start": "2026-12-24", "realtime_end": "2026-12-24"}
+    if path.endswith("/observations"):
+        rows = [{**times, "date": f"2024-0{month}-01", "value": note} for month in (1, 2)]
+        return _json({"count": 2, "offset": 0, "observations": rows})
+    row = {"id": "GDP", **times, "title": "Gross Domestic Product", "notes": note}
+    return _json({"count": 1, "offset": 0, "seriess": [row]})
+
+
+def _kosis(path: str, query: Query, note: str) -> bytes:
+    table = {"ORG_ID": "101", "TBL_ID": "DT_1IN1502", "TBL_NM": "인구"}
+    if path.endswith("statisticsParameterData.do"):
+        row = {**table, "PRD_SE": "Y", "ITM_ID": "T100", "C1": "00", "DT": "1", "NOTE": note}
+        return _json([{**row, "PRD_DE": year} for year in ("2023", "2024")])
+    if path.endswith("statisticsSearch.do"):
+        return _json([{**table, "QUERY": query["searchNm"], "STAT_DB_CNT": "1", "LINK_URL": note}])
+    return _json([{"VW_CD": query["vwCd"], "LIST_ID": "A_1", "LIST_NM": note}])
+
+
+def _krx(path: str, query: Query, note: str) -> bytes:
+    rows = [{"BAS_DD": query["basDd"], "IDX_NM": name, "NOTE": note} for name in ("KRX 100", "TMI")]
+    return _json({"OutBlock_1": rows})
+
+
+def _law(path: str, query: Query, note: str) -> bytes:
+    names = {
+        "law": "법령일련번호",
+        "prec": "판례일련번호",
+        "admrul": "행정규칙일련번호",
+        "ordin": "자치법규일련번호",
+        "expc": "법령해석례일련번호",
+    }
+    target = query["target"]
+    row = {"id": "1", names[target]: "1234", "상세링크": note}
+    row_key = "law" if target == "ordin" else target
+    return _json({"Search": {"totalCnt": "1", "page": "1", row_key: [row]}})
+
+
+def _opendart(path: str, query: Query, note: str) -> bytes:
+    endpoint = path.rsplit("/", 1)[1]
+    corp = {"corp_code": query.get("corp_code", "00126380"), "corp_name": "가나다"}
+    ok = {"status": "000", "message": "정상"}
+    if endpoint == "corpCode.xml":
+        fields = "".join(f"<{name}>{value}</{name}>" for name, value in corp.items())
+        xml = f"<result><list>{fields}<corp_eng_name>{escape(note)}</corp_eng_name></list></result>"
+        stream = io.BytesIO()
+        with zipfile.ZipFile(stream, "w") as archive:
+            archive.writestr("CORPCODE.xml", xml)
+        return stream.getvalue()
+    if endpoint == "company.json":
+        return _json({**ok, **corp, "hm_url": note})
+    if endpoint == "list.json":
+        row = {**corp, "rcept_no": "20240101000001", "report_nm": note}
+        return _json({**ok, "page_no": 1, "total_page": 1, "list": [row]})
+    base = {name: query[name] for name in ("corp_code", "bsns_year", "reprt_code")}
+    names = ("자산총계", "부채총계", "부채총계")
+    return _json({**ok, "list": [{**base, "account_nm": name, "note": note} for name in names]})
+
+
+def _worldbank(path: str, _query: Query, note: str) -> bytes:
+    row: dict[str, Any] = {"id": "KOR", "name": "Korea, Rep.", "note": note}
+    if "/indicator/" in path:
+        indicator = path.rsplit("/", 1)[1]
+        row = {
+            "indicator": {"id": indicator, "value": "Population, total"},
+            "country": {"id": "KR", "value": "Korea, Rep."},
+            "date": "2024",
+            "value": 51751065,
+        }
+    return _json([{"page": 1, "pages": 1, "total": 1, "sourceid": "2"}, [row]])
+
+
+_ROWS: dict[str, Callable[[str, Query, str], bytes]] = {
+    "apis.data.go.kr": _portal,
+    "ecos.bok.or.kr": _ecos,
+    "finlife.fss.or.kr": _finlife,
+    "api.stlouisfed.org": _fred,
+    "kosis.kr": _kosis,
+    "data-dbg.krx.co.kr": _krx,
+    "www.law.go.kr": _law,
+    "opendart.fss.or.kr": _opendart,
+    "api.worldbank.org": _worldbank,
+}
+
+_ERRORS: dict[str, Callable[[str, Query, str], bytes]] = {
+    "apis.data.go.kr": _portal_error,
+    "ecos.bok.or.kr": lambda _p, _q, note: _json({"RESULT": {"CODE": "INFO-100", "MESSAGE": note}}),
+    "finlife.fss.or.kr": lambda _p, _q, note: _json({"result": {"err_cd": "010", "err_msg": note}}),
+    "api.stlouisfed.org": lambda _p, _q, note: _json({"error_code": 400, "error_message": note}),
+    "kosis.kr": lambda _p, _q, note: _json({"err": "11", "errMsg": note}),
+    "data-dbg.krx.co.kr": lambda _p, _q, note: _json({"respCode": "401", "respMsg": note}),
+    "www.law.go.kr": lambda _p, _q, note: _json({"result": note, "msg": note}),
+    "opendart.fss.or.kr": lambda _p, _q, note: _json({"status": "010", "message": note}),
+    "api.worldbank.org": lambda _p, _q, note: _json([{"message": [{"id": "120", "value": note}]}]),
+}
