@@ -11,6 +11,7 @@ import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -118,8 +119,9 @@ def _parse(argv: list[str]) -> argparse.Namespace:
     return args
 
 
+@cache
 def _parser() -> Parser:
-    """명령의 인자를 정한다."""
+    """명령의 인자를 정한다. 데이터셋이 많아 한 번만 만든다."""
     parser = Parser(prog="automaticrest", description="외부 API에서 데이터를 가져와 저장하는 도구")
     commands = parser.add_subparsers(dest="command", required=True, metavar="명령")
 
