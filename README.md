@@ -40,7 +40,9 @@ automaticrest collect ecos_key_statistic
 
 * [KRX](https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO002.jsp): 비상업적인 목적으로만 쓸 수 있고, 받은 정보를 제3자에게 제공할 수 없습니다. API마다 이용 승인을 받아야 합니다.
 * [FRED](https://fred.stlouisfed.org/legal/): API로 받은 데이터를 저장하거나 데이터베이스에 넣는 것을 제한합니다.
+* [금융감독원 금융상품 비교공시](https://finlife.fss.or.kr/finlife/api/finlifeApiKey/list.do?menuNo=700034): 받은 정보를 복제하거나 저장하거나 전송하는 것을 금지합니다.
 * [KOSIS](https://kosis.kr/serviceInfo/applicationClause.do): 출처를 표시해야 하고, 받은 그대로 제3자에게 유료로 제공할 수 없습니다.
+* [한국은행 ECOS](https://ecos.bok.or.kr) (첫 화면 아래의 통계정보이용지침): 출처를 표시해야 합니다. 한국은행이 아닌 기관이 만든 통계는 상업적으로 쓰려면 그 기관의 승인을 받아야 합니다.
 * [국가법령정보](https://open.law.go.kr/LSO/information/guide.do): 출처를 표시해야 합니다. 요청을 보내는 IP나 도메인을 등록해야 합니다.
 * 공공데이터포털: 데이터마다 이용허락범위가 다릅니다. [기상청 단기예보](https://www.data.go.kr/data/15084084/openapi.do)는 출처를 표시해야 합니다.
 * [세계은행](https://datacatalog.worldbank.org/public-licenses): 기본 이용허락은 CC BY 4.0이고, 출처를 표시해야 합니다.

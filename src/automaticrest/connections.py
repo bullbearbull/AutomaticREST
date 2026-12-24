@@ -88,7 +88,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_segment=3,
             key_env=ecos.KEY_ENV_VAR,
             client=ecos.EcosClient,
-            terms="키를 신청할 때 이용 형태(비영리, 영리)를 고릅니다.",
+            terms="출처를 표시해야 합니다. 한국은행이 아닌 기관이 만든 통계는 상업적으로 쓰려면 "
+            "그 기관의 승인을 받아야 합니다.",
         ),
         _connection(
             finlife.SERVICE,
@@ -97,6 +98,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_param=finlife.KEY_PARAM,
             key_env=finlife.KEY_ENV_VAR,
             client=finlife.FinlifeClient,
+            terms="이용약관이 받은 정보를 복제하거나 저장하거나 전송하는 것을 금지합니다. "
+            "모으기 전에 약관을 확인하세요.",
         ),
         _connection(
             fred.SERVICE,
