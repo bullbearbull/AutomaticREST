@@ -30,7 +30,7 @@ TOGETHER = {
 
 @pytest.fixture(autouse=True)
 def fake_services(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
-    """아홉 서비스의 대역을 끼우고, 키를 환경 변수로 주고, 연결을 모두 켠다."""
+    """아홉 서비스의 대역을 끼우고, 키를 환경 변수로 준다. 연결은 `_enable`로 켠다."""
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("테스트에서 네트워크를 쓰려 했습니다.")
@@ -39,7 +39,6 @@ def fake_services(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
     fake = FakeApis()
     monkeypatch.setattr(outbound, "_OPENER", fake)
     for connection in CONNECTIONS.values():
-        ConnectionStore().enable(connection.name)
         if connection.key_env is not None:
             monkeypatch.setenv(connection.key_env, KEY)
     return fake
@@ -49,7 +48,12 @@ def _needed(dataset: str) -> dict[str, object]:
     return {item.name: item.example for item in CATALOG[dataset].conditions if item.required}
 
 
+def _enable(dataset: str) -> None:
+    ConnectionStore().enable(CATALOG[dataset].dataset.connection)
+
+
 def _collect(dataset: str, given: dict[str, object]) -> Loaded:
+    _enable(dataset)
     return collect(CATALOG[dataset].plan(given), limiter=RateLimiter(0.0)).loaded
 
 
@@ -100,6 +104,7 @@ def test_collecting_twice_adds_nothing_the_second_time(dataset: str) -> None:
 def test_the_recorded_conditions_make_the_same_plan(dataset: str) -> None:
     found = CATALOG[dataset]
     plan = found.plan(_needed(dataset))
+    _enable(dataset)
     collect(plan, limiter=RateLimiter(0.0))
     (record,) = DataStore().runs(1)
     again = found.plan(record.conditions)
@@ -229,6 +234,7 @@ def test_every_group_of_a_finlife_service_is_a_piece() -> None:
 
 def test_the_key_is_not_in_the_recorded_conditions() -> None:
     plan = CATALOG["fred_series"].plan({"text": f"gdp {KEY}"})
+    _enable("fred_series")
     with pytest.raises(ValueError, match="API 키") as info:
         collect(plan, limiter=RateLimiter(0.0))
     assert KEY not in str(info.value)
