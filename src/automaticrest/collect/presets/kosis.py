@@ -75,6 +75,8 @@ MAX_OBJECT_LEVELS = 7
 MASK = "****"
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
 _MIXED_PERIOD_MESSAGE = "기간(start·end)과 최근 시점 개수(latest)는 함께 쓸 수 없습니다."
+#: 둘 다 없이 부르면 오류가 아니라 데이터 없음(30)으로 답한다.
+_NO_PERIOD_MESSAGE = "기간(start·end)이나 최근 시점 개수(latest) 가운데 하나를 주어야 합니다."
 
 #: 숫자는 `\d`로 적되 `re.ASCII`로만 맞춰, 전각 숫자(`\uff12` 같은)는 거부한다.
 #: 연·월 두 값으로 된 시점(월·분기·반기 공통).
@@ -163,7 +165,7 @@ class KosisClient:
         `itm_id`·`obj_l1`은 코드 하나 또는 코드 목록이며 목록은 공백으로 이어 보내
         주소에서 `+`(개발가이드: `objL1=11+21`)로 실린다. `obj_ls`는 분류2~분류8
         (최대 7개)이고, 기간은 `start`·`end` 둘 다 또는 `latest`(최근 수록시점 개수)
-        하나만 준다. 출력 필드 이름과 값은 응답 그대로다.
+        하나만 꼭 준다. 출력 필드 이름과 값은 응답 그대로다.
         """
         period = _check_prd_se(prd_se)
         params = {
@@ -351,13 +353,12 @@ def _time_params(
     interval: int | None,
 ) -> dict[str, str]:
     """시점 조건(기간·최근 시점 개수·간격)을 요청 인자로 만든다."""
-    params: dict[str, str]
     if latest is not None:
         if start is not None or end is not None:
             raise ValueError(_MIXED_PERIOD_MESSAGE)
         params = {"newEstPrdCnt": str(_positive(latest, "최근수록시점 개수"))}
     elif start is None and end is None:
-        params = {}
+        raise ValueError(_NO_PERIOD_MESSAGE)
     else:
         params = _range_params(period, start, end)
     if interval is not None:

@@ -600,9 +600,8 @@ def _described(condition: Condition) -> dict[str, object]:
 
 
 def _example(found: Collection) -> str:
-    """꼭 필요한 조건만 넣은 명령의 예."""
-    needed = [item for item in found.conditions if item.required]
-    options = [f"{item.option} {item.example_text}" for item in needed]
+    """그대로 실행할 수 있는 명령의 예."""
+    options = [f"{item.option} {item.example_text}" for item in found.example]
     return " ".join(["automaticrest collect", found.dataset.name, *options])
 
 

@@ -90,7 +90,7 @@ def worldbank_data(
     def piece(indicator: str) -> Piece:
         def fetch(send: Sender, limiter: RateLimiter, _key: str) -> list[dict[str, Any]]:
             client = worldbank.WorldBankClient(transport=send, limiter=limiter)
-            return client.data(
+            rows = client.data(
                 indicator,
                 codes,
                 date=date,
@@ -99,6 +99,8 @@ def worldbank_data(
                 source=source,
                 with_source=True,
             )
+            # `mrnev`로 부르면 단위 칸이 오지 않는다. 다른 요청처럼 빈 글자로 둬야 같은 행이 된다.
+            return [{**row, "unit": row.get("unit", "")} for row in rows]
 
         return Piece({"indicator": indicator, **shared}, fetch)
 

@@ -292,13 +292,12 @@ def test_latest_is_sent_as_the_recent_count() -> None:
     assert END_FIELD not in query
 
 
-def test_no_period_condition_sends_no_time_parameters() -> None:
-    transport = FakeTransport([_json([])])
-    _data(_client(transport), start=None, end=None)
-    query = _query(transport.urls[0])
-    assert START_FIELD not in query
-    assert END_FIELD not in query
-    assert LATEST_FIELD not in query
+@pytest.mark.parametrize("interval", [None, 1])
+def test_no_period_condition_raises_without_a_request(interval: int | None) -> None:
+    transport = FakeTransport([])
+    with pytest.raises(ValueError, match=r"start·end.*latest"):
+        _data(_client(transport), start=None, end=None, interval=interval)
+    assert transport.urls == []
 
 
 def test_start_with_latest_raises() -> None:

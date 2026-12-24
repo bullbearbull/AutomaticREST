@@ -335,6 +335,25 @@ def test_a_group_received_earlier_does_not_replace_a_later_one() -> None:
     ]
 
 
+def test_a_table_of_single_rows_becomes_a_table_of_groups() -> None:
+    single = Dataset("trades", "worldbank", key=("region",))
+    store = DataStore()
+    store.start_run(single, "run_1", {}, 1)
+    rows = [{"region": region, "price": price} for region, price in (("b", 5), ("a", 10))]
+    store.load_piece(single, "run_1", 1, {}, rows, collected_at=START)
+    before = _query("SELECT region, price, _run_id, _piece_no, _collected_at FROM trades")
+    # 받은 것이 없으면 표를 건드리지 않는다.
+    assert _trades([], "run_2") == Loaded()
+    assert _query("SELECT 1 FROM pragma_table_info('trades') WHERE pk > 0") == [(1,)]
+    assert _trades([("c", 1), ("c", 2)], "run_3") == Loaded(received=2, added=2)
+    after = _query("SELECT region, price, _run_id, _piece_no, _collected_at FROM trades")
+    assert after[:2] == before
+    assert _trades([("a", 10), ("a", 20)], "run_4") == Loaded(received=2, added=1, unchanged=1)
+    tables = _query("SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'trades%'")
+    assert tables == [("trades",)]
+    assert _query("SELECT * FROM replaced_rows") == []
+
+
 def test_an_empty_answer_does_not_remove_a_group() -> None:
     _trades([("a", 10)], "run_1")
     assert _trades([], "run_2") == Loaded()

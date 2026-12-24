@@ -26,6 +26,21 @@ TOGETHER = {
     ("kosis_statistic", "end"): ["start"],
     ("opendart_disclosure", "end_de"): ["bgn_de"],
 }
+#: 함께 줄 수 없어 예에서 빼야 하는 조건.
+INSTEAD_OF = {
+    ("kosis_statistic", "start"): "latest",
+    ("kosis_statistic", "end"): "latest",
+}
+
+
+#: 기간을 뺀 KOSIS 통계표의 조건.
+KOSIS_TABLE: dict[str, object] = {
+    "org_id": "101",
+    "tbl_id": "DT_1IN1502",
+    "itm_ids": ["T100"],
+    "obj_l1": ["00"],
+    "prd_se": "Y",
+}
 
 
 @pytest.fixture(autouse=True)
@@ -45,7 +60,7 @@ def fake_services(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
 
 
 def _needed(dataset: str) -> dict[str, object]:
-    return {item.name: item.example for item in CATALOG[dataset].conditions if item.required}
+    return {item.name: item.example for item in CATALOG[dataset].example}
 
 
 def _enable(dataset: str) -> None:
@@ -85,6 +100,7 @@ def test_every_example_is_accepted(dataset: str, fake_services: FakeApis) -> Non
     for item in found.conditions:
         extra = [item.name, *TOGETHER.get((dataset, item.name), [])]
         given = {**_needed(dataset), **{name: examples[name] for name in extra}}
+        given.pop(INSTEAD_OF.get((dataset, item.name), ""), None)
         assert found.plan(given).pieces
     assert fake_services.requests == []
 
@@ -117,7 +133,7 @@ def test_the_recorded_conditions_make_the_same_plan(dataset: str) -> None:
 @pytest.mark.parametrize("dataset", list(CATALOG))
 def test_missing_and_unknown_conditions_are_refused(dataset: str) -> None:
     needed = _needed(dataset)
-    for name in needed:
+    for name in [item.name for item in CATALOG[dataset].conditions if item.required]:
         with pytest.raises(ValueError, match=f"{name} 조건이 필요합니다"):
             CATALOG[dataset].plan({key: needed[key] for key in needed if key != name})
     with pytest.raises(ValueError, match="조건"):
@@ -140,6 +156,10 @@ def test_missing_and_unknown_conditions_are_refused(dataset: str) -> None:
         ("fred_observation", {"series_ids": ["GDP"], "start": "2024-13-01"}),
         ("fred_observation", {"series_ids": [], "start": "2024-01-01"}),
         ("fred_series", {"text": "gdp", "max_rows": 0}),
+        ("kosis_statistic", KOSIS_TABLE),
+        ("kosis_statistic", {**KOSIS_TABLE, "interval": 1}),
+        ("kosis_statistic", {**KOSIS_TABLE, "start": "2020"}),
+        ("kosis_statistic", {**KOSIS_TABLE, "start": "2020", "end": "2024", "latest": 3}),
         ("krx_idx_krx_dd_trd", {"start": "20241207", "end": "20241208"}),
         ("krx_idx_krx_dd_trd", {"start": "20241206", "end": "20241202"}),
         ("krx_idx_krx_dd_trd", {"start": "20200101", "end": "20241202"}),
@@ -224,6 +244,52 @@ def test_values_that_belong_to_the_search_are_left_out() -> None:
     _collect("law_law", {"query": "자동차"})
     assert not {"QUERY", "STAT_DB_CNT"} & set(_rows("kosis_search")[0])
     assert "id" not in _rows("law_law")[0]
+
+
+def test_the_last_values_of_a_worldbank_indicator_are_the_same_rows(
+    fake_services: FakeApis,
+) -> None:
+    population = {"indicators": ["SP.POP.TOTL"], "countries": ["KOR"]}
+    _collect("worldbank_data", {**population, "date": "2024"})
+    saved = _rows("worldbank_data")
+    assert saved[0]["source_id"] == "2"
+    assert saved[0]["unit"] == ""
+    # `mrnev`의 응답에는 출처와 단위 칸이 없다.
+    for given in ({"mrnev": 1}, {"mrnev": 1, "source": 2}, {"mrv": 1}):
+        assert _collect("worldbank_data", {**population, **given}) == Loaded(1, unchanged=1)
+    assert _rows("worldbank_data") == saved
+
+
+def test_the_last_values_of_an_indicator_can_be_the_first_rows() -> None:
+    population = {"indicators": ["SP.POP.TOTL"], "countries": ["KOR"]}
+    assert _collect("worldbank_data", {**population, "mrnev": 1}) == Loaded(1, added=1)
+    assert _rows("worldbank_data")[0]["unit"] == ""
+    assert _collect("worldbank_data", {**population, "date": "2024"}) == Loaded(1, unchanged=1)
+
+
+def test_the_unit_of_an_indicator_is_kept() -> None:
+    row = {"indicator": {"id": "A"}, "country": {"id": "KR"}, "date": "2024", "unit": "%"}
+    body = json.dumps([{"pages": 1, "sourceid": "2"}, [row]]).encode()
+    (piece,) = CATALOG["worldbank_data"].plan({"indicators": ["A"]}).pieces
+    (received,) = piece.fetch(lambda _url, _timeout, _headers=None: (200, body), RateLimiter(0), "")
+    assert received["unit"] == "%"
+
+
+def test_an_indicator_code_can_be_in_several_sources() -> None:
+    # 코드가 같은 지표가 두 출처에 있고, 한 출처 안에서도 주제가 다른 행이 둘이다.
+    assert _collect("worldbank_indicator", {}) == Loaded(5, added=5)
+    saved = _rows("worldbank_indicator")
+    assert [(row["id"], row["source_id"], row["topics"]) for row in saved] == [
+        ("CoCA_fexp", "88", ""),
+        ("CoCA_fexp", "88", "Health"),
+        ("CoCA_fexp", "93", ""),
+        ("NO.SOURCE", "", ""),
+        ("SP.POP.TOTL", "2", "Health"),
+    ]
+    again: list[tuple[dict[str, object], int]] = [({"source": 88}, 2), ({"source": 93}, 1), ({}, 5)]
+    for given, count in again:
+        assert _collect("worldbank_indicator", given) == Loaded(count, unchanged=count)
+    assert _rows("worldbank_indicator") == saved
 
 
 def test_every_group_of_a_finlife_service_is_a_piece() -> None:
