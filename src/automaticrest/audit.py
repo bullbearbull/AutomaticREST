@@ -198,7 +198,8 @@ class AuditLog:
             with closing(self._connect()) as db:
                 with _write_lock(db):
                     log_id = _log_id(db) or _create_log(db)
-                    self._note_mark_trouble(db, log_id)
+                with _write_lock(db):
+                    self._prepare_mark(db, log_id)
                     if content is not None:
                         request_id = str(fields["request_id"])
                         fields = {**fields, **self._content_fields(content, request_id)}
@@ -232,12 +233,18 @@ class AuditLog:
         chain = chain_hash(log_id, last + 1, previous, body.encode("utf-8"))
         db.execute("INSERT INTO records VALUES (?, ?, ?)", (last + 1, body, chain.hex()))
 
-    def _note_mark_trouble(self, db: sqlite3.Connection, log_id: str) -> None:
-        """마지막 표시가 없거나 로그와 다르면, 표시를 새로 쓰기 전에 그 일부터 남긴다."""
+    def _prepare_mark(self, db: sqlite3.Connection, log_id: str) -> None:
+        """기록을 더하기 전에 마지막 표시를 본다.
+
+        기록이 없는 새 로그면 0번을 가리키는 표시를 만든다. 기록이 있는데 표시가 없거나 로그와
+        다르면, 표시를 새로 쓰기 전에 그 일부터 남긴다.
+        """
         mark = self._read_mark()
         if mark is None:
             if _last(db)[0] > 0:
                 self._insert(db, log_id, "audit.mark", "missing", {})
+            else:
+                _write_json(self._mark_path, asdict(_Mark(log_id, 0, _FIRST_CHAIN.hex())))
         elif not _matches(db, log_id, mark):
             self._insert(db, log_id, "audit.mark", "mismatch", {"mark": asdict(mark)})
 
@@ -379,9 +386,13 @@ def _last(db: sqlite3.Connection) -> tuple[int, bytes]:
 
 
 def _matches(db: sqlite3.Connection, log_id: str, mark: _Mark) -> bool:
-    """마지막 표시가 가리키는 기록이 로그에 그대로 있는지 본다."""
+    """마지막 표시가 가리키는 기록이 로그에 그대로 있는지 본다. 0번은 첫 기록의 앞이다."""
+    if mark.log_id != log_id:
+        return False
+    if mark.seq == 0:
+        return mark.chain == _FIRST_CHAIN.hex()
     row = db.execute("SELECT chain FROM records WHERE seq = ?", (mark.seq,)).fetchone()
-    return mark.log_id == log_id and row is not None and row[0] == mark.chain
+    return row is not None and row[0] == mark.chain
 
 
 def _check(db: sqlite3.Connection, mark: _Mark | None) -> AuditCheck:

@@ -12,7 +12,7 @@ import subprocess
 import sys
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from contextlib import closing
 from email.message import Message
 from pathlib import Path
@@ -750,6 +750,35 @@ def test_verify_cannot_tell_without_the_mark(
     check = AuditLog().verify()
     assert check.status == "unknown"
     assert "4번" in check.message
+
+
+@pytest.mark.parametrize("stopped_at", ["_insert", "_last_mark"])
+def test_a_program_that_stops_at_the_first_record_is_not_a_problem(
+    stopped_at: str, log_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_json = audit._write_json
+
+    def stop(*_args: object) -> None:
+        raise OSError("멈춤")
+
+    def stop_at_the_last_mark(path: Path, data: Mapping[str, object]) -> None:
+        if data.get("seq") == 1:
+            stop()
+        write_json(path, data)
+
+    with monkeypatch.context() as patch:
+        if stopped_at == "_insert":
+            patch.setattr(AuditLog, "_insert", stop)
+        else:
+            patch.setattr(audit, "_write_json", stop_at_the_last_mark)
+        with pytest.raises(AuditLogError):
+            _fill(1)
+    left = _outline(log_path)
+    assert left == ([] if stopped_at == "_insert" else [("request", "blocked")])
+    assert AuditLog().verify().status == "ok"
+    _fill(1)
+    assert _outline(log_path) == [*left, ("request", "blocked")]
+    assert AuditLog().verify().status == "ok"
 
 
 def test_a_mark_behind_the_log_is_not_a_problem(log_path: Path, mark_path: Path) -> None:
