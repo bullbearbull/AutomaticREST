@@ -6,6 +6,7 @@ import ast
 import http.client
 import io
 import socket
+import ssl
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
@@ -20,6 +21,7 @@ from automaticrest import outbound
 from automaticrest.collect.client import (
     MAX_ERROR_BODY_BYTES,
     MAX_RESPONSE_BYTES,
+    ApiCertificateError,
     ApiConnectionError,
     ApiLimitExceeded,
     ApiResponseTooLargeError,
@@ -296,6 +298,7 @@ def answer(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _Answers]:
         503,
         504,
         urllib.error.URLError("거절됨"),
+        urllib.error.URLError(ssl.SSLError("끊김")),
         TimeoutError("늦음"),
         http.client.IncompleteRead(b"", 10),
         http.client.RemoteDisconnected("끊김"),
@@ -320,6 +323,16 @@ def test_sending_again_ends_after_three_times(answer: Callable[..., _Answers]) -
     with pytest.raises(ApiConnectionError):
         Outbound("worldbank")(WORLDBANK_URL)
     assert len(fake.requests) == 4
+
+
+def test_a_certificate_error_is_not_sent_again(
+    answer: Callable[..., _Answers], fake_time: FakeTime
+) -> None:
+    fake = answer(urllib.error.URLError(ssl.SSLCertVerificationError(1, "확인하지 못함")), 200)
+    with pytest.raises(ApiCertificateError, match=r"Install Certificates\.command") as info:
+        Outbound("worldbank")(WORLDBANK_URL)
+    assert "SSLCertVerificationError" in str(info.value)
+    assert (fake.requests, fake_time.slept) == ([WORLDBANK_URL], [])
 
 
 @pytest.mark.parametrize("status", [400, 401, 403, 404, 500])
@@ -567,6 +580,38 @@ def test_send_masks_the_key_in_connection_errors(
         _send(url, 5.0, host="opendart.fss.or.kr")
     assert TEST_KEY not in str(info.value)
     assert "crtfc_key=****" in str(info.value)
+
+
+@pytest.mark.parametrize(
+    ("make", "cause"),
+    [
+        (lambda note: urllib.error.URLError(socket.gaierror(-2, note)), "gaierror"),
+        (lambda note: urllib.error.URLError(TimeoutError(note)), "TimeoutError"),
+        (
+            lambda note: urllib.error.URLError(ConnectionRefusedError(111, note)),
+            "ConnectionRefusedError",
+        ),
+        (
+            lambda note: urllib.error.URLError(ssl.SSLCertVerificationError(1, note)),
+            "SSLCertVerificationError",
+        ),
+        (lambda note: ssl.SSLCertVerificationError(1, note), "SSLCertVerificationError"),
+        (urllib.error.URLError, "URLError"),
+        (TimeoutError, "TimeoutError"),
+        (http.client.RemoteDisconnected, "RemoteDisconnected"),
+    ],
+    ids=lambda value: value if isinstance(value, str) else "",
+)
+def test_a_connection_error_names_its_first_cause(
+    make: Callable[[str], OSError], cause: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(outbound, "_OPENER", _FakeOpener(error=make(f"글 {TEST_KEY}")))
+    with pytest.raises(ApiConnectionError) as info:
+        _send(f"https://{HOST}/api?api_key={TEST_KEY}", 5.0, host=HOST)
+    assert info.value.cause == cause
+    assert f"({cause}): https://{HOST}/api?api_key=****" in str(info.value)
+    assert "글" not in str(info.value)
+    assert TEST_KEY not in str(info.value)
 
 
 def test_send_caps_a_large_error_body(monkeypatch: pytest.MonkeyPatch) -> None:

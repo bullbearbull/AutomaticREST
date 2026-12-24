@@ -6,8 +6,13 @@ import csv
 import getpass
 import io
 import json
+import os
 import shlex
 import socket
+import ssl
+import subprocess
+import sys
+import urllib.error
 import warnings
 from datetime import datetime, timezone
 from pathlib import Path
@@ -559,9 +564,25 @@ def test_a_run_stopped_at_the_limit_can_be_resumed(
     assert "이미 끝난 수집입니다" in capsys.readouterr().out
     assert len(apis.requests) == 3
     assert main(["run", "resume"]) == 1
-    assert "끝나지 않은 수집이 없습니다" in capsys.readouterr().err
+    assert "이어받을 수집이 없습니다" in capsys.readouterr().err
     assert main(["run", "resume", "run_0"]) == 2
     assert "그런 번호의 수집이 없습니다" in capsys.readouterr().err
+
+
+def test_a_running_run_is_not_resumed(apis: FakeApis, capsys: pytest.CaptureFixture[str]) -> None:
+    run_id = _stop_after_one(apis, capsys)
+    assert main(["limit", "reset", "worldbank"]) == 0
+    capsys.readouterr()
+    with DataStore().running(run_id):
+        assert main(["run", "resume"]) == 1
+        assert "지금 돌고 있습니다" in capsys.readouterr().err
+        assert main(["run", "resume", run_id, "--json"]) == 1
+        output = capsys.readouterr()
+        assert json.loads(output.out)["error"]["name"] == "RunInUseError"
+        assert "automaticrest run resume" not in output.err
+    assert len(apis.requests) == 1
+    assert main(["run", "resume"]) == 0
+    assert len(apis.requests) == 3
 
 
 def test_an_answer_over_the_limit_tells_when_to_try_again(
@@ -573,6 +594,21 @@ def test_an_answer_over_the_limit_tells_when_to_try_again(
     error = _json(capsys)["error"]
     assert error["name"] == "ApiLimitExceeded"
     assert "retry_at" not in error
+
+
+def test_a_certificate_error_tells_what_to_do(
+    apis: FakeApis, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ConnectionStore().enable("worldbank")
+    apis.error = lambda note: urllib.error.URLError(ssl.SSLCertVerificationError(1, note))
+    assert main([*POPULATION, "--json"]) == 1
+    error = _json(capsys)["error"]
+    assert error["name"] == "ApiCertificateError"
+    assert "(SSLCertVerificationError)" in error["message"]
+    assert "Install Certificates.command" in error["message"]
+    assert len(apis.requests) == 1
+    assert main(["audit", "show", "--limit", "1"]) == 0
+    assert "ApiCertificateError(SSLCertVerificationError), " in capsys.readouterr().out
 
 
 def test_a_run_that_did_not_start_has_no_number(
@@ -674,3 +710,66 @@ def test_output_that_the_terminal_cannot_show(
             assert json.loads(text)["rows"] == [{"id": "KOR", "name": "가 é 😀"}]
         else:
             assert "KOR" in text
+
+
+@pytest.mark.parametrize(
+    ("args", "with_errors"),
+    [
+        (["dataset", "list"], False),
+        (["dataset", "list", "--json"], False),
+        (["run", "--help"], False),
+        (["dataset", "list"], True),
+        (["data", "show", "worldbank_data"], True),
+        (["dataset", "unknown"], True),
+    ],
+    ids=str,
+)
+def test_output_closed_early_ends_quietly(args: list[str], with_errors: bool) -> None:
+    """읽던 쪽이 끝난 뒤에 쓴다. `with_errors`면 표준 오류도 같은 곳으로 보낸다."""
+    code = f"import sys; from automaticrest.cli import main; input(); sys.exit(main({args!r}))"
+    with subprocess.Popen(
+        [sys.executable, "-c", code],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT if with_errors else subprocess.PIPE,
+        env={**os.environ, "PYTHONIOENCODING": "utf-8", "PYTHONUNBUFFERED": ""},
+    ) as program:
+        assert program.stdin is not None
+        assert program.stdout is not None
+        program.stdout.close()
+        program.stdin.write(b"\n")
+        program.stdin.close()
+        errors = b"" if program.stderr is None else program.stderr.read()
+        assert (program.wait(60), errors) == (141, b"")
+
+
+class _ClosedPipe(io.StringIO):
+    """읽던 쪽이 닫은 출력."""
+
+    def write(self, text: str) -> int:
+        raise BrokenPipeError(32, "Broken pipe")
+
+
+def test_finished_pieces_stay_when_the_output_is_closed(
+    apis: FakeApis, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ConnectionStore().enable("worldbank")
+    with monkeypatch.context() as patch:
+        patch.setattr("sys.stderr", _ClosedPipe())
+        assert main([*POPULATION, "NY.GDP.MKTP.CD"]) == 141
+    (record,) = DataStore().runs(10)
+    assert (record.pieces_done, record.piece_count) == (1, 2)
+    assert main(["run", "resume"]) == 0
+
+
+def test_other_output_errors_are_still_reported(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    class Full(io.StringIO):
+        def write(self, text: str) -> int:
+            raise OSError(28, "No space left on device")
+
+    with monkeypatch.context() as patch:
+        patch.setattr("sys.stdout", Full())
+        assert main(["dataset", "list"]) == 1
+    assert "No space left on device" in capsys.readouterr().err

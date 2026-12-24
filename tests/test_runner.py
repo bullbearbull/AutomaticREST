@@ -24,7 +24,7 @@ from automaticrest.collect.client import ApiConnectionError, ApiError, RateLimit
 from automaticrest.connections import ConnectionStore
 from automaticrest.datasets import WORLDBANK_DATA, Plan, worldbank_data
 from automaticrest.limits import LimitStore, RequestLimitReached
-from automaticrest.load import DataStore, Loaded
+from automaticrest.load import DataStore, Loaded, RunInUseError
 from automaticrest.outbound import ConnectionDisabledError
 from automaticrest.runner import ResumeError, RunResult, collect, resume
 
@@ -309,6 +309,26 @@ def test_the_collected_time_is_when_the_piece_started(
         "SELECT p.collected_at = MIN(p.collected_at) OVER (), r.rowid FROM pieces p "
         "JOIN runs r ON r.run_id = p.run_id ORDER BY p.rowid"
     ) == [(0, 2), (1, 1)]
+
+
+@pytest.mark.usefixtures("enabled")
+def test_a_running_run_is_not_resumed(server: _WorldBank, monkeypatch: pytest.MonkeyPatch) -> None:
+    """돌고 있는 수집을 다른 곳에서 이어받으려 해도, 돌고 있던 쪽은 끝까지 간다."""
+    respond = server.open
+    started: list[str] = []
+
+    def interrupted(request: urllib.request.Request, timeout: float) -> _Response:
+        monkeypatch.setattr(server, "open", respond)
+        assert DataStore().last_unfinished() is None
+        with pytest.raises(RunInUseError):
+            resume(started[0])
+        return respond(request, timeout)
+
+    monkeypatch.setattr(server, "open", interrupted)
+    plan = worldbank_data([POPULATION, GDP])
+    result = collect(plan, on_start=started.append)
+    assert (result.run_id, result.loaded) == (started[0], Loaded(received=5, added=5))
+    assert server.requests == [(POPULATION, "1"), (GDP, "1")]
 
 
 @pytest.mark.usefixtures("enabled")

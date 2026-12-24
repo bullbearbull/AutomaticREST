@@ -8,6 +8,7 @@ import json
 import os
 import socket
 import sqlite3
+import ssl
 import subprocess
 import sys
 import urllib.error
@@ -223,7 +224,7 @@ def test_a_request_is_recorded_before_and_after(
     assert received["result"] == "received"
     assert (received["status"], received["received_bytes"]) == (200, 6)
     for record in (sending, received):
-        assert (record["format"], record["chain_format"]) == (3, 1)
+        assert (record["format"], record["chain_format"]) == (4, 1)
         assert record["attempt"] == 1
         assert record["connection"] == "worldbank"
         assert record["destination"] == "api.worldbank.org"
@@ -319,7 +320,25 @@ def test_a_request_that_ends_with_an_error_is_recorded(
     sending, failed = _requests(log_path)
     assert failed["request_id"] == sending["request_id"]
     assert (failed["result"], failed["error"]) == ("failed", raised.__name__)
+    assert ("cause" in failed) == (raised is ApiConnectionError)
     assert "status" not in failed
+
+
+def test_a_failed_connection_is_recorded_with_its_cause(
+    log_path: Path, use_opener: Callable[[_Opener], _Opener]
+) -> None:
+    _enable()
+    causes = [socket.gaierror(-2, "글"), ssl.SSLCertVerificationError(1, "글")]
+    for cause in causes:
+        use_opener(_Opener(error=urllib.error.URLError(cause)))
+        with pytest.raises(ApiConnectionError):
+            Outbound("worldbank")(URL)
+    failed = [record for record in _requests(log_path) if record["result"] == "failed"]
+    assert [(record["error"], record["cause"]) for record in failed] == [
+        ("ApiConnectionError", "gaierror"),
+        ("ApiCertificateError", "SSLCertVerificationError"),
+    ]
+    assert "글" not in json.dumps(failed, ensure_ascii=False)
 
 
 def test_a_response_that_breaks_while_reading_is_recorded(

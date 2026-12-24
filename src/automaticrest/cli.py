@@ -20,10 +20,18 @@ from automaticrest.audit import AuditLog, AuditLogError, AuditRecord
 from automaticrest.catalog import CATALOG, Collection, Condition
 from automaticrest.collect.client import ApiLimitExceeded, CollectError, MissingApiKeyError
 from automaticrest.connections import CONNECTIONS, Connection, ConnectionStore, get_connection
-from automaticrest.console import Output, Parser, UsageError, masked
+from automaticrest.console import (
+    Output,
+    OutputClosedError,
+    Parser,
+    UsageError,
+    drop_output,
+    finish_output,
+    masked,
+)
 from automaticrest.keys import FoundKey, KeyStore, KeyStoreError
 from automaticrest.limits import MAX_LIMIT, UNITS, LimitStore, RequestLimitReached
-from automaticrest.load import DataStore, Loaded, RunRecord
+from automaticrest.load import DataStore, Loaded, RunInUseError, RunRecord
 from automaticrest.outbound import ConnectionDisabledError
 from automaticrest.runner import Progress, ResumeError, collect, resume
 
@@ -34,6 +42,7 @@ EXIT_DISABLED = 3
 EXIT_NO_KEY = 4
 EXIT_LIMIT = 5
 EXIT_INTERRUPTED = 130
+EXIT_OUTPUT_CLOSED = 141
 _YES = frozenset({"y", "yes"})
 #: 감사 로그의 `action`과 `result`를 화면에 보여 주는 말.
 _AUDIT_LABELS = {
@@ -67,8 +76,22 @@ class CommandError(Exception):
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """명령을 실행하고 종료 코드를 돌려준다. 명령을 잘못 쓰면 `SystemExit(2)`를 낸다."""
-    given = sys.argv[1:] if argv is None else list(argv)
+    """명령을 실행하고 종료 코드를 돌려준다. 명령을 잘못 쓰면 `SystemExit(2)`를 낸다.
+
+    출력을 받는 쪽이 먼저 닫으면 오류 글 없이 멈춘다.
+    """
+    try:
+        try:
+            return _run(sys.argv[1:] if argv is None else list(argv))
+        finally:
+            finish_output()
+    except OutputClosedError:
+        drop_output()
+        return EXIT_OUTPUT_CLOSED
+
+
+def _run(given: list[str]) -> int:
+    """명령을 실행한다. 오류는 글이나 JSON으로 알리고 종료 코드로 바꾼다."""
     try:
         args = _parse(given)
     except UsageError as exc:
@@ -81,6 +104,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     run: _Command = args.run
     try:
         return run(args, out, AuditLog(via="command"))
+    except OutputClosedError:
+        raise
     except KeyboardInterrupt:
         out.error("Interrupted", "멈췄습니다.")
         return EXIT_INTERRUPTED
@@ -177,7 +202,7 @@ def _parser() -> Parser:
         "run_id",
         nargs="?",
         metavar="번호",
-        help="수집 번호. 없으면 끝나지 않은 수집 가운데 마지막 것",
+        help="수집 번호. 없으면 끝나지 않고 멈춘 수집 가운데 마지막 것",
     )
 
     actions = _group(commands, "data", "저장한 데이터를 보고 내보낸다")
@@ -648,7 +673,9 @@ class _Watch:
         traceback: TracebackType | None,
     ) -> None:
         """오류로 끝났으면 이어받는 방법을 알린다. 오류는 그대로 올린다."""
-        if kind is None or self._out.run_id is None or issubclass(kind, ResumeError):
+        if kind is None or self._out.run_id is None:
+            return
+        if issubclass(kind, (ResumeError, RunInUseError)):
             return
         if self._done:
             self._out.note(f"조각 {self._piece_count}개 가운데 {self._done}개까지는 저장했습니다.")
@@ -685,7 +712,10 @@ def _run_resume(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     if args.run_id is None:
         record = store.last_unfinished()
         if record is None:
-            raise CommandError("NothingToResume", "끝나지 않은 수집이 없습니다.")
+            raise CommandError(
+                "NothingToResume",
+                "이어받을 수집이 없습니다. 끝나지 않은 수집이 없거나, 지금 돌고 있습니다.",
+            )
     else:
         record = store.run(args.run_id)
         if record is None:
@@ -824,7 +854,8 @@ def _audit_details(body: Mapping[str, Any]) -> str:
     if "received_bytes" in body:
         details.append(f"{body['received_bytes']:,}바이트")
     if "error" in body:
-        details.append(str(body["error"]))
+        cause = f"({body['cause']})" if "cause" in body else ""
+        details.append(f"{body['error']}{cause}")
     if "elapsed_ms" in body:
         details.append(f"{body['elapsed_ms']:,}ms")
     return ", ".join(details)

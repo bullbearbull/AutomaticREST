@@ -9,7 +9,7 @@ import json
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -21,6 +21,8 @@ from automaticrest.settings import data_dir
 
 #: 다른 프로세스가 저장하는 동안 기다리는 시간(초).
 _LOCK_TIMEOUT = 30.0
+#: 수집의 잠금을 기다리는 시간(초). 돌고 있는지 잠깐 확인하는 것과 겹칠 때만 기다린다.
+_RUN_LOCK_TIMEOUT = 1.0
 #: 행마다 붙는 칸 — 지금 값을 넣은 수집 번호와 조각 번호. CSV에는 내보내지 않는다.
 _ORIGIN = ("_run_id", "_piece_no")
 #: 행마다 붙는 칸 — 그 값을 마지막으로 받은 조각의 `collected_at`. CSV에는 내보내지 않는다.
@@ -47,6 +49,10 @@ _Cells = dict[str, str | None]
 
 class LoadError(CollectError):
     """받은 데이터를 저장하거나 저장한 데이터를 읽지 못했을 때."""
+
+
+class RunInUseError(LoadError):
+    """수집이 지금 다른 곳에서 돌고 있을 때."""
 
 
 @dataclass(frozen=True)
@@ -99,6 +105,30 @@ class DataStore:
     def __init__(self, path: Path | None = None) -> None:
         """저장소 파일을 정한다. 주지 않으면 데이터 폴더의 `data.sqlite3`다."""
         self.path = data_dir() / "data.sqlite3" if path is None else path
+        self._locks = self.path.parent / "locks"
+
+    @contextmanager
+    def running(self, run_id: str) -> Iterator[None]:
+        """수집이 도는 동안 잠가 둔다. 다른 곳에서 이미 돌고 있으면 `RunInUseError`를 낸다.
+
+        수집마다 있는 빈 파일을 잠그므로, 프로그램이 갑자기 끝나도 운영체제가 잠금을 푼다. 파일은
+        수집을 끝까지 마치면 지운다.
+        """
+        path = self._locks / run_id
+        with self._errors("저장소에 쓰지"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.touch(mode=0o600)
+            lock = _lock(path, _RUN_LOCK_TIMEOUT)
+        if lock is None:
+            raise RunInUseError(
+                f"지금 다른 곳에서 돌고 있는 수집입니다: {run_id}. "
+                "그쪽이 멈춘 뒤에 이어받을 수 있습니다."
+            )
+        with closing(lock):
+            yield
+        with suppress(OSError):
+            path.unlink()
 
     def start_run(
         self, dataset: Dataset, run_id: str, conditions: Mapping[str, object], piece_count: int
@@ -185,8 +215,21 @@ class DataStore:
         return next(iter(self._runs("r.run_id = ?", (run_id,), 1)), None)
 
     def last_unfinished(self) -> RunRecord | None:
-        """끝나지 않은 수집 가운데 마지막에 시작한 것."""
-        return next(iter(self._runs("COUNT(p.piece_no) < r.piece_count", (), 1)), None)
+        """끝나지 않고 멈춘 수집 가운데 마지막에 시작한 것. 지금 돌고 있는 수집은 뺀다."""
+        found = self._runs("COUNT(p.piece_no) < r.piece_count", (), -1)
+        return next((record for record in found if not self._is_running(record.run_id)), None)
+
+    def _is_running(self, run_id: str) -> bool:
+        """수집을 지금 어디에선가 잠그고 있는지 본다."""
+        path = self._locks / run_id
+        if not path.is_file():
+            return False
+        with self._errors("저장소를 읽지"):
+            lock = _lock(path, 0.0)
+        if lock is None:
+            return True
+        lock.close()
+        return False
 
     def finished_pieces(self, run_id: str) -> dict[int, dict[str, Any]]:
         """수집에서 저장을 마친 조각의 번호와 조건."""
@@ -248,6 +291,21 @@ class DataStore:
             raise LoadError(
                 f"{action} 못했습니다({type(exc).__name__}): {exc} [{self.path}]"
             ) from exc
+
+
+def _lock(path: Path, timeout: float) -> sqlite3.Connection | None:
+    """빈 SQLite 파일을 잠근다. 돌려준 연결을 닫으면 풀린다. 이미 잠겨 있으면 `None`이다."""
+    db = sqlite3.connect(path, timeout=timeout, isolation_level=None)
+    try:
+        # 아무것도 적지 않으므로 되돌리는 데 쓰는 파일도 만들지 않는다.
+        db.execute("PRAGMA journal_mode = OFF")
+        db.execute("BEGIN IMMEDIATE")
+    except sqlite3.Error as exc:
+        db.close()
+        if "locked" in str(exc):
+            return None
+        raise
+    return db
 
 
 def _checked_cells(dataset: Dataset, rows: Sequence[Mapping[str, Any]]) -> list[_Cells]:

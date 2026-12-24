@@ -82,7 +82,7 @@ automaticrest key remove ecos
 * 1분까지는 기다렸다 보냅니다. 더 기다려야 하면 보내지 않고 멈추며, 다시 할 수 있는 시각을 알려 줍니다. 그 뒤에 [남은 조각부터 이어받을](#끊긴-수집-이어받기) 수 있습니다.
 * 보낸 횟수는 [설정 폴더](#설정-폴더)의 `config`에 적습니다. 프로그램을 다시 켜거나, 둘을 함께 실행하거나, 키를 바꿔도 이어서 셉니다. 다른 프로그램에서 같은 키로 보낸 요청은 세지 못합니다.
 * 서비스가 한도를 넘었다고 답하면 다시 보내지 않고 바로 멈춥니다. 서비스가 다시 보낼 시각을 알려 주면 그때까지 요청을 보내지 않습니다.
-* 연결하지 못했거나 응답이 도중에 끊겼거나 서비스가 잠깐 멈췄으면(HTTP 502, 503, 504) 2초, 5초, 15초 뒤에 다시 보냅니다. 다시 보낸 요청도 한도에 셉니다.
+* 연결하지 못했거나 응답이 도중에 끊겼거나 서비스가 잠깐 멈췄으면(HTTP 502, 503, 504) 2초, 5초, 15초 뒤에 다시 보냅니다. 다시 보낸 요청도 한도에 셉니다. 서비스의 인증서를 확인하지 못했으면 다시 보내지 않고 [바로 멈춥니다](#연결하지-못할-때).
 
 운영계정처럼 내 키의 한도가 다르면 고칩니다.
 
@@ -125,7 +125,8 @@ automaticrest run resume
 automaticrest run resume run_…
 ```
 
-* 번호를 주지 않으면 끝나지 않은 수집 가운데 마지막에 시작한 것을 이어받습니다. 번호는 `run show`에 나옵니다.
+* 번호를 주지 않으면 끝나지 않고 멈춘 수집 가운데 마지막에 시작한 것을 이어받습니다. 번호는 `run show`에 나옵니다.
+* 지금 다른 곳에서 돌고 있는 수집은 이어받지 않습니다. 번호를 주면 돌고 있다고 알려 줍니다.
 * 저장을 마친 조각은 다시 받지 않습니다. 받다가 끊긴 조각은 처음부터 받습니다.
 * `collect`로 같은 수집을 다시 실행하면 이어받지 않고 처음부터 새로 받습니다. 같은 행이 두 번 들어가지는 않습니다.
 
@@ -165,6 +166,7 @@ automaticrest data export apt_trade out/apt_trade.csv
 | 4 | API 키가 없음 |
 | 5 | 요청 한도에 닿아 멈춤 |
 | 130 | 실행하는 도중에 멈춤 |
+| 141 | 출력을 읽는 쪽이 먼저 닫음(`dataset list \| head -1`처럼 앞부분만 읽을 때) |
 
 파이썬에서는 이렇게 씁니다.
 
@@ -182,7 +184,7 @@ print(result.loaded)
 DataStore().export_csv(population.dataset, Path("out/population.csv"))
 ```
 
-끊긴 수집은 `automaticrest.runner`의 `resume(run_id)`으로 이어받습니다. `collect()`의 `on_start`에 함수를 주면 시작할 때 수집 번호를 받습니다. 한도에 닿으면 `RequestLimitReached`(`automaticrest.limits`)가 나고, `retry_at`에 다시 할 수 있는 시각이 있습니다.
+끊긴 수집은 `automaticrest.runner`의 `resume(run_id)`으로 이어받습니다. `collect()`의 `on_start`에 함수를 주면 시작할 때 수집 번호를 받습니다. 지금 다른 곳에서 돌고 있는 수집이면 `RunInUseError`(`automaticrest.load`)가 납니다. 한도에 닿으면 `RequestLimitReached`(`automaticrest.limits`)가 나고, `retry_at`에 다시 할 수 있는 시각이 있습니다.
 
 데이터베이스에 넣지 않고 CSV로 바로 받으려면 `automaticrest.collect.presets` 아래의 모듈을 씁니다.
 
@@ -217,6 +219,23 @@ automaticrest connection disable worldbank
 
 켜고 끈 상태는 [설정 폴더](#설정-폴더)의 `config`에 저장합니다.
 
+### 연결하지 못할 때
+
+오류 글의 괄호 안에 까닭의 이름이 나옵니다.
+
+| 이름 | 뜻 |
+| -- | -- |
+| `gaierror` | 서비스의 주소를 찾지 못함. 인터넷이 끊겼을 때 납니다. |
+| `TimeoutError` | 정한 시간 안에 답이 오지 않음 |
+| `ConnectionRefusedError`, `ConnectionResetError` | 서비스나 중간의 네트워크가 연결을 거절하거나 끊음 |
+| `SSLCertVerificationError` | 서비스의 인증서를 확인하지 못함 |
+
+`SSLCertVerificationError`가 나면 아래를 확인하세요. 인증서를 확인하지 않고 보내는 방법은 없습니다.
+
+* python.org에서 받은 파이썬을 쓰는 Mac: 응용 프로그램의 Python 폴더에 있는 [`Install Certificates.command`](https://docs.python.org/3/using/mac.html#installation-steps)를 한 번 실행해야 합니다.
+* 컴퓨터의 시각이 맞는지 봅니다.
+* 보안 프로그램이나 회사 네트워크가 연결을 검사하면, 거기에서 쓰는 인증서가 이 컴퓨터에 있어야 합니다.
+
 ## 감사 로그
 
 밖으로 나간 요청, 연결을 켜고 끈 일, API 키를 넣고 지운 일을 감사 로그에 남깁니다.
@@ -228,7 +247,7 @@ automaticrest audit verify
 ```
 
 * 요청마다 보내기 전에 한 번, 끝난 뒤에 한 번 기록합니다. 실패한 요청과 꺼진 연결이라 막은 요청도 남습니다.
-* 시각, 연결, 호스트, 결과, HTTP 상태, 크기, 걸린 시간, 실행한 계정을 적습니다. 실패한 요청에는 오류의 종류를 적습니다.
+* 시각, 연결, 호스트, 결과, HTTP 상태, 크기, 걸린 시간, 실행한 계정을 적습니다. 실패한 요청에는 오류의 종류를 적고, 연결하지 못했으면 그 까닭의 이름도 적습니다.
 * 다시 보낸 요청은 따로 기록하고, 몇 번째 시도인지 적습니다. 한도에 닿아 보내지 않은 요청은 기록하지 않습니다.
 * 명령이나 `collect()`로 모을 때의 요청에는 데이터셋 이름, 수집 번호, 조각 번호도 적습니다. `runs`와 `pieces` 표의 번호와 같습니다.
 * API 키, 요청 주소와 조건, 받은 내용은 적지 않습니다. 요청 내용은 해시로만 남습니다.

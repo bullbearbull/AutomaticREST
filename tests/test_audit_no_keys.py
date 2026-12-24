@@ -125,7 +125,12 @@ ENDINGS: dict[str, Callable[[str, str], _Response]] = {
     ),
     "url-error": lambda url, key: _raise(urllib.error.URLError(_echo(url, key))),
     "timeout": lambda url, key: _raise(TimeoutError(_echo(url, key))),
-    "certificate": lambda url, key: _raise(ssl.SSLCertVerificationError(_echo(url, key))),
+    "certificate": lambda url, key: _raise(
+        urllib.error.URLError(ssl.SSLCertVerificationError(1, _echo(url, key)))
+    ),
+    "unknown-host": lambda url, key: _raise(
+        urllib.error.URLError(socket.gaierror(-2, _echo(url, key)))
+    ),
     "bad-status-line": lambda url, key: _raise(http.client.BadStatusLine(_echo(url, key))),
     "line-too-long": lambda url, key: _raise(http.client.LineTooLong(_echo(url, key))),
     "incomplete-read": lambda url, key: _raise(

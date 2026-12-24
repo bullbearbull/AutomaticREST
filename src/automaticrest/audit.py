@@ -23,7 +23,7 @@ from automaticrest.files import write_private
 from automaticrest.settings import audit_dir, config_dir
 
 #: 기록에 담는 칸, 요청 내용의 해시, 이어진 해시의 형식 번호. 바꾸면 새 번호를 쓴다.
-RECORD_FORMAT = 3
+RECORD_FORMAT = 4
 MAC_FORMAT = 1
 CHAIN_FORMAT = 1
 
@@ -157,8 +157,11 @@ class AuditLog:
         self._finish(sent, "received", {"status": status, "received_bytes": received_bytes})
 
     def request_failed(self, sent: SentRequest, error: BaseException) -> None:
-        """응답을 받지 못한 요청을 남긴다. 오류는 종류의 이름만 적는다."""
-        self._finish(sent, "failed", {"error": type(error).__name__})
+        """응답을 받지 못한 요청을 남긴다. 오류와 그 까닭(`cause`)은 종류의 이름만 적는다."""
+        outcome = {"error": type(error).__name__}
+        if isinstance(error, CollectError) and error.cause is not None:
+            outcome["cause"] = error.cause
+        self._finish(sent, "failed", outcome)
 
     def connection_change(
         self,

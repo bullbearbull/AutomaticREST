@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ssl
 import time
 import urllib.error
 import urllib.parse
@@ -19,6 +20,7 @@ from automaticrest.collect.client import (
     MAX_ERROR_BODY_BYTES,
     MAX_RESPONSE_BYTES,
     SECRET_PARAM_NAMES,
+    ApiCertificateError,
     ApiConnectionError,
     ApiLimitExceeded,
     CollectError,
@@ -40,6 +42,11 @@ _LIMIT_STATUS = 429
 _RETRIED_STATUSES = frozenset({502, 503, 504})
 #: 잠깐 뒤에 다시 보내면 될 수 있는 오류 — 연결하지 못했거나 응답이 도중에 끊긴 것.
 _RETRIED_ERRORS = (ApiConnectionError, BadStatusLine, IncompleteRead)
+_CERTIFICATE_HELP = (
+    "python.org에서 받은 파이썬을 쓰는 Mac이면 응용 프로그램의 Python 폴더에 있는 "
+    "Install Certificates.command를 실행하세요. 그 밖에는 컴퓨터의 시각이 맞는지, "
+    "보안 프로그램이나 회사 네트워크가 연결을 검사하는지 확인하세요."
+)
 
 
 class ConnectionDisabledError(CollectError):
@@ -63,7 +70,8 @@ class Outbound:
 
     요청 한도를 지키려고 1분까지는 기다렸다 보내고, 더 기다려야 하면 보내지 않고
     `RequestLimitReached`를 낸다. 연결하지 못했거나 서비스가 잠깐 멈춘 것(502, 503, 504)이면
-    `RETRY_DELAYS`만큼 쉬며 다시 보내고, 서비스가 한도를 넘었다고 답하면(429) 바로 멈춘다.
+    `RETRY_DELAYS`만큼 쉬며 다시 보낸다. 서비스의 인증서를 확인하지 못했거나 서비스가 한도를
+    넘었다고 답하면(429) 바로 멈춘다.
     """
 
     def __init__(
@@ -93,6 +101,8 @@ class Outbound:
             wait = delay
             try:
                 reply = self._send_once(url, timeout, headers, attempt)
+            except ApiCertificateError:
+                raise
             except _RETRIED_ERRORS:
                 pass
             else:
@@ -206,7 +216,8 @@ def _send(
     """표준 라이브러리로 요청을 보내 응답을 돌려준다.
 
     HTTP 오류는 상태 코드와 본문으로 돌려준다. 리다이렉트는 따라가지 않고 3xx 상태 코드로
-    돌려준다. 연결 실패는 `ApiConnectionError`이며, 메시지의 주소에서 키 파라미터 값은 가린다.
+    돌려준다. 연결 실패는 `ApiConnectionError`이고, 인증서를 확인하지 못한 것이면
+    `ApiCertificateError`다. 메시지의 주소에서 키 파라미터 값은 가린다.
     성공 응답은 `max_bytes`를 넘으면 오류지만, HTTP 오류 응답의 본문은 `max_bytes`와
     `MAX_ERROR_BODY_BYTES` 가운데 작은 값까지만 잘라 돌려준다.
     """
@@ -218,8 +229,22 @@ def _send(
             body = read_capped(exc, min(max_bytes, MAX_ERROR_BODY_BYTES))
             return _Reply(int(exc.code), body, _retry_after(exc.headers.get("Retry-After")))
     except OSError as exc:
-        masked = mask_secret_params(request.full_url, SECRET_PARAM_NAMES)
-        raise ApiConnectionError(f"연결하지 못했습니다({type(exc).__name__}): {masked}") from None
+        raise _connection_error(exc, request.full_url) from None
+
+
+def _connection_error(exc: OSError, url: str) -> ApiConnectionError:
+    """연결하지 못한 오류를 만든다. 까닭은 종류의 이름만 적고, 원래 오류의 글은 옮기지 않는다."""
+    # `URLError`는 처음에 난 오류를 `reason`에 담는다. 오류가 아니라 글만 담을 때도 있다.
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    first = reason if isinstance(reason, BaseException) else exc
+    where = f"({type(first).__name__}): {mask_secret_params(url, SECRET_PARAM_NAMES)}"
+    error = (
+        ApiCertificateError(f"서비스의 인증서를 확인하지 못했습니다{where}\n{_CERTIFICATE_HELP}")
+        if isinstance(first, ssl.SSLCertVerificationError)
+        else ApiConnectionError(f"연결하지 못했습니다{where}")
+    )
+    error.cause = type(first).__name__
+    return error
 
 
 def _retry_after(value: str | None) -> float | None:

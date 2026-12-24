@@ -448,6 +448,13 @@ def test_mask_covers_the_raw_and_quoted_forms_of_a_secret() -> None:
     assert str(masked) == f"{MASK} / {MASK} / {MASK}"
 
 
+def test_mask_secret_in_error_keeps_the_cause() -> None:
+    error = ApiConnectionError("키 secret-key")
+    error.cause = "gaierror"
+    masked = mask_secret_in_error(error, "secret-key")
+    assert (str(masked), masked.cause) == (f"키 {MASK}", "gaierror")
+
+
 def test_mask_secret_in_error_hides_the_code_of_an_api_error() -> None:
     secret = "ab+cd/ef gh"
     error = ApiLimitExceeded("ecos", secret, f"키 {secret} 가 만료되었습니다.")
