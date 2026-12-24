@@ -69,7 +69,7 @@ automaticrest key remove ecos
 
 | 연결 | 한도 | 확인한 곳 |
 | -- | -- | -- |
-| `data.go.kr` | API마다 하루 10,000건(개발계정) | [실거래가](https://www.data.go.kr/data/15126469/openapi.do), [단기예보](https://www.data.go.kr/data/15084084/openapi.do) |
+| `data.go.kr` | API마다 하루 10,000건(개발계정) | [실거래가](https://www.data.go.kr/data/15126468/openapi.do), [단기예보](https://www.data.go.kr/data/15084084/openapi.do) |
 | `finlife` | 하루 10,000건(개인) | [이용약관](https://finlife.fss.or.kr/finlife/api/finlifeApiKey/list.do?menuNo=700034) 제7조 |
 | `fred` | 1분 120건 | [오류 안내](https://fred.stlouisfed.org/docs/api/fred/errors.html) |
 | `kosis` | 1분 200건 | [개발 가이드](https://kosis.kr/openapi/file/openApi_manual_v1.0.pdf) 1.4.2 |
