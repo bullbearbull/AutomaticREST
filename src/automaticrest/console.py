@@ -7,6 +7,7 @@ import json
 import re
 import sys
 from collections.abc import Mapping
+from datetime import datetime
 from typing import Any, NoReturn, TextIO
 
 from automaticrest.collect.client import mask_secret_in_rows
@@ -61,8 +62,9 @@ class Output:
     """명령 하나의 출력. JSON이면 결과 하나만 표준 출력에, 나머지는 표준 오류에 쓴다."""
 
     def __init__(self, as_json: bool) -> None:
-        """JSON으로 쓸지 정한다."""
+        """JSON으로 쓸지 정한다. `run_id`를 정해 두면 실패한 JSON에 함께 적는다."""
         self.as_json = as_json
+        self.run_id: str | None = None
 
     def line(self, text: str) -> None:
         """사람이 읽는 결과 한 줄. JSON이면 쓰지 않는다."""
@@ -88,11 +90,15 @@ class Output:
         if self.as_json:
             self.error("Declined", text)
 
-    def error(self, name: str, message: str) -> None:
-        """실패한 이유. 글에 든 API 키는 가린다."""
+    def error(self, name: str, message: str, retry_at: datetime | None = None) -> None:
+        """실패한 이유와, 알면 다시 할 수 있는 시각(JSON). 글에 든 API 키는 가린다."""
         text = masked(message)
         if self.as_json:
-            _write_json({"ok": False, "error": {"name": name, "message": text}})
+            error = {"name": name, "message": text}
+            if retry_at is not None:
+                error["retry_at"] = retry_at.isoformat()
+            run = {} if self.run_id is None else {"run_id": self.run_id}
+            _write_json({"ok": False, **run, "error": error})
         else:
             _write(sys.stderr, text)
 

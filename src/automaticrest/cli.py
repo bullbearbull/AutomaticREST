@@ -1,4 +1,4 @@
-"""`automaticrest` 명령 — 키를 넣고, 연결을 켜고, 데이터를 모으고, 결과와 감사 로그를 본다."""
+"""`automaticrest` 명령 — 키와 연결과 한도를 정하고, 데이터를 모으고, 결과와 기록을 본다."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from dataclasses import asdict
 from datetime import datetime
 from functools import cache
 from pathlib import Path
+from types import TracebackType
 from typing import Any
 
 from automaticrest.audit import AuditLog, AuditLogError, AuditRecord
@@ -21,9 +22,10 @@ from automaticrest.collect.client import ApiLimitExceeded, CollectError, Missing
 from automaticrest.connections import CONNECTIONS, Connection, ConnectionStore, get_connection
 from automaticrest.console import Output, Parser, UsageError, masked
 from automaticrest.keys import FoundKey, KeyStore, KeyStoreError
+from automaticrest.limits import MAX_LIMIT, UNITS, LimitStore, RequestLimitReached
 from automaticrest.load import DataStore, Loaded, RunRecord
 from automaticrest.outbound import ConnectionDisabledError
-from automaticrest.runner import Progress, collect
+from automaticrest.runner import Progress, ResumeError, collect, resume
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -85,7 +87,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     except CommandError as exc:
         out.error(exc.name, str(exc))
         return EXIT_FAILED
-    except (CollectError, OSError, ValueError) as exc:
+    except CollectError as exc:
+        out.error(type(exc).__name__, str(exc), exc.retry_at)
+        return _exit_code(exc)
+    except (OSError, ValueError) as exc:
         out.error(type(exc).__name__, str(exc))
         return _exit_code(exc)
     except Exception as exc:
@@ -100,6 +105,7 @@ def _exit_code(exc: Exception) -> int:
         (ConnectionDisabledError, EXIT_DISABLED),
         (MissingApiKeyError, EXIT_NO_KEY),
         (ApiLimitExceeded, EXIT_LIMIT),
+        (RequestLimitReached, EXIT_LIMIT),
         (ValueError, EXIT_USAGE),
     )
     return next((code for kind, code in codes if isinstance(exc, kind)), EXIT_FAILED)
@@ -138,6 +144,20 @@ def _parser() -> Parser:
     )
     _add_connection(_leaf(actions, "remove", "보관한 키를 지운다", _key_remove))
 
+    actions = _group(commands, "limit", "요청 한도를 보고 고친다")
+    _leaf(actions, "show", "연결마다 요청 한도를 본다", _limit_show)
+    change = _leaf(actions, "set", "내 키의 요청 한도에 맞게 고친다", _limit_set)
+    _add_connection(change)
+    for unit, (title, _) in UNITS.items():
+        change.add_argument(
+            f"--{unit}",
+            type=_limit_value,
+            default=argparse.SUPPRESS,
+            metavar="수",
+            help=f"{title}에 보낼 수 있는 요청의 수. none이면 세지 않는다",
+        )
+    _add_connection(_leaf(actions, "reset", "요청 한도를 처음 값으로 되돌린다", _limit_reset))
+
     actions = _group(commands, "dataset", "모을 수 있는 데이터를 본다")
     listing = _leaf(actions, "list", "데이터셋의 목록을 본다", _dataset_list)
     listing.add_argument(
@@ -151,8 +171,14 @@ def _parser() -> Parser:
     for name, found in CATALOG.items():
         _add_conditions(_leaf(datasets, name, found.title, _collect), found.conditions)
 
-    actions = _group(commands, "run", "수집한 기록을 본다")
+    actions = _group(commands, "run", "수집한 기록을 보고, 끊긴 수집을 이어받는다")
     _add_limit(_leaf(actions, "show", "마지막 수집을 본다", _run_show), 20, "볼 수집의 수")
+    _leaf(actions, "resume", "끊긴 수집의 남은 조각을 받는다", _run_resume).add_argument(
+        "run_id",
+        nargs="?",
+        metavar="번호",
+        help="수집 번호. 없으면 끝나지 않은 수집 가운데 마지막 것",
+    )
 
     actions = _group(commands, "data", "저장한 데이터를 보고 내보낸다")
     show = _leaf(actions, "show", "저장한 행을 본다", _data_show)
@@ -233,6 +259,15 @@ def _dataset_name(text: str) -> str:
             "목록에 없는 데이터셋입니다. automaticrest dataset list 명령으로 볼 수 있습니다."
         )
     return text
+
+
+def _limit_value(text: str) -> int | None:
+    """요청 한도나 `none`을 받는 명령 인자."""
+    if text == "none":
+        return None
+    if not (text.isascii() and text.isdigit() and len(text) <= 10 and 0 < int(text) <= MAX_LIMIT):
+        raise UsageError(f"요청 한도는 1부터 {MAX_LIMIT:,}까지의 정수나 none이어야 합니다.")
+    return int(text)
 
 
 def _positive_int(text: str) -> int:
@@ -426,6 +461,62 @@ def _key_remove(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     return EXIT_OK
 
 
+# limit
+
+
+def _limit_show(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """연결마다 요청 한도를 한 줄에 적는다."""
+    for name in CONNECTIONS:
+        out.line(_limit_line(name))
+    out.result({"limits": [_limit_result(name) for name in CONNECTIONS]})
+    return EXIT_OK
+
+
+def _limit_set(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """준 단위의 한도만 고친다."""
+    changes = {unit: value for unit, value in vars(args).items() if unit in UNITS}
+    if not changes:
+        raise ValueError(f"고칠 한도를 주세요: {', '.join(f'--{unit}' for unit in UNITS)}")
+    LimitStore().save(args.name, changes)
+    out.line(_limit_line(args.name))
+    out.result(_limit_result(args.name))
+    return EXIT_OK
+
+
+def _limit_reset(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """고친 한도를 지운다. 고친 것이 없어도 성공이다."""
+    LimitStore().reset(args.name)
+    out.line(_limit_line(args.name))
+    out.result(_limit_result(args.name))
+    return EXIT_OK
+
+
+def _limit_line(name: str) -> str:
+    """연결 하나의 한도를 사람이 읽는 말로 적는다."""
+    store = LimitStore()
+    limits = store.get(name)
+    counts = {title: getattr(limits, unit) for unit, (title, _) in UNITS.items()}
+    parts = [f"{title} {count:,}건" for title, count in counts.items() if count is not None]
+    text = ", ".join(parts) or "없음"
+    if get_connection(name).api_segments:
+        text += " (API마다 따로 셈)"
+    if store.changed(name):
+        text += " (고침)"
+    return f"{name:<12}  {text}"
+
+
+def _limit_result(name: str) -> dict[str, object]:
+    """연결 하나의 한도를 JSON으로 알려 줄 모양."""
+    store = LimitStore()
+    limits = store.get(name)
+    return {
+        "connection": name,
+        **{unit: getattr(limits, unit) for unit in UNITS},
+        "per_api": get_connection(name).api_segments > 0,
+        "changed": list(store.changed(name)),
+    }
+
+
 # dataset
 
 
@@ -503,19 +594,14 @@ def _collect(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         if name.startswith(prefix)
     }
     plan = found.plan(given)
-    done = 0
-
-    def report(progress: Progress) -> None:
-        nonlocal done
-        done = progress.piece_no
-        out.note(f"{done}/{progress.piece_count} 저장함: {_counts(progress.loaded)}")
-
-    try:
-        result = collect(plan, keys=KeyStore(audit=audit), audit=audit, on_piece=report)
-    except BaseException:
-        if done:
-            out.note(f"조각 {len(plan.pieces)}개 가운데 {done}개까지는 저장했습니다.")
-        raise
+    with _Watch(out, len(plan.pieces)) as watch:
+        result = collect(
+            plan,
+            keys=KeyStore(audit=audit),
+            audit=audit,
+            on_start=watch.start,
+            on_piece=watch.report,
+        )
     out.line(f"모았습니다: {found.dataset.name}, {_counts(result.loaded)}")
     if not result.loaded.received:
         out.note("받은 행이 없습니다. 조건을 확인하세요. 저장해 둔 행은 그대로 둡니다.")
@@ -529,6 +615,44 @@ def _collect(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         }
     )
     return EXIT_OK
+
+
+class _Watch:
+    """수집하는 동안의 알림. 도중에 끊기면 어디까지 저장했고 어떻게 이어받는지 알린다."""
+
+    def __init__(self, out: Output, piece_count: int, done: int = 0) -> None:
+        """조각의 수와, 이미 저장한 조각의 수를 받는다."""
+        self._out = out
+        self._piece_count = piece_count
+        self._done = done
+
+    def start(self, run_id: str) -> None:
+        """시작한 수집의 번호를 적어 둔다."""
+        self._out.run_id = run_id
+
+    def report(self, progress: Progress) -> None:
+        """저장을 마친 조각을 알린다."""
+        self._done += 1
+        self._out.note(
+            f"{progress.piece_no}/{progress.piece_count} 저장함: {_counts(progress.loaded)}"
+        )
+
+    def __enter__(self) -> _Watch:
+        """수집을 시작한다."""
+        return self
+
+    def __exit__(
+        self,
+        kind: type[BaseException] | None,
+        error: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        """오류로 끝났으면 이어받는 방법을 알린다. 오류는 그대로 올린다."""
+        if kind is None or self._out.run_id is None or issubclass(kind, ResumeError):
+            return
+        if self._done:
+            self._out.note(f"조각 {self._piece_count}개 가운데 {self._done}개까지는 저장했습니다.")
+        self._out.note(f"이어받으려면: automaticrest run resume {self._out.run_id}")
 
 
 def _counts(loaded: Loaded) -> str:
@@ -552,6 +676,42 @@ def _run_show(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         for line in _run_lines(record):
             out.line(line)
     out.result({"runs": [_run_result(record) for record in records]})
+    return EXIT_OK
+
+
+def _run_resume(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """끊긴 수집의 남은 조각을 받고, 이번에 저장한 행의 수를 알린다."""
+    store = DataStore()
+    if args.run_id is None:
+        record = store.last_unfinished()
+        if record is None:
+            raise CommandError("NothingToResume", "끝나지 않은 수집이 없습니다.")
+    else:
+        record = store.run(args.run_id)
+        if record is None:
+            raise ValueError("그런 번호의 수집이 없습니다. automaticrest run show 명령으로 보세요.")
+    count, done = record.piece_count, record.pieces_done
+    if done == count:
+        out.line(f"이미 끝난 수집입니다: {record.run_id}")
+    else:
+        out.note(f"이어받습니다: {record.dataset}, 조각 {count}개 가운데 {count - done}개 남음")
+    with _Watch(out, count, done) as watch:
+        watch.start(record.run_id)
+        result = resume(
+            record.run_id, keys=KeyStore(audit=audit), audit=audit, on_piece=watch.report
+        )
+    if done != count:
+        out.line(f"모았습니다: {record.dataset}, {_counts(result.loaded)}")
+        out.line(f"수집 번호: {record.run_id}")
+    out.result(
+        {
+            "run_id": record.run_id,
+            "dataset": record.dataset,
+            "piece_count": count,
+            "pieces_skipped": done,
+            **asdict(result.loaded),
+        }
+    )
     return EXIT_OK
 
 
@@ -653,10 +813,12 @@ def _audit_line(record: AuditRecord) -> str:
 
 
 def _audit_details(body: Mapping[str, Any]) -> str:
-    """수집의 조각, HTTP 상태, 크기, 걸린 시간, 오류의 종류 가운데 기록에 있는 것을 잇는다."""
+    """수집의 조각, 몇 번째 시도인지, HTTP 상태, 크기, 걸린 시간, 오류의 종류를 잇는다."""
     details = []
     if "run_id" in body:
         details.append(f"{body['dataset']} {body['run_id']} 조각 {body['piece_no']}")
+    if body.get("attempt", 1) > 1:
+        details.append(f"{body['attempt']}번째 시도")
     if "status" in body:
         details.append(f"HTTP {body['status']}")
     if "received_bytes" in body:

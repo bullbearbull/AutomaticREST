@@ -46,6 +46,7 @@ from automaticrest.collect.presets.law_go_kr import LawClient
 from automaticrest.collect.presets.opendart import OpenDartClient
 from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
+from automaticrest.limits import LimitError
 from automaticrest.outbound import ConnectionDisabledError, Outbound
 
 SECRET = bytes(range(32))
@@ -102,13 +103,14 @@ class _Opener:
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """소켓을 쓰면 실패하게 한다."""
+    """소켓을 쓰면 실패하게 하고, 실패한 요청을 다시 보내지 않게 한다."""
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("테스트에서 네트워크를 쓰려 했습니다.")
 
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(outbound, "RETRY_DELAYS", ())
 
 
 @pytest.fixture
@@ -196,6 +198,7 @@ def test_a_request_is_recorded_before_and_after(
         "request_id",
         "connection",
         "destination",
+        "attempt",
         "sent_bytes",
         "content_mac",
         "mac_format",
@@ -211,6 +214,7 @@ def test_a_request_is_recorded_before_and_after(
         "request_id",
         "connection",
         "destination",
+        "attempt",
         "elapsed_ms",
         "status",
         "received_bytes",
@@ -219,7 +223,8 @@ def test_a_request_is_recorded_before_and_after(
     assert received["result"] == "received"
     assert (received["status"], received["received_bytes"]) == (200, 6)
     for record in (sending, received):
-        assert (record["format"], record["chain_format"]) == (2, 1)
+        assert (record["format"], record["chain_format"]) == (3, 1)
+        assert record["attempt"] == 1
         assert record["connection"] == "worldbank"
         assert record["destination"] == "api.worldbank.org"
         assert record["actor"]["account"]
@@ -250,6 +255,26 @@ def test_every_record_of_a_request_names_its_piece(
     for record in records:
         named = (record["dataset"], record["run_id"], record["piece_no"])
         assert named == ("worldbank_data", "run_1", 3)
+
+
+def test_a_request_sent_again_is_a_new_request(
+    log_path: Path, monkeypatch: pytest.MonkeyPatch, use_opener: Callable[[_Opener], _Opener]
+) -> None:
+    _enable()
+    monkeypatch.setattr(outbound, "RETRY_DELAYS", (1.0, 1.0))
+    use_opener(_Opener(error=urllib.error.URLError("거절됨")))
+    with pytest.raises(ApiConnectionError):
+        Outbound("worldbank")(URL)
+    records = _requests(log_path)
+    assert [(record["result"], record["attempt"]) for record in records] == [
+        ("sending", 1),
+        ("failed", 1),
+        ("sending", 2),
+        ("failed", 2),
+        ("sending", 3),
+        ("failed", 3),
+    ]
+    assert len({record["request_id"] for record in records}) == 3
 
 
 def test_an_http_error_is_recorded_with_its_status(
@@ -348,7 +373,8 @@ def test_nothing_is_sent_when_the_log_cannot_be_written(
     monkeypatch.setattr(ConnectionStore, "is_enabled", lambda _store, _name: True)
     opener = use_opener(_Opener())
     _block(fresh_home / folder)
-    with pytest.raises(AuditLogError):
+    # 보낸 횟수도 `config`에 적으므로, 그 폴더에 쓰지 못하면 거기에서 먼저 멈춘다.
+    with pytest.raises(AuditLogError if folder == "audit" else LimitError):
         Outbound("worldbank")(URL)
     assert opener.requests == []
 

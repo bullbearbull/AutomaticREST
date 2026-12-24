@@ -63,6 +63,38 @@ automaticrest key remove ecos
 * 키는 [설정 폴더](#설정-폴더)의 `config/keys`에 연결마다 파일 하나로 저장합니다. macOS와 Linux에서는 내 계정만 읽을 수 있는 권한으로 만듭니다. 이 폴더는 다른 사람에게 보내거나 인터넷에 올리지 마세요.
 * 오류 글이나 받은 데이터에 키가 들어 있으면 그 자리를 `****`로 가립니다. 받은 링크에 키가 들어 있을 때도 같으므로, 그 링크를 열 때는 키를 다시 넣어야 합니다.
 
+## 요청 한도
+
+서비스마다 정해진 시간에 보낼 수 있는 요청의 수가 다릅니다. AutomaticREST는 보낸 요청을 세어 그 안에서만 보냅니다. 아래는 서비스가 알리는 한도이고, 2026년 12월에 확인했습니다.
+
+| 연결 | 한도 | 확인한 곳 |
+| -- | -- | -- |
+| `data.go.kr` | API마다 하루 10,000건(개발계정) | [실거래가](https://www.data.go.kr/data/15126469/openapi.do), [단기예보](https://www.data.go.kr/data/15084084/openapi.do) |
+| `finlife` | 하루 10,000건(개인) | [이용약관](https://finlife.fss.or.kr/finlife/api/finlifeApiKey/list.do?menuNo=700034) 제7조 |
+| `fred` | 1분 120건 | [오류 안내](https://fred.stlouisfed.org/docs/api/fred/errors.html) |
+| `kosis` | 1분 200건 | [개발 가이드](https://kosis.kr/openapi/file/openApi_manual_v1.0.pdf) 1.4.2 |
+| `krx` | 하루 10,000건(한국 시간 0시~24시) | [이용약관](https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO002.jsp) 제8조 |
+| `opendart` | 1분 1,000건, 하루 20,000건 | [자주 묻는 질문](https://opendart.fss.or.kr/cop/bbs/selectArticleList.do?bbsId=B0000000000000000002) |
+| `ecos`, `law`, `worldbank` | 알리는 숫자를 찾지 못함 | |
+
+* 여기서 쓰는 API 가운데 초당 한도의 숫자를 알리는 곳이 없어, 모든 연결에서 1초에 1건까지만 보냅니다. 이 숫자는 AutomaticREST가 정한 것입니다.
+* 한도의 90%까지만 씁니다. 하루에 10,000건이면 9,000건까지입니다. 하루는 지난 24시간으로 세고, KRX는 한국 시간 0시에 새로 셉니다.
+* 1분까지는 기다렸다 보냅니다. 더 기다려야 하면 보내지 않고 멈추며, 다시 할 수 있는 시각을 알려 줍니다. 그 뒤에 [남은 조각부터 이어받을](#끊긴-수집-이어받기) 수 있습니다.
+* 보낸 횟수는 [설정 폴더](#설정-폴더)의 `config`에 적습니다. 프로그램을 다시 켜거나, 둘을 함께 실행하거나, 키를 바꿔도 이어서 셉니다. 다른 프로그램에서 같은 키로 보낸 요청은 세지 못합니다.
+* 서비스가 한도를 넘었다고 답하면 다시 보내지 않고 바로 멈춥니다. 서비스가 다시 보낼 시각을 알려 주면 그때까지 요청을 보내지 않습니다.
+* 연결하지 못했거나 응답이 도중에 끊겼거나 서비스가 잠깐 멈췄으면(HTTP 502, 503, 504) 2초, 5초, 15초 뒤에 다시 보냅니다. 다시 보낸 요청도 한도에 셉니다.
+
+운영계정처럼 내 키의 한도가 다르면 고칩니다.
+
+```bash
+automaticrest limit show
+automaticrest limit set data.go.kr --day 100000
+automaticrest limit set worldbank --second 5 --minute none
+automaticrest limit reset data.go.kr
+```
+
+`--second`, `--minute`, `--hour`, `--day`에 서비스가 알려 준 한도를 그대로 넣습니다. 고친 한도도 90%까지만 씁니다. 준 단위만 바뀌고, `none`을 주면 그 단위로는 세지 않습니다. `data.go.kr`에서 고친 한도는 모든 API에 똑같이 쓰고, 세는 것은 API마다 따로입니다.
+
 ## 데이터 모으기
 
 모을 수 있는 데이터셋과 조건은 명령으로 봅니다.
@@ -82,8 +114,20 @@ automaticrest collect opendart_financial_statement --corp-codes 00126380 --bsns-
 ```
 
 * 수집은 조각으로 나누어 받습니다. 지역과 달, 회사와 사업연도, 날짜 같은 것 하나가 조각 하나이고, 조각마다 한 번에 저장합니다. 도중에 끊기면 그 전에 끝난 조각만 남습니다.
-* 같은 수집을 다시 실행하면 처음부터 받습니다. 같은 행이 두 번 들어가지는 않습니다.
 * 조건이 틀리면 요청을 보내지 않고 알려 줍니다.
+
+### 끊긴 수집 이어받기
+
+한도에 닿거나 연결이 끊겨 멈춘 수집은 남은 조각부터 이어받습니다.
+
+```bash
+automaticrest run resume
+automaticrest run resume run_…
+```
+
+* 번호를 주지 않으면 끝나지 않은 수집 가운데 마지막에 시작한 것을 이어받습니다. 번호는 `run show`에 나옵니다.
+* 저장을 마친 조각은 다시 받지 않습니다. 받다가 끊긴 조각은 처음부터 받습니다.
+* `collect`로 같은 수집을 다시 실행하면 이어받지 않고 처음부터 새로 받습니다. 같은 행이 두 번 들어가지는 않습니다.
 
 ## 모은 데이터
 
@@ -94,10 +138,10 @@ automaticrest data export apt_trade out/apt_trade.csv
 ```
 
 * 데이터는 [설정 폴더](#설정-폴더)의 `data/data.sqlite3`에 데이터셋마다 표 하나로 들어갑니다. SQLite 파일 하나이고, 따로 설치할 것은 없습니다.
-* 다시 받은 값이 달라졌으면 새 값으로 바꾸고, 옛 값은 `replaced_rows` 표에 남깁니다.
+* 다시 받은 값이 달라졌으면 새 값으로 바꾸고, 옛 값은 `replaced_rows` 표에 남깁니다. 수집 둘이 겹치면 나중에 받기 시작한 값이 남습니다.
 * 아파트 매매 실거래가처럼 행마다 번호가 없는 데이터는 지역과 달 같은 묶음을 통째로 견줍니다. 다시 받은 묶음에 없는 행은 빼서 `replaced_rows`에 남깁니다. 받은 행이 하나도 없으면 저장해 둔 행을 그대로 둡니다.
 * 값은 모두 글자로 저장합니다. 숫자로 견주거나 계산할 때는 `CAST(value AS REAL)`처럼 바꿔서 씁니다.
-* 언제 어떤 조건으로 모았는지는 `runs` 표(수집)와 `pieces` 표(끝난 조각)에 남고, `run show`로 봅니다.
+* 언제 어떤 조건으로 모았는지는 `runs` 표(수집)와 `pieces` 표(끝난 조각)에 남고, `run show`로 봅니다. `pieces`의 `collected_at`은 그 조각을 받기 시작한 시각입니다.
 * `data export`는 이미 있는 파일을 바꾸지 않습니다. 바꾸려면 `--overwrite`를 줍니다.
 
 ## 다른 프로그램에서 쓰기
@@ -107,7 +151,10 @@ automaticrest data export apt_trade out/apt_trade.csv
 ```json
 {"ok": true, "run_id": "run_…", "dataset": "worldbank_data", "piece_count": 1, "received": 10, "added": 10, "changed": 0, "unchanged": 0, "removed": 0}
 {"ok": false, "error": {"name": "ConnectionDisabledError", "message": "…"}}
+{"ok": false, "run_id": "run_…", "error": {"name": "RequestLimitReached", "message": "…", "retry_at": "2026-12-25T01:00:00+00:00"}}
 ```
+
+시작한 수집이 실패하면 이어받을 때 쓸 `run_id`가 들어 있습니다. `retry_at`은 한도 때문에 멈췄고 다시 할 수 있는 시각을 알 때만 있습니다.
 
 | 종료 코드 | 뜻 |
 | -- | -- |
@@ -116,7 +163,7 @@ automaticrest data export apt_trade out/apt_trade.csv
 | 2 | 명령이나 조건이 틀림 |
 | 3 | 연결이 꺼져 있음 |
 | 4 | API 키가 없음 |
-| 5 | 서비스가 요청 한도를 넘었다고 답함 |
+| 5 | 요청 한도에 닿아 멈춤 |
 | 130 | 실행하는 도중에 멈춤 |
 
 파이썬에서는 이렇게 씁니다.
@@ -134,6 +181,8 @@ print(result.loaded)
 
 DataStore().export_csv(population.dataset, Path("out/population.csv"))
 ```
+
+끊긴 수집은 `automaticrest.runner`의 `resume(run_id)`으로 이어받습니다. `collect()`의 `on_start`에 함수를 주면 시작할 때 수집 번호를 받습니다. 한도에 닿으면 `RequestLimitReached`(`automaticrest.limits`)가 나고, `retry_at`에 다시 할 수 있는 시각이 있습니다.
 
 데이터베이스에 넣지 않고 CSV로 바로 받으려면 `automaticrest.collect.presets` 아래의 모듈을 씁니다.
 
@@ -180,6 +229,7 @@ automaticrest audit verify
 
 * 요청마다 보내기 전에 한 번, 끝난 뒤에 한 번 기록합니다. 실패한 요청과 꺼진 연결이라 막은 요청도 남습니다.
 * 시각, 연결, 호스트, 결과, HTTP 상태, 크기, 걸린 시간, 실행한 계정을 적습니다. 실패한 요청에는 오류의 종류를 적습니다.
+* 다시 보낸 요청은 따로 기록하고, 몇 번째 시도인지 적습니다. 한도에 닿아 보내지 않은 요청은 기록하지 않습니다.
 * 명령이나 `collect()`로 모을 때의 요청에는 데이터셋 이름, 수집 번호, 조각 번호도 적습니다. `runs`와 `pieces` 표의 번호와 같습니다.
 * API 키, 요청 주소와 조건, 받은 내용은 적지 않습니다. 요청 내용은 해시로만 남습니다.
 * 기록을 남기지 못하면 요청을 보내지 않고 `AuditLogError`를 냅니다. 연결도 켜지지 않고 키도 바뀌지 않습니다. 연결을 끄고 키를 지우는 것은 기록을 남기지 못해도 됩니다.

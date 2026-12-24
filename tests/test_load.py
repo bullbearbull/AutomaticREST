@@ -7,6 +7,7 @@ import sqlite3
 import subprocess
 import sys
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -16,17 +17,20 @@ from automaticrest.datasets import Dataset
 from automaticrest.load import DataStore, Loaded, LoadError
 
 SALES = Dataset("sales", "worldbank", key=("shop", "day"))
+#: 조각을 받기 시작한 시각.
+START = datetime(2026, 12, 24, 9, 0, tzinfo=timezone(timedelta(hours=9)))
 
 
 def _row(shop: str = "00126380", day: str = "1", amount: object = 10) -> dict[str, Any]:
     return {"shop": shop, "day": day, "amount": amount}
 
 
-def _load(rows: list[dict[str, Any]], run_id: str = "run_1") -> Loaded:
-    """조각 하나짜리 수집을 저장한다."""
+def _load(rows: list[dict[str, Any]], run_id: str = "run_1", minute: int = 0) -> Loaded:
+    """조각 하나짜리 수집을 저장한다. `minute`은 받기 시작한 시각이다."""
     store = DataStore()
     store.start_run(SALES, run_id, {"year": 2024}, 1)
-    return store.load_piece(SALES, run_id, 1, {"month": 1}, rows)
+    started = START + timedelta(minutes=minute)
+    return store.load_piece(SALES, run_id, 1, {"month": 1}, rows, collected_at=started)
 
 
 def _query(sql: str) -> list[tuple[Any, ...]]:
@@ -69,9 +73,10 @@ def test_values_are_kept_as_the_received_text() -> None:
 def test_loading_the_same_rows_again_adds_nothing() -> None:
     rows = [_row(day="1"), _row(day="2", amount=None)]
     _load(rows)
-    before = _query("SELECT * FROM sales")
-    assert _load(rows, "run_2") == Loaded(received=2, unchanged=2)
-    assert _query("SELECT * FROM sales") == before
+    columns = "shop, day, amount, _run_id, _piece_no"
+    before = _query(f"SELECT {columns} FROM sales")
+    assert _load(rows, "run_2", minute=1) == Loaded(received=2, unchanged=2)
+    assert _query(f"SELECT {columns} FROM sales") == before
     assert _query("SELECT * FROM replaced_rows") == []
 
 
@@ -97,7 +102,7 @@ def test_runs_and_finished_pieces_are_recorded() -> None:
     assert piece == ["run_1", 1, '{"month": 1}']
     assert (received, added, changed, unchanged) == (1, 1, 0, 0)
     assert started.endswith("+00:00")
-    assert started <= collected
+    assert collected == "2026-12-24T00:00:00.000+00:00"
 
 
 def test_an_empty_piece_is_finished_without_a_table() -> None:
@@ -143,18 +148,62 @@ def test_new_columns_are_added_to_the_table() -> None:
 
 def test_rows_and_the_finished_mark_are_stored_together() -> None:
     _load([_row(day="1", amount=10)])
-    store = DataStore()
-    # 같은 번호의 조각은 이미 끝났으므로, 행을 다 넣은 뒤 끝남 표시에서 실패한다.
-    with pytest.raises(LoadError):
-        store.load_piece(SALES, "run_1", 1, {}, [_row(day="1", amount=11), _row(day="2")])
+    with closing(sqlite3.connect(DataStore().path)) as db:
+        db.execute(
+            "CREATE TRIGGER refuse BEFORE INSERT ON pieces BEGIN SELECT RAISE(ABORT, '거절'); END"
+        )
+    # 행을 다 넣은 뒤 끝남 표시에서 실패한다.
+    with pytest.raises(LoadError, match="거절"):
+        _load([_row(day="1", amount=11), _row(day="2")], "run_2", minute=1)
     assert _query("SELECT day, amount FROM sales") == [("1", "10")]
     assert _query("SELECT * FROM replaced_rows") == []
+
+
+def test_a_finished_piece_is_not_stored_again() -> None:
+    _load([_row(day="1", amount=10)])
+    with pytest.raises(LoadError, match="이미 저장했습니다"):
+        DataStore().load_piece(SALES, "run_1", 1, {}, [_row(amount=11)], collected_at=START)
+    assert _query("SELECT day, amount FROM sales") == [("1", "10")]
+
+
+def test_a_value_received_earlier_does_not_replace_a_later_one() -> None:
+    _load([_row(day="1", amount=10), _row(day="2", amount=20)])
+    # 받기 시작한 차례는 run_2, run_3인데 저장은 거꾸로 한다. 2일의 값은 둘 다 그대로 확인했다.
+    later = [_row(day="1", amount=12), _row(day="2", amount=20)]
+    assert _load(later, "run_3", minute=2) == Loaded(received=2, changed=1, unchanged=1)
+    earlier = [_row(day="1", amount=11), _row(day="2", amount=19), _row(day="3", amount=30)]
+    assert _load(earlier, "run_2", minute=1) == Loaded(received=3, added=1, unchanged=2)
+    assert _query("SELECT day, amount, _run_id FROM sales ORDER BY day") == [
+        ("1", "12", "run_3"),
+        ("2", "20", "run_1"),
+        ("3", "30", "run_2"),
+    ]
+    assert _query("SELECT replaced_by_run_id FROM replaced_rows") == [("run_3",)]
+    assert _load(earlier, "run_4", minute=3) == Loaded(received=3, changed=2, unchanged=1)
+
+
+def test_a_value_from_a_wrong_clock_can_still_be_replaced() -> None:
+    """시계가 앞서 있을 때 저장한 값도, 시계를 고친 뒤 받은 새 값으로 바뀐다."""
+    tomorrow = datetime.now(timezone.utc) + timedelta(days=1)
+    DataStore().start_run(SALES, "run_1", {}, 1)
+    DataStore().load_piece(SALES, "run_1", 1, {}, [_row(amount=10)], collected_at=tomorrow)
+    assert _load([_row(amount=11)], "run_2") == Loaded(received=1, changed=1)
+
+
+def test_a_table_without_the_collected_time_is_still_used() -> None:
+    _load([_row(day="1", amount=10)])
+    with closing(sqlite3.connect(DataStore().path)) as db:
+        db.execute("ALTER TABLE sales DROP COLUMN _collected_at")
+    assert _load([_row(day="1", amount=11)], "run_2") == Loaded(received=1, changed=1)
+    assert [list(row) for row in DataStore().rows(SALES)] == [["shop", "day", "amount"]]
+    assert _load([_row(day="1", amount=9)], "run_3", minute=-1) == Loaded(received=1, unchanged=1)
 
 
 def test_a_program_that_stops_while_storing_leaves_nothing() -> None:
     _load([_row(day="1", amount=10)])
     code = (
         "import os\n"
+        "from datetime import datetime, timezone\n"
         "from automaticrest import load\n"
         "from automaticrest.datasets import Dataset\n"
         "real = load._upsert\n"
@@ -166,7 +215,8 @@ def test_a_program_that_stops_while_storing_leaves_nothing() -> None:
         "rows = [{'shop': '00126380', 'day': str(day), 'amount': 5} for day in range(20000)]\n"
         "store = load.DataStore()\n"
         "store.start_run(sales, 'run_2', {}, 1)\n"
-        "store.load_piece(sales, 'run_2', 1, {}, rows)\n"
+        "started = datetime.now(timezone.utc)\n"
+        "store.load_piece(sales, 'run_2', 1, {}, rows, collected_at=started)\n"
     )
     assert subprocess.run([sys.executable, "-c", code], timeout=60).returncode == 7
     assert _query("SELECT day, amount FROM sales") == [("1", "10")]
@@ -177,13 +227,16 @@ def test_a_program_that_stops_while_storing_leaves_nothing() -> None:
 def test_programs_can_store_at_the_same_time() -> None:
     code = (
         "import sys\n"
+        "from datetime import datetime, timezone\n"
         "from automaticrest.datasets import Dataset\n"
         "from automaticrest.load import DataStore\n"
         "sales = Dataset('sales', 'worldbank', key=('shop', 'day'))\n"
         "rows = [{'shop': '1', 'day': str(day), 'amount': day} for day in range(50)]\n"
         "store = DataStore()\n"
         "store.start_run(sales, sys.argv[1], {}, 10)\n"
-        "for number in range(10): store.load_piece(sales, sys.argv[1], number, {}, rows)\n"
+        "for number in range(10):\n"
+        "    started = datetime.now(timezone.utc)\n"
+        "    store.load_piece(sales, sys.argv[1], number, {}, rows, collected_at=started)\n"
     )
     programs = [subprocess.Popen([sys.executable, "-c", code, f"run_{n}"]) for n in range(4)]
     assert [program.wait(timeout=60) for program in programs] == [0, 0, 0, 0]
@@ -233,12 +286,13 @@ def test_a_folder_that_cannot_be_made_is_reported(fresh_home: Path) -> None:
 TRADES = Dataset("trades", "worldbank", key=("region",), unique=False)
 
 
-def _trades(rows: list[tuple[str, object]], run_id: str) -> Loaded:
-    """묶음으로 바꾸는 데이터셋의 조각 하나를 저장한다."""
+def _trades(rows: list[tuple[str, object]], run_id: str, minute: int = 0) -> Loaded:
+    """묶음으로 바꾸는 데이터셋의 조각 하나를 저장한다. `minute`은 받기 시작한 시각이다."""
     store = DataStore()
     store.start_run(TRADES, run_id, {}, 1)
     received = [{"region": region, "price": price} for region, price in rows]
-    return store.load_piece(TRADES, run_id, 1, {}, received)
+    started = START + timedelta(minutes=minute)
+    return store.load_piece(TRADES, run_id, 1, {}, received, collected_at=started)
 
 
 def test_equal_rows_of_a_group_are_all_kept() -> None:
@@ -269,6 +323,18 @@ def test_a_group_becomes_what_was_received_last() -> None:
     ]
 
 
+def test_a_group_received_earlier_does_not_replace_a_later_one() -> None:
+    _trades([("a", 10), ("a", 20)], "run_1")
+    # 나중에 받기 시작한 run_3에서는 20이 없어졌다. 남은 행이 그대로여도 되살리지 않는다.
+    assert _trades([("a", 10)], "run_3", minute=2) == Loaded(received=1, unchanged=1, removed=1)
+    earlier: list[tuple[str, object]] = [("a", 10), ("a", 20), ("b", 5)]
+    assert _trades(earlier, "run_2", minute=1) == Loaded(received=3, added=1, unchanged=2)
+    assert _query("SELECT region, price, _run_id FROM trades ORDER BY region") == [
+        ("a", "10", "run_1"),
+        ("b", "5", "run_2"),
+    ]
+
+
 def test_an_empty_answer_does_not_remove_a_group() -> None:
     _trades([("a", 10)], "run_1")
     assert _trades([], "run_2") == Loaded()
@@ -279,7 +345,7 @@ def test_a_group_needs_its_key() -> None:
     store = DataStore()
     store.start_run(TRADES, "run_1", {}, 1)
     with pytest.raises(LoadError, match="region"):
-        store.load_piece(TRADES, "run_1", 1, {}, [{"price": 1}])
+        store.load_piece(TRADES, "run_1", 1, {}, [{"price": 1}], collected_at=START)
     assert _query("SELECT * FROM pieces") == []
 
 
@@ -290,7 +356,8 @@ def test_a_group_and_the_finished_mark_are_stored_together() -> None:
     with closing(sqlite3.connect(store.path)) as db:
         db.execute("DROP TABLE replaced_rows")
     with pytest.raises(LoadError):
-        store.load_piece(TRADES, "run_2", 1, {}, [{"region": "a", "price": 20}])
+        rows = [{"region": "a", "price": 20}]
+        store.load_piece(TRADES, "run_2", 1, {}, rows, collected_at=START)
     assert _query("SELECT price FROM trades") == [("10",)]
     assert _query("SELECT run_id FROM pieces") == [("run_1",)]
 
@@ -318,3 +385,20 @@ def test_runs_show_the_last_one_first() -> None:
         Loaded(received=1, added=1),
     )
     assert [record.run_id for record in DataStore().runs(1)] == ["run_2"]
+
+
+def test_an_unfinished_run_can_be_found() -> None:
+    store = DataStore()
+    assert (store.run("run_1"), store.last_unfinished()) == (None, None)
+    _load([_row()], "run_1")
+    assert store.last_unfinished() is None
+    for run_id in ("run_2", "run_3"):
+        store.start_run(SALES, run_id, {}, 2)
+        store.load_piece(SALES, run_id, 1, {"month": 1}, [_row()], collected_at=START)
+    store.load_piece(SALES, "run_3", 2, {"month": 2}, [], collected_at=START)
+    found = store.last_unfinished()
+    assert found is not None
+    assert (found.run_id, found.pieces_done, found.piece_count) == ("run_2", 1, 2)
+    assert store.run("run_2") == found
+    assert store.run("run_4") is None
+    assert store.finished_pieces("run_3") == {1: {"month": 1}, 2: {"month": 2}}

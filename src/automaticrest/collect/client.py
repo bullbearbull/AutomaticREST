@@ -14,6 +14,7 @@ import xml.parsers.expat
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Protocol, TypeVar
 
@@ -48,6 +49,9 @@ _ValueT = TypeVar("_ValueT")
 
 class CollectError(Exception):
     """수집기에서 나는 오류의 뿌리."""
+
+    #: 다시 할 수 있는 시각. 요청 한도 때문에 멈춘 오류에만 있고, 모르면 `None`이다.
+    retry_at: datetime | None = None
 
 
 class MissingApiKeyError(CollectError):
@@ -253,18 +257,23 @@ def mask_secret_in_error(exc: CollectError, secret: str) -> CollectError:
     """오류의 글에서 비밀값을 가린 같은 종류의 새 오류를 만든다.
 
     원문과 퍼센트 인코딩 형태를 모두 `****`로 바꾸고, `ApiError`면 `code`도 가린다.
-    종류·`service`·`status`는 그대로 두며, 비밀값이 빈 글자면 받은 오류를 그대로 돌려준다.
+    종류·`service`·`status`·`retry_at`은 그대로 두며, 비밀값이 빈 글자면 받은 오류를 그대로
+    돌려준다.
     """
     if not secret:
         return exc
+    masked: CollectError
     if isinstance(exc, ApiError):
-        return type(exc)(
+        masked = type(exc)(
             exc.service,
             _mask_text(exc.code, secret),
             _mask_text(exc.message, secret),
             status=exc.status,
         )
-    return type(exc)(_mask_text(str(exc), secret))
+    else:
+        masked = type(exc)(_mask_text(str(exc), secret))
+    masked.retry_at = exc.retry_at
+    return masked
 
 
 @contextmanager

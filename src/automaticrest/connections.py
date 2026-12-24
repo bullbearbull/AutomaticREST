@@ -24,6 +24,24 @@ from automaticrest.settings import config_dir
 
 
 @dataclass(frozen=True)
+class Limits:
+    """정해진 시간 안에 보낼 수 있는 요청의 수. `None`이면 그 단위로는 세지 않는다.
+
+    하루는 지난 24시간으로 센다. `korean_day`가 참이면 한국 시간 0시부터 24시까지로 센다.
+    """
+
+    second: int | None = None
+    minute: int | None = None
+    hour: int | None = None
+    day: int | None = None
+    korean_day: bool = False
+
+
+#: 서비스가 초당 한도를 알려 주지 않을 때 쓰는 수.
+_PER_SECOND = 1
+
+
+@dataclass(frozen=True)
 class Connection:
     """외부 서비스 하나. 이 연결로는 `host`에만 요청을 보낸다.
 
@@ -33,6 +51,9 @@ class Connection:
     `key_env`는 키를 읽는 환경 변수이고, 없으면 키가 필요 없는 서비스다. `client`는 키를 받아
     프리셋의 클라이언트를 만들며, 키의 모양이 틀리면 `ValueError`를 낸다. `key_hidden`이 참이면
     키의 끝 4자리도 보여 주지 않는다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
+
+    `limits`는 서비스가 정한 요청 한도다. 한도를 API마다 따로 세는 서비스면 `api_segments`가
+    API 하나를 가리키는 경로 조각의 수이고, 0이면 연결 전체를 함께 센다.
     """
 
     name: str
@@ -44,10 +65,16 @@ class Connection:
     client: Callable[[str], object] | None = None
     key_hidden: bool = False
     terms: str = ""
+    limits: Limits = Limits(second=_PER_SECOND)
+    api_segments: int = 0
 
     def masked(self, key: ApiKey) -> str:
         """키를 화면에 보여 줄 모양 — 끝 4자리나 `****`."""
         return MASK if self.key_hidden else key.masked()
+
+    def counted_as(self, path: str) -> str:
+        """요청 횟수를 함께 셀 이름. API마다 따로 세는 서비스면 경로의 앞부분을 붙인다."""
+        return "/".join([self.name, *path.split("/")[1 : self.api_segments + 1]])
 
 
 def _connection(
@@ -61,10 +88,23 @@ def _connection(
     client: Callable[[str], object] | None = None,
     key_hidden: bool = False,
     terms: str = "",
+    limits: Limits = Limits(second=_PER_SECOND),
+    api_segments: int = 0,
 ) -> Connection:
     """프리셋의 기본 주소에서 호스트를 꺼내 연결을 만든다."""
-    host = urllib.parse.urlsplit(base_url).netloc
-    return Connection(name, title, host, key_param, key_segment, key_env, client, key_hidden, terms)
+    return Connection(
+        name,
+        title,
+        urllib.parse.urlsplit(base_url).netloc,
+        key_param,
+        key_segment,
+        key_env,
+        client,
+        key_hidden,
+        terms,
+        limits,
+        api_segments,
+    )
 
 
 #: 연결 이름(프리셋의 `SERVICE`)으로 찾는 전체 목록.
@@ -79,6 +119,9 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_env=data_go_kr.KEY_ENV_VAR,
             client=data_go_kr.DataGoKrClient,
             terms="데이터마다 이용허락범위가 다릅니다. 기상청 단기예보는 출처를 표시해야 합니다.",
+            # 개발계정의 하루 한도. /<기관>/<API>/<기능>에서 앞의 둘이 API 하나다.
+            limits=Limits(second=_PER_SECOND, day=10_000),
+            api_segments=2,
         ),
         # /api/<서비스>/<키>/json/kr/…
         _connection(
@@ -100,6 +143,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             client=finlife.FinlifeClient,
             terms="이용약관이 받은 정보를 복제하거나 저장하거나 전송하는 것을 금지합니다. "
             "모으기 전에 약관을 확인하세요.",
+            # 개인의 하루 한도. 법인과 단체는 횟수를 제한하지 않는다.
+            limits=Limits(second=_PER_SECOND, day=10_000),
         ),
         _connection(
             fred.SERVICE,
@@ -110,6 +155,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             client=fred.FredClient,
             terms="이용약관이 받은 데이터를 저장하거나 데이터베이스에 넣는 것을 제한합니다. "
             "모으기 전에 약관을 확인하세요.",
+            limits=Limits(second=_PER_SECOND, minute=120),
         ),
         _connection(
             kosis.SERVICE,
@@ -119,6 +165,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_env=kosis.KEY_ENV_VAR,
             client=kosis.KosisClient,
             terms="출처를 표시해야 하고, 받은 그대로 제3자에게 유료로 제공할 수 없습니다.",
+            limits=Limits(second=_PER_SECOND, minute=200),
         ),
         # 키를 요청 헤더로 보내므로 주소에는 키의 자리가 없다.
         _connection(
@@ -129,6 +176,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             client=krx.KrxClient,
             terms="비상업적인 목적으로만 쓸 수 있고, 제3자에게 제공할 수 없습니다. "
             "API마다 이용 승인을 받아야 합니다.",
+            limits=Limits(second=_PER_SECOND, day=10_000, korean_day=True),
         ),
         _connection(
             law_go_kr.SERVICE,
@@ -147,6 +195,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_param=opendart.KEY_PARAM,
             key_env=opendart.KEY_ENV_VAR,
             client=opendart.OpenDartClient,
+            # 분당 1,000회 이상이면 IP를 한 시간 막는다.
+            limits=Limits(second=_PER_SECOND, minute=1_000, day=20_000),
         ),
         _connection(
             worldbank.SERVICE,
