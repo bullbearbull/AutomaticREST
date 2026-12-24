@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from automaticrest.audit import AuditLog
+from automaticrest.audit import AuditLog, PieceRef
 from automaticrest.cli import main
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 
@@ -119,6 +119,18 @@ def test_audit_show_prints_one_line_for_each_record(
     assert main(["audit", "show", "--limit", "1"]) == 0
     (line,) = capsys.readouterr().out.splitlines()
     assert "감사 로그 봄" in line
+
+
+def test_audit_show_names_the_piece_of_a_collection(capsys: pytest.CaptureFixture[str]) -> None:
+    piece = PieceRef("worldbank_data", "run_1", 2)
+    log = AuditLog()
+    log.request_received(
+        log.request_started("worldbank", "api.worldbank.org", b"", piece=piece), 200, 5
+    )
+    assert main(["audit", "show"]) == 0
+    sent, received = capsys.readouterr().out.splitlines()
+    assert "요청 보냄  worldbank  worldbank_data run_1 조각 2" in sent
+    assert "응답 받음  worldbank  worldbank_data run_1 조각 2, HTTP 200, 5바이트" in received
 
 
 @pytest.mark.parametrize("limit", ["0", "-1", "x"])

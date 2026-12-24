@@ -19,7 +19,7 @@
 | [OpenDART](https://opendart.fss.or.kr) | 기업 개황, 공시 목록, 재무제표 | `opendart` | `AUTOMATICREST_OPENDART_API_KEY` |
 | [세계은행](https://data.worldbank.org) | 나라별 지표 | `worldbank` | 필요 없음 |
 
-결과는 CSV 파일로 저장합니다. 요청은 [켠 연결](#연결-켜고-끄기)로만 나갑니다. 키가 필요 없는 세계은행을 예로 들면, 연결을 켠 뒤 이렇게 씁니다.
+결과는 CSV 파일로 저장합니다. 세계은행의 지표 값은 [데이터베이스에 쌓을](#데이터베이스에-쌓기) 수도 있습니다. 요청은 [켠 연결](#연결-켜고-끄기)로만 나갑니다. 키가 필요 없는 세계은행을 예로 들면, 연결을 켠 뒤 이렇게 씁니다.
 
 ```python
 from pathlib import Path
@@ -39,6 +39,30 @@ path = collect_worldbank(
 `transport`에는 그 서비스의 연결 이름으로 만든 `Outbound`를 넘깁니다. 넘기지 않으면 요청을 보내지 않고 오류를 냅니다.
 
 오류 글이나 받은 데이터에 API 키가 들어 있으면 그 자리를 `****`로 가립니다. 받은 링크에 키가 들어 있을 때도 같으므로, 그 링크를 열 때는 키를 다시 넣어야 합니다.
+
+## 데이터베이스에 쌓기
+
+세계은행의 나라별 지표 값은 이 PC의 SQLite 파일 하나에 쌓을 수 있습니다. 따로 설치할 것은 없습니다.
+
+```python
+from pathlib import Path
+
+from automaticrest.datasets import WORLDBANK_DATA, worldbank_data
+from automaticrest.load import DataStore
+from automaticrest.runner import collect
+
+result = collect(worldbank_data(["SP.POP.TOTL", "NY.GDP.MKTP.CD"], "KOR", date="2015:2024"))
+print(result.loaded)
+
+DataStore().export_csv(WORLDBANK_DATA, Path("out/worldbank_data.csv"))
+```
+
+* 데이터는 [설정 폴더](#설정-폴더)의 `data/data.sqlite3`에 `worldbank_data` 표로 들어갑니다. `export_csv`는 이 표를 CSV로 내보냅니다.
+* 같은 수집을 다시 실행해도 같은 행이 두 번 들어가지 않습니다. 출처, 지표, 나라, 시점이 같으면 같은 행입니다.
+* 다시 받은 값이 달라졌으면 새 값으로 바꾸고, 옛 값은 `replaced_rows` 표에 남깁니다.
+* 지표 하나의 행을 한 번에 저장합니다. 도중에 끊기면 그 전에 끝난 지표만 남습니다.
+* 값은 모두 글자로 저장합니다. 숫자로 견주거나 계산할 때는 `CAST(value AS REAL)`처럼 바꿔서 씁니다.
+* 언제 어떤 조건으로 모았는지는 `runs` 표(수집)와 `pieces` 표(끝난 지표)에 남습니다.
 
 ## 연결 켜고 끄기
 
@@ -68,6 +92,7 @@ automaticrest audit verify
 
 * 요청마다 보내기 전에 한 번, 끝난 뒤에 한 번 기록합니다. 실패한 요청과 꺼진 연결이라 막은 요청도 남습니다.
 * 시각, 연결, 호스트, 결과, HTTP 상태, 크기, 걸린 시간, 실행한 계정을 적습니다. 실패한 요청에는 오류의 종류를 적습니다.
+* 데이터베이스에 쌓는 수집의 요청에는 데이터셋 이름, 수집 번호, 조각 번호도 적습니다. `runs`와 `pieces` 표의 번호와 같습니다.
 * API 키, 요청 주소와 조건, 받은 내용은 적지 않습니다. 요청 내용은 해시로만 남습니다.
 * 기록을 남기지 못하면 요청을 보내지 않고 `AuditLogError`를 냅니다. 연결도 켜지지 않습니다. 끄는 것은 기록을 남기지 못해도 됩니다.
 * 기록은 더하기만 합니다. 고치거나 지우는 기능은 없습니다.

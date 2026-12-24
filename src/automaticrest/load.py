@@ -1,0 +1,262 @@
+"""적재 — 받은 조각을 저장소에 넣고, 저장한 데이터를 CSV로 내보낸다.
+
+저장소는 데이터 폴더의 SQLite 파일 하나다. 어디에 어떻게 저장하는지는 이 모듈만 안다.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator, Mapping, Sequence
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from automaticrest.collect.client import CollectError, replace_lone_surrogates, write_rows_csv
+from automaticrest.datasets import Dataset
+from automaticrest.settings import data_dir
+
+#: 다른 프로세스가 저장하는 동안 기다리는 시간(초).
+_LOCK_TIMEOUT = 30.0
+#: 행마다 붙는 칸 — 지금 값을 넣은 수집 번호와 조각 번호. CSV에는 내보내지 않는다.
+_ORIGIN = ("_run_id", "_piece_no")
+
+_SCHEMA = (
+    # 수집 하나. 조각이 `piece_count`개 모두 `pieces`에 있으면 끝난 수집이다.
+    "CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, dataset TEXT NOT NULL, "
+    "conditions TEXT NOT NULL, piece_count INTEGER NOT NULL, started_at TEXT NOT NULL)",
+    # 저장을 마친 조각. 행과 한 번에 저장하므로, 여기에 있으면 그 조각의 행이 모두 들어간 것이다.
+    "CREATE TABLE IF NOT EXISTS pieces (run_id TEXT NOT NULL, piece_no INTEGER NOT NULL, "
+    "conditions TEXT NOT NULL, collected_at TEXT NOT NULL, received INTEGER NOT NULL, "
+    "added INTEGER NOT NULL, changed INTEGER NOT NULL, unchanged INTEGER NOT NULL, "
+    "PRIMARY KEY (run_id, piece_no))",
+    # 새 값으로 바뀐 행의 옛 값(`row`는 JSON)과, 옛 값과 새 값을 넣은 조각.
+    "CREATE TABLE IF NOT EXISTS replaced_rows (dataset TEXT NOT NULL, row TEXT NOT NULL, "
+    "run_id TEXT NOT NULL, piece_no INTEGER NOT NULL, "
+    "replaced_by_run_id TEXT NOT NULL, replaced_by_piece_no INTEGER NOT NULL)",
+)
+
+_Cells = dict[str, str | None]
+
+
+class LoadError(CollectError):
+    """받은 데이터를 저장하거나 저장한 데이터를 읽지 못했을 때."""
+
+
+@dataclass(frozen=True)
+class Loaded:
+    """받은 행의 수와, 그 가운데 새로 더한 것, 값을 바꾼 것, 이미 같은 값이 있던 것의 수."""
+
+    received: int = 0
+    added: int = 0
+    changed: int = 0
+    unchanged: int = 0
+
+    def __add__(self, other: Loaded) -> Loaded:
+        """두 결과의 수를 더한다."""
+        return Loaded(
+            self.received + other.received,
+            self.added + other.added,
+            self.changed + other.changed,
+            self.unchanged + other.unchanged,
+        )
+
+
+class DataStore:
+    """이 PC의 저장소. 데이터셋마다 표가 하나씩 있다.
+
+    값은 모두 글자로 저장하고 없는 값은 `NULL`이다. 열쇠가 같은 행은 한 번만 들어가며, 다시
+    받은 값이 다르면 새 값으로 바꾸고 옛 값은 `replaced_rows` 표에 남긴다.
+    """
+
+    def __init__(self, path: Path | None = None) -> None:
+        """저장소 파일을 정한다. 주지 않으면 데이터 폴더의 `data.sqlite3`다."""
+        self.path = data_dir() / "data.sqlite3" if path is None else path
+
+    def start_run(
+        self, dataset: Dataset, run_id: str, conditions: Mapping[str, object], piece_count: int
+    ) -> None:
+        """수집을 시작한 일을 남긴다. 조각을 저장하기 전에 한 번 부른다."""
+        with self._errors("저장소에 쓰지"):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            if not self.path.exists():
+                self.path.touch(mode=0o600)
+            with self._transaction() as db:
+                for statement in _SCHEMA:
+                    db.execute(statement)
+                db.execute(
+                    "INSERT INTO runs VALUES (?, ?, ?, ?, ?)",
+                    (run_id, dataset.name, _json(conditions), piece_count, _now()),
+                )
+
+    def load_piece(
+        self,
+        dataset: Dataset,
+        run_id: str,
+        piece_no: int,
+        conditions: Mapping[str, object],
+        rows: Sequence[Mapping[str, Any]],
+    ) -> Loaded:
+        """방금 받은 조각의 행과 끝났다는 표시를 한 번에 저장한다. 실패하면 둘 다 남지 않는다."""
+        cells = _checked_cells(dataset, rows)
+        with self._errors("저장소에 쓰지"), self._transaction() as db:
+            loaded = Loaded(len(rows), unchanged=len(rows) - len(cells))
+            if cells:
+                columns = _prepare_table(db, dataset, cells)
+                loaded += _upsert(db, dataset, columns, cells, (run_id, piece_no))
+            db.execute(
+                "INSERT INTO pieces VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    run_id,
+                    piece_no,
+                    _json(conditions),
+                    _now(),
+                    loaded.received,
+                    loaded.added,
+                    loaded.changed,
+                    loaded.unchanged,
+                ),
+            )
+        return loaded
+
+    def export_csv(self, dataset: Dataset, path: Path) -> Path:
+        """저장한 데이터셋을 열쇠 차례로 늘어놓아 CSV로 내보내고 경로를 돌려준다."""
+        with self._errors("저장소를 읽지"):
+            rows = self._read(dataset) if self.path.is_file() else []
+        if not rows:
+            raise LoadError(f"저장한 {dataset.name} 데이터가 없습니다.")
+        return write_rows_csv(rows, path)
+
+    def _read(self, dataset: Dataset) -> list[_Cells]:
+        """표의 모든 행을 열쇠 차례로 읽는다. 표가 없으면 빈 목록이다."""
+        with closing(self._connect()) as db:
+            columns = _data_columns(db, dataset)
+            if not columns:
+                return []
+            order = _names(dataset.key)
+            query = f"SELECT {_names(columns)} FROM {_name(dataset.name)} ORDER BY {order}"
+            return [dict(zip(columns, row, strict=True)) for row in db.execute(query)]
+
+    def _connect(self) -> sqlite3.Connection:
+        """저장소 파일을 연다. 트랜잭션은 `_transaction`으로 직접 연다."""
+        return sqlite3.connect(self.path, timeout=_LOCK_TIMEOUT, isolation_level=None)
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """쓰기 잠금을 잡은 트랜잭션. 오류로 끝나면 되돌린다."""
+        with closing(self._connect()) as db:
+            db.execute("BEGIN IMMEDIATE")
+            with db:
+                yield db
+
+    @contextmanager
+    def _errors(self, action: str) -> Iterator[None]:
+        """파일과 SQLite의 오류를 `LoadError`로 바꾼다."""
+        try:
+            yield
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            raise LoadError(
+                f"{action} 못했습니다({type(exc).__name__}): {exc} [{self.path}]"
+            ) from exc
+
+
+def _checked_cells(dataset: Dataset, rows: Sequence[Mapping[str, Any]]) -> list[_Cells]:
+    """값을 글자로 바꾸고 열쇠를 확인한다. 똑같이 겹친 행은 하나만 남긴다.
+
+    열쇠 칸이 비었거나, 열쇠가 같은데 값이 다른 행이 있으면 `LoadError`다. 그대로 넣으면 행이
+    두 번 들어가거나 사라지기 때문이다.
+    """
+    found: dict[tuple[str | None, ...], _Cells] = {}
+    for row in rows:
+        cells = {name: _text(value) for name, value in row.items()}
+        key = tuple(cells.get(name) for name in dataset.key)
+        if None in key:
+            raise LoadError(
+                f"{dataset.name}: 받은 행에 열쇠 칸({', '.join(dataset.key)})이 없습니다."
+            )
+        if found.setdefault(key, cells) != cells:
+            raise LoadError(f"{dataset.name}: 열쇠가 같은데 값이 다른 행을 받았습니다: {key}")
+    return list(found.values())
+
+
+def _prepare_table(db: sqlite3.Connection, dataset: Dataset, rows: Sequence[_Cells]) -> list[str]:
+    """받은 칸이 모두 있도록 표를 만들거나 열을 더하고, 데이터 열의 이름을 돌려준다."""
+    received = list(dict.fromkeys(name for row in rows for name in row))
+    columns = _data_columns(db, dataset)
+    if not columns:
+        parts = [f"{_name(name)} TEXT NOT NULL" for name in dataset.key]
+        parts += [f"{_name(name)} TEXT" for name in received if name not in dataset.key]
+        parts += [f"{_ORIGIN[0]} TEXT NOT NULL", f"{_ORIGIN[1]} INTEGER NOT NULL"]
+        parts.append(f"PRIMARY KEY ({_names(dataset.key)})")
+        db.execute(f"CREATE TABLE {_name(dataset.name)} ({', '.join(parts)})")
+    else:
+        for name in received:
+            if name not in columns:
+                db.execute(f"ALTER TABLE {_name(dataset.name)} ADD COLUMN {_name(name)} TEXT")
+    return _data_columns(db, dataset)
+
+
+def _upsert(
+    db: sqlite3.Connection,
+    dataset: Dataset,
+    columns: Sequence[str],
+    rows: Sequence[_Cells],
+    origin: tuple[str, int],
+) -> Loaded:
+    """새 행은 더하고 값이 달라진 행은 바꾼다. 값이 같은 행은 건드리지 않는다."""
+    table = _name(dataset.name)
+    where = " AND ".join(f"{_name(name)} = ?" for name in dataset.key)
+    every = [*columns, *_ORIGIN]
+    select = f"SELECT {_names(every)} FROM {table} WHERE {where}"
+    insert = f"INSERT INTO {table} ({_names(every)}) VALUES ({', '.join('?' * len(every))})"
+    update = f"UPDATE {table} SET {', '.join(f'{_name(name)} = ?' for name in every)} WHERE {where}"
+    added = changed = 0
+    for row in rows:
+        key = [row[name] for name in dataset.key]
+        values = tuple(row.get(name) for name in columns)
+        saved = db.execute(select, key).fetchone()
+        if saved is None:
+            db.execute(insert, (*values, *origin))
+            added += 1
+        elif saved[: len(columns)] != values:
+            old = dict(zip(columns, saved, strict=False))
+            db.execute(
+                "INSERT INTO replaced_rows VALUES (?, ?, ?, ?, ?, ?)",
+                (dataset.name, _json(old), *saved[len(columns) :], *origin),
+            )
+            db.execute(update, (*values, *origin, *key))
+            changed += 1
+    return Loaded(added=added, changed=changed, unchanged=len(rows) - added - changed)
+
+
+def _data_columns(db: sqlite3.Connection, dataset: Dataset) -> list[str]:
+    """표에 있는 데이터 열의 이름. 표가 없으면 빈 목록이다."""
+    rows = db.execute("SELECT name FROM pragma_table_info(?)", (dataset.name,))
+    return [name for (name,) in rows if name not in _ORIGIN]
+
+
+def _text(value: object) -> str | None:
+    """저장할 글자. 없는 값은 `None`이고, UTF-8로 쓸 수 없는 글자는 U+FFFD로 바꾼다."""
+    return None if value is None else replace_lone_surrogates(str(value))
+
+
+def _name(name: str) -> str:
+    """SQL에 넣을 표나 열의 이름."""
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _names(names: Sequence[str]) -> str:
+    """SQL에 넣을 이름의 목록."""
+    return ", ".join(_name(name) for name in names)
+
+
+def _json(value: Mapping[str, object]) -> str:
+    """사람이 읽을 수 있는 JSON 글자."""
+    return json.dumps(value, ensure_ascii=False)
+
+
+def _now() -> str:
+    """지금 시각(UTC)."""
+    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
