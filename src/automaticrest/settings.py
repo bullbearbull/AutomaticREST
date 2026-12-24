@@ -28,3 +28,8 @@ def home_dir() -> Path:
 def config_dir() -> Path:
     """설정 파일을 두는 폴더."""
     return home_dir() / "config"
+
+
+def audit_dir() -> Path:
+    """감사 로그를 두는 폴더."""
+    return home_dir() / "audit"
