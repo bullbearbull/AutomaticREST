@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 import xml.etree.ElementTree as ElementTree
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from automaticrest.collect.client import (
@@ -19,6 +20,8 @@ from automaticrest.collect.client import (
     check_page_echo,
     check_page_limit,
     decode_json,
+    mask_secret_in_rows,
+    masked_errors,
     pages_for,
     read_int,
     reject_dtd_declarations,
@@ -42,6 +45,8 @@ LIMIT_EXCEEDED_CODES = frozenset({"22", "23"})
 DEFAULT_NUM_OF_ROWS = 100
 #: 응답 본문을 해석할 수 없을 때 ApiError에 싣는 메시지.
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
+#: 요청 경로 — `/`로 시작하고, 주소의 경로에 그대로 쓸 수 있는 글자만 받는다.
+_PATH = re.compile(r"/[0-9A-Za-z\-._~!$&'()*+,;=:@%/]*", re.ASCII)
 
 #: 포털 오픈API 에러코드 표(에러코드 → 설명). 20은 인증키 누락과 접근 거부 두 뜻이 있다.
 RESULT_CODES: dict[str, str] = {
@@ -136,8 +141,11 @@ class DataGoKrClient:
         `max_pages`를 주면 그 수만큼만 받고, 데이터 없음(03)은 빈 목록으로 본다.
         `totalCount`가 남았더라도 정상 응답의 빈 쪽이 오면 거기서 멈춘다.
         받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 행이 있는 쪽의 쪽 번호가
-        요청한 값과 다르면 `ApiError`를 낸다.
+        요청한 값과 다르면 `ApiError`를 낸다. `path`는 `/`로 시작해야 하고, 빈칸·`#`·`?`처럼
+        주소의 경로에 쓸 수 없는 글자가 있으면 `ValueError`다.
         """
+        if _PATH.fullmatch(path) is None:
+            raise ValueError(f"path는 /로 시작하는 주소 경로여야 합니다: {path!r}")
         if num_of_rows < 1:
             raise ValueError("num_of_rows는 1 이상이어야 합니다.")
         if max_pages is not None and max_pages < 1:
@@ -177,17 +185,22 @@ class DataGoKrClient:
         num_of_rows: int,
         page_no: int,
     ) -> _Page:
-        """한 쪽을 요청하고 결과 코드를 검사해 결과와 전체 건수를 돌려준다."""
+        """한 쪽을 요청하고 결과 코드를 검사해 결과와 전체 건수를 돌려준다.
+
+        오류의 글과 받은 행에서 키 값을 가린다.
+        """
         query = dict(params)
         query["pageNo"] = str(page_no)
         query["numOfRows"] = str(num_of_rows)
         if data_type is not None:
             query["dataType"] = data_type
         query[KEY_PARAM] = self._api_key.secret
-        url = f"{BASE_URL}{path}?{urllib.parse.urlencode(query)}"
-        self._limiter.wait()
-        status, body = self._transport(url, self._timeout)
-        return _parse_page(body, status)
+        with masked_errors(self._api_key.secret):
+            url = f"{BASE_URL}{path}?{urllib.parse.urlencode(query)}"
+            self._limiter.wait()
+            status, body = self._transport(url, self._timeout)
+            page = _parse_page(body, status)
+        return replace(page, items=mask_secret_in_rows(page.items, self._api_key.secret))
 
 
 def _parse_page(body: bytes, status: int) -> _Page:

@@ -664,13 +664,14 @@ def test_collect_opendart_keeps_the_key_out_of_the_files(tmp_path: Path) -> None
 
 
 def test_status_error_message_keeps_the_key_out() -> None:
-    payload = {"status": "010", "message": "등록되지 않은 키입니다."}
+    payload = {"status": "010", "message": f"등록되지 않은 키입니다: {TEST_KEY}"}
     transport = FakeTransport({"company.json": [_json_response(payload)]})
     client = _client(transport)
     with pytest.raises(ApiError) as info:
         client.company("00000001")
     assert TEST_KEY not in str(info.value)
     assert TEST_KEY not in repr(info.value)
+    assert info.value.message == "등록되지 않은 키입니다: ****"
 
 
 #: 잘린 JSON 본문 — 같은 오류가 나는지 견주는 기준.

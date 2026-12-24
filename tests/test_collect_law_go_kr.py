@@ -606,8 +606,7 @@ def test_collect_csv_never_contains_the_oc(tmp_path: Path) -> None:
 
 def test_repr_hides_the_oc() -> None:
     text = repr(_client(FakeTransport([])))
-    assert TEST_OC not in text
-    assert MASK in text
+    assert text == f"LawClient(oc={MASK})"
 
 
 def test_connection_error_masks_both_encoded_oc_forms() -> None:

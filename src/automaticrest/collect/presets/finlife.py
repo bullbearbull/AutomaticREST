@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import urllib.parse
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -12,14 +12,14 @@ from automaticrest.collect.client import (
     ApiError,
     ApiKey,
     ApiLimitExceeded,
-    CollectError,
     RateLimiter,
     Transport,
     ascii_int,
     check_page_echo,
     check_page_limit,
     decode_json_object,
-    mask_secret_in_error,
+    mask_secret_in_rows,
+    masked_errors,
     read_int,
     resolve_api_key,
     urllib_transport,
@@ -151,17 +151,18 @@ class FinlifeClient:
             page_no += 1
 
     def _fetch(self, service: str, group: str, company: str | None, page_no: int) -> _Page:
-        """한 쪽을 요청하고, 오류의 글에서 키 값을 가린다."""
-        url = _url(self._api_key, service, group, company, page_no)
-        try:
+        """한 쪽을 요청하고, 오류의 글과 받은 행에서 키 값을 가린다."""
+        secret = self._api_key.secret
+        with masked_errors(secret):
+            url = _url(self._api_key, service, group, company, page_no)
             self._limiter.wait()
             status, body = self._transport(url, self._timeout)
-        except CollectError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
-        try:
-            return _page_from_body(body, status)
-        except ApiError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
+            page = _page_from_body(body, status)
+        return replace(
+            page,
+            base=mask_secret_in_rows(page.base, secret),
+            options=mask_secret_in_rows(page.options, secret),
+        )
 
 
 def collect_finlife(

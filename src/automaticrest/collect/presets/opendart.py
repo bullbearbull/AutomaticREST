@@ -19,6 +19,8 @@ from automaticrest.collect.client import (
     check_page_echo,
     check_page_limit,
     decode_json_object,
+    mask_secret_in_rows,
+    masked_errors,
     read_int,
     read_limited,
     reject_dtd_declarations,
@@ -105,20 +107,23 @@ class OpenDartClient:
         ZIP이 아닌 응답은 JSON 오류로 보고 상태 코드에 따라 오류를 내며, `013`은
         빈 목록으로 본다.
         """
-        status, body = self._get("corpCode.xml", {})
-        if status == HTTP_OK and _looks_like_zip(body):
-            return _parse_corp_codes(_zip_xml(body, max_bytes=max_bytes))
-        payload = _decode_error_payload(body)
-        if payload is not None and _text(payload.get("status")) == STATUS_NO_DATA:
-            return []
-        raise _error_from_body(body, status)
+        with masked_errors(self._api_key.secret):
+            status, body = self._get("corpCode.xml", {})
+            if status == HTTP_OK and _looks_like_zip(body):
+                rows = _parse_corp_codes(_zip_xml(body, max_bytes=max_bytes))
+                return mask_secret_in_rows(rows, self._api_key.secret)
+            payload = _decode_error_payload(body)
+            if payload is not None and _text(payload.get("status")) == STATUS_NO_DATA:
+                return []
+            raise _error_from_body(body, status)
 
     def company(self, corp_code: str) -> dict[str, Any]:
         """기업 개황 한 건을 읽는다. 데이터가 없으면(013) 빈 사전."""
         payload = self._call("company.json", {"corp_code": _text(corp_code)})
         if _text(payload.get("status")) == STATUS_NO_DATA:
             return {}
-        return {key: value for key, value in payload.items() if key not in _STATUS_KEYS}
+        row = {key: value for key, value in payload.items() if key not in _STATUS_KEYS}
+        return mask_secret_in_rows([row], self._api_key.secret)[0]
 
     def disclosures(
         self,
@@ -150,7 +155,7 @@ class OpenDartClient:
             payload = self._call("list.json", params)
             if _text(payload.get("status")) == STATUS_NO_DATA:
                 break
-            page_rows = _rows(payload)
+            page_rows = mask_secret_in_rows(_rows(payload), self._api_key.secret)
             echoed = read_int(payload.get("page_no"))
             check_page_echo(SERVICE, "page_no", page_no, echoed, has_rows=bool(page_rows))
             rows.extend(page_rows)
@@ -185,7 +190,8 @@ class OpenDartClient:
             "reprt_code": reprt_code,
             "fs_div": fs_div,
         }
-        return _rows(self._call("fnlttSinglAcntAll.json", params))
+        rows = _rows(self._call("fnlttSinglAcntAll.json", params))
+        return mask_secret_in_rows(rows, self._api_key.secret)
 
     def _get(self, endpoint: str, params: Mapping[str, str]) -> tuple[int, bytes]:
         """키를 붙인 주소로 GET을 보낸다(호출 사이 최소 간격 적용)."""
@@ -199,8 +205,13 @@ class OpenDartClient:
         """공통 상태 코드를 검사하며 JSON 응답 하나를 받아 온다.
 
         `status`가 없거나 문자열이 아니거나 비어 있으면 성공으로 보지 않고
-        `invalid-response` 오류를 낸다.
+        `invalid-response` 오류를 낸다. 오류의 글에서는 키 값을 가린다.
         """
+        with masked_errors(self._api_key.secret):
+            return self._checked_payload(endpoint, params)
+
+    def _checked_payload(self, endpoint: str, params: Mapping[str, str]) -> dict[str, Any]:
+        """요청을 보내고, 상태 코드를 검사한 JSON 객체를 돌려준다."""
         status, body = self._get(endpoint, params)
         payload = decode_json_object(body)
         if status != HTTP_OK:

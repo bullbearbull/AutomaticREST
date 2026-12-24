@@ -5,20 +5,21 @@ from __future__ import annotations
 import re
 import urllib.parse
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 from automaticrest.collect.client import (
+    MASK,
     ApiError,
-    CollectError,
     RateLimiter,
     Transport,
     ascii_int,
     check_page_echo,
     check_page_limit,
     decode_json_object,
-    mask_secret_in_error,
+    mask_secret_in_rows,
+    masked_errors,
     pages_for,
     resolve_api_key,
     urllib_transport,
@@ -106,8 +107,8 @@ class LawClient:
         self._timeout = timeout
 
     def __repr__(self) -> str:
-        """OC 값 대신 가린 표시만 보여 준다."""
-        return f"LawClient(oc={self._api_key.masked()})"
+        """OC 값은 끝자리도 보이지 않게 모두 가린다."""
+        return f"LawClient(oc={MASK})"
 
     def search(
         self,
@@ -150,20 +151,13 @@ class LawClient:
             page_no = next_page
 
     def _fetch(self, target: str, params: Mapping[str, str]) -> _Page:
-        """한 쪽을 요청하고, 오류의 글에서 OC 값을 가린다."""
-        try:
-            status, body = self._send(self._url(params))
-            return _page_from_body(body, status, target)
-        except ApiError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
-
-    def _send(self, url: str) -> tuple[int, bytes]:
-        """전송 도구의 오류를 OC 값을 가린 같은 종류의 오류로 바꾼다."""
-        try:
+        """한 쪽을 요청하고, 오류의 글과 받은 행에서 OC 값을 가린다."""
+        with masked_errors(self._api_key.secret):
+            url = self._url(params)
             self._limiter.wait()
-            return self._transport(url, self._timeout)
-        except CollectError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
+            status, body = self._transport(url, self._timeout)
+            page = _page_from_body(body, status, target)
+        return replace(page, rows=mask_secret_in_rows(page.rows, self._api_key.secret))
 
     def _url(self, params: Mapping[str, str]) -> str:
         """OC를 붙인 목록 검색 주소를 만든다."""
