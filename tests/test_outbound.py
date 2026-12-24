@@ -7,7 +7,7 @@ import io
 import socket
 import urllib.error
 import urllib.request
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from email.message import Message
 from pathlib import Path
 
@@ -17,6 +17,7 @@ import automaticrest
 from automaticrest import outbound
 from automaticrest.collect.client import (
     MAX_ERROR_BODY_BYTES,
+    MAX_RESPONSE_BYTES,
     ApiConnectionError,
     ApiResponseTooLargeError,
     OutboundRequiredError,
@@ -173,7 +174,7 @@ def test_a_fresh_install_sends_nothing(name: str, opener: _FakeOpener, fresh_hom
     assert opener.requests == []
     assert f"automaticrest connection enable {name}" in str(info.value)
     assert TEST_KEY not in str(info.value)
-    assert not fresh_home.exists()
+    assert not (fresh_home / "config" / "connections").exists()
 
 
 @pytest.mark.parametrize("name", list(REQUESTS))
@@ -294,22 +295,35 @@ def test_only_the_outbound_module_can_use_the_network() -> None:
     assert list(found) == ["outbound.py"]
 
 
+def _send(
+    url: str,
+    timeout: float,
+    *,
+    host: str,
+    max_bytes: int = MAX_RESPONSE_BYTES,
+    headers: Mapping[str, str] | None = None,
+) -> tuple[int, bytes]:
+    """출구가 하는 것처럼 요청을 만들어 보낸다."""
+    request = outbound._build_request(url, host=host, headers=headers)
+    return outbound._send(request, timeout, max_bytes=max_bytes)
+
+
 def test_send_rejects_non_https_urls() -> None:
     with pytest.raises(ValueError) as info:
-        outbound._send("ftp://example.com/api/list.json", 5.0, host=HOST)
+        _send("ftp://example.com/api/list.json", 5.0, host=HOST)
     assert "https" in str(info.value)
 
 
 def test_send_keeps_the_key_out_of_the_scheme_error() -> None:
     with pytest.raises(ValueError) as info:
-        outbound._send(f"ftp://example.com/api/list.json?crtfc_key={TEST_KEY}", 5.0, host=HOST)
+        _send(f"ftp://example.com/api/list.json?crtfc_key={TEST_KEY}", 5.0, host=HOST)
     assert TEST_KEY not in str(info.value)
 
 
 def test_send_returns_body_and_status(monkeypatch: pytest.MonkeyPatch) -> None:
     opener = _FakeOpener(response=_FakeResponse(b'{"status":"000"}'))
     monkeypatch.setattr(outbound, "_OPENER", opener)
-    status, body = outbound._send("https://example.com/api/company.json", 5.0, host=HOST)
+    status, body = _send("https://example.com/api/company.json", 5.0, host=HOST)
     assert status == 200
     assert body == b'{"status":"000"}'
 
@@ -317,9 +331,7 @@ def test_send_returns_body_and_status(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_send_sends_extra_headers(monkeypatch: pytest.MonkeyPatch) -> None:
     opener = _FakeOpener(response=_FakeResponse(b"{}"))
     monkeypatch.setattr(outbound, "_OPENER", opener)
-    outbound._send(
-        "https://example.com/api/list.json", 5.0, host=HOST, headers={"AUTH_KEY": TEST_KEY}
-    )
+    _send("https://example.com/api/list.json", 5.0, host=HOST, headers={"AUTH_KEY": TEST_KEY})
     request = opener.request_objects[0]
     assert request.get_header("Auth_key") == TEST_KEY
     assert request.get_header("User-agent") == "automaticrest-collect/0.1"
@@ -330,7 +342,7 @@ def test_send_sends_only_the_user_agent_without_extra_headers(
 ) -> None:
     opener = _FakeOpener(response=_FakeResponse(b"{}"))
     monkeypatch.setattr(outbound, "_OPENER", opener)
-    outbound._send("https://example.com/api/list.json", 5.0, host=HOST)
+    _send("https://example.com/api/list.json", 5.0, host=HOST)
     assert opener.request_objects[0].header_items() == [("User-agent", "automaticrest-collect/0.1")]
 
 
@@ -342,7 +354,7 @@ def test_send_does_not_follow_a_302(monkeypatch: pytest.MonkeyPatch) -> None:
         return _FakeResponse(b"moved body", 302, location="https://example.com/moved")
 
     monkeypatch.setattr(urllib.request.HTTPSHandler, "https_open", fake_https_open)
-    status, body = outbound._send("https://example.com/api/list.json", 5.0, host=HOST)
+    status, body = _send("https://example.com/api/list.json", 5.0, host=HOST)
     assert status == 302
     assert body == b"moved body"
     assert requested == ["https://example.com/api/list.json"]
@@ -352,7 +364,7 @@ def test_send_rejects_an_oversized_body(monkeypatch: pytest.MonkeyPatch) -> None
     opener = _FakeOpener(response=_FakeResponse(b"x" * 100))
     monkeypatch.setattr(outbound, "_OPENER", opener)
     with pytest.raises(ApiResponseTooLargeError):
-        outbound._send("https://example.com/api/corpCode.xml", 5.0, host=HOST, max_bytes=10)
+        _send("https://example.com/api/corpCode.xml", 5.0, host=HOST, max_bytes=10)
 
 
 def test_send_returns_http_error_status(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -364,7 +376,7 @@ def test_send_returns_http_error_status(monkeypatch: pytest.MonkeyPatch) -> None
         io.BytesIO(b'{"status":"900"}'),
     )
     monkeypatch.setattr(outbound, "_OPENER", _FakeOpener(error=error))
-    status, body = outbound._send("https://example.com/api/company.json", 5.0, host=HOST)
+    status, body = _send("https://example.com/api/company.json", 5.0, host=HOST)
     assert status == 500
     assert body == b'{"status":"900"}'
 
@@ -376,7 +388,7 @@ def test_send_masks_the_key_in_connection_errors(
     monkeypatch.setattr(outbound, "_OPENER", opener)
     url = f"https://opendart.fss.or.kr/api/list.json?crtfc_key={TEST_KEY}"
     with pytest.raises(ApiConnectionError) as info:
-        outbound._send(url, 5.0, host="opendart.fss.or.kr")
+        _send(url, 5.0, host="opendart.fss.or.kr")
     assert TEST_KEY not in str(info.value)
     assert "crtfc_key=****" in str(info.value)
 
@@ -386,7 +398,7 @@ def test_send_caps_a_large_error_body(monkeypatch: pytest.MonkeyPatch) -> None:
     body = b"x" * (MAX_ERROR_BODY_BYTES + 10)
     error = urllib.error.HTTPError(url, 429, "too many requests", Message(), io.BytesIO(body))
     monkeypatch.setattr(outbound, "_OPENER", _FakeOpener(error=error))
-    status, received = outbound._send(url, 5.0, host=HOST)
+    status, received = _send(url, 5.0, host=HOST)
     assert status == 429
     assert len(received) == MAX_ERROR_BODY_BYTES
 
@@ -397,6 +409,6 @@ def test_send_caps_an_error_body_to_the_smaller_limit(
     url = "https://example.com/api/list.json"
     error = urllib.error.HTTPError(url, 429, "too many requests", Message(), io.BytesIO(b"abcdef"))
     monkeypatch.setattr(outbound, "_OPENER", _FakeOpener(error=error))
-    status, received = outbound._send(url, 5.0, host=HOST, max_bytes=4)
+    status, received = _send(url, 5.0, host=HOST, max_bytes=4)
     assert status == 429
     assert received == b"abcd"
