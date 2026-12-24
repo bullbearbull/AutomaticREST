@@ -52,6 +52,8 @@ class CollectError(Exception):
 
     #: 다시 할 수 있는 시각. 요청 한도 때문에 멈춘 오류에만 있고, 모르면 `None`이다.
     retry_at: datetime | None = None
+    #: 연결하지 못한 까닭 — 처음에 난 오류의 종류 이름. 연결하지 못한 오류에만 있다.
+    cause: str | None = None
 
 
 class MissingApiKeyError(CollectError):
@@ -64,6 +66,10 @@ class OutboundRequiredError(CollectError):
 
 class ApiConnectionError(CollectError):
     """외부 API에 연결하지 못했을 때. 메시지의 주소는 키 값을 가린다."""
+
+
+class ApiCertificateError(ApiConnectionError):
+    """서비스의 인증서를 확인하지 못해 연결하지 않았을 때. 다시 보내도 풀리지 않는다."""
 
 
 class ApiResponseTooLargeError(CollectError):
@@ -257,8 +263,8 @@ def mask_secret_in_error(exc: CollectError, secret: str) -> CollectError:
     """오류의 글에서 비밀값을 가린 같은 종류의 새 오류를 만든다.
 
     원문과 퍼센트 인코딩 형태를 모두 `****`로 바꾸고, `ApiError`면 `code`도 가린다.
-    종류·`service`·`status`·`retry_at`은 그대로 두며, 비밀값이 빈 글자면 받은 오류를 그대로
-    돌려준다.
+    종류·`service`·`status`·`retry_at`·`cause`는 그대로 두며, 비밀값이 빈 글자면 받은 오류를
+    그대로 돌려준다.
     """
     if not secret:
         return exc
@@ -273,6 +279,7 @@ def mask_secret_in_error(exc: CollectError, secret: str) -> CollectError:
     else:
         masked = type(exc)(_mask_text(str(exc), secret))
     masked.retry_at = exc.retry_at
+    masked.cause = exc.cause
     return masked
 
 

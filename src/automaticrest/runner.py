@@ -62,10 +62,11 @@ def collect(
     store = DataStore() if store is None else store
     key = _usable_key(plan, keys)
     run_id = f"run_{secrets.token_hex(16)}"
-    store.start_run(plan.dataset, run_id, plan.conditions, len(plan.pieces))
-    if on_start is not None:
-        on_start(run_id)
-    return _fetch(plan, run_id, (), store, limiter, key, audit, on_piece)
+    with store.running(run_id):
+        store.start_run(plan.dataset, run_id, plan.conditions, len(plan.pieces))
+        if on_start is not None:
+            on_start(run_id)
+        return _fetch(plan, run_id, (), store, limiter, key, audit, on_piece)
 
 
 def resume(
@@ -80,19 +81,20 @@ def resume(
     """끝나지 않은 수집에서 남은 조각만 받는다. 나머지는 `collect`와 같다.
 
     저장을 마친 조각은 다시 받지 않고, 받다가 끊긴 조각은 처음부터 받는다. 이미 끝난 수집이면
-    아무것도 받지 않는다. 그런 번호의 수집이 없으면 `ValueError`, 그때와 똑같이 나눌 수 없는
-    수집이면 `ResumeError`를 낸다.
+    아무것도 받지 않는다. 그런 번호의 수집이 없으면 `ValueError`, 지금 다른 곳에서 돌고 있는
+    수집이면 `RunInUseError`, 그때와 똑같이 나눌 수 없는 수집이면 `ResumeError`를 낸다.
     """
     store = DataStore() if store is None else store
     record = store.run(run_id)
     if record is None:
         raise ValueError("그런 번호의 수집이 없습니다. automaticrest run show 명령으로 보세요.")
-    done = store.finished_pieces(run_id)
-    if len(done) == record.piece_count:
-        return RunResult(run_id, Loaded())
-    plan = _same_plan(record, done)
-    key = _usable_key(plan, keys)
-    return _fetch(plan, run_id, done, store, limiter, key, audit, on_piece)
+    with store.running(run_id):
+        done = store.finished_pieces(run_id)
+        if len(done) == record.piece_count:
+            return RunResult(run_id, Loaded())
+        plan = _same_plan(record, done)
+        key = _usable_key(plan, keys)
+        return _fetch(plan, run_id, done, store, limiter, key, audit, on_piece)
 
 
 def _same_plan(record: RunRecord, done: dict[int, dict[str, object]]) -> Plan:

@@ -47,7 +47,8 @@ PIECE = 5
 CONNECTION_ERRORS: dict[str, Callable[[str], BaseException]] = {
     "url-error": urllib.error.URLError,
     "timeout": TimeoutError,
-    "certificate": ssl.SSLCertVerificationError,
+    "certificate": lambda note: urllib.error.URLError(ssl.SSLCertVerificationError(1, note)),
+    "unknown-host": lambda note: urllib.error.URLError(socket.gaierror(-2, note)),
     "bad-status-line": http.client.BadStatusLine,
     "invalid-url": http.client.InvalidURL,
     "incomplete-read": lambda note: http.client.IncompleteRead(note.encode(), 10),

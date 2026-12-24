@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import json
 import re
 import sys
 from collections.abc import Mapping
+from contextlib import suppress
 from datetime import datetime
 from typing import Any, NoReturn, TextIO
 
@@ -26,6 +28,10 @@ class UsageError(Exception):
         """틀린 곳과 쓰는 법을 담는다."""
         self.usage = usage
         super().__init__(message)
+
+
+class OutputClosedError(Exception):
+    """출력을 받는 쪽이 먼저 닫아 더 쓸 수 없을 때. `head`처럼 앞부분만 읽고 끝내면 난다."""
 
 
 class Parser(argparse.ArgumentParser):
@@ -111,14 +117,50 @@ def masked(text: str) -> str:
     return text
 
 
+def finish_output() -> None:
+    """도움말처럼 `argparse`가 쓰고 남은 글까지 표준 출력에 내보낸다."""
+    try:
+        sys.stdout.flush()
+    except OSError as exc:
+        if _is_closed_pipe(exc):
+            raise OutputClosedError from None
+
+
+def drop_output() -> None:
+    """닫힌 출력에 남은 글을 버린다. 그대로 두면 파이썬이 끝나면서 오류 글을 낸다."""
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.flush()
+        except OSError:
+            with suppress(OSError):
+                stream.close()
+
+
 def _write(stream: TextIO, text: str) -> None:
     """한 줄을 쓴다. 제어 문자는 빈칸으로, 쓸 수 없는 글자는 `\\u` 표기로 바꾼다."""
     encoding = stream.encoding or "utf-8"
     safe = _CONTROL.sub(" ", text).encode(encoding, "backslashreplace").decode(encoding)
-    print(safe, file=stream, flush=True)
+    _print(safe, stream)
 
 
 def _write_json(data: Mapping[str, object]) -> None:
     """JSON 하나를 표준 출력에 쓴다. 출력이 UTF-8이 아니면 ASCII로만 쓴다."""
     utf8 = (sys.stdout.encoding or "").lower().replace("-", "") == "utf8"
-    print(json.dumps(data, ensure_ascii=not utf8), flush=True)
+    _print(json.dumps(data, ensure_ascii=not utf8), sys.stdout)
+
+
+def _print(text: str, stream: TextIO) -> None:
+    """한 줄을 바로 내보낸다. 받는 쪽이 이미 닫았으면 `OutputClosedError`를 낸다."""
+    try:
+        print(text, file=stream, flush=True)
+    except OSError as exc:
+        if _is_closed_pipe(exc):
+            raise OutputClosedError from None
+        raise
+
+
+def _is_closed_pipe(exc: OSError) -> bool:
+    """받는 쪽이 닫아서 난 오류인지 본다. Windows는 `EINVAL`로 알릴 때도 있다."""
+    return isinstance(exc, BrokenPipeError) or (
+        sys.platform == "win32" and exc.errno == errno.EINVAL
+    )

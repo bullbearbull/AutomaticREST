@@ -14,7 +14,7 @@ from typing import Any
 import pytest
 
 from automaticrest.datasets import Dataset
-from automaticrest.load import DataStore, Loaded, LoadError
+from automaticrest.load import DataStore, Loaded, LoadError, RunInUseError
 
 SALES = Dataset("sales", "worldbank", key=("shop", "day"))
 #: 조각을 받기 시작한 시각.
@@ -402,3 +402,74 @@ def test_an_unfinished_run_can_be_found() -> None:
     assert store.run("run_2") == found
     assert store.run("run_4") is None
     assert store.finished_pieces("run_3") == {1: {"month": 1}, 2: {"month": 2}}
+
+
+def test_a_running_run_is_not_the_last_unfinished_one(fresh_home: Path) -> None:
+    store = DataStore()
+    for run_id in ("run_1", "run_2"):
+        store.start_run(SALES, run_id, {}, 2)
+    with store.running("run_2"):
+        found = DataStore().last_unfinished()
+        assert found is not None
+        assert found.run_id == "run_1"
+        with DataStore().running("run_1"):
+            assert store.last_unfinished() is None
+        with pytest.raises(RunInUseError, match="run_2"), DataStore().running("run_2"):
+            pass
+    found = store.last_unfinished()
+    assert found is not None
+    assert found.run_id == "run_2"
+    assert list((fresh_home / "data" / "locks").iterdir()) == []
+
+
+def test_a_run_that_failed_is_not_running() -> None:
+    store = DataStore()
+    store.start_run(SALES, "run_1", {}, 1)
+    with pytest.raises(KeyboardInterrupt), store.running("run_1"):
+        raise KeyboardInterrupt
+    assert store.last_unfinished() is not None
+    with store.running("run_1"):
+        assert store.last_unfinished() is None
+
+
+def test_a_killed_program_does_not_keep_its_run() -> None:
+    store = DataStore()
+    store.start_run(SALES, "run_1", {}, 1)
+    code = """
+import time
+from automaticrest.load import DataStore
+with DataStore().running("run_1"):
+    print("running", flush=True)
+    time.sleep(60)
+"""
+    with subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE) as program:
+        assert program.stdout is not None
+        assert program.stdout.readline().strip() == b"running"
+        assert store.last_unfinished() is None
+        with pytest.raises(RunInUseError), store.running("run_1"):
+            pass
+        program.kill()
+    assert store.last_unfinished() is not None
+    with store.running("run_1"):
+        pass
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows의 권한은 폴더를 따른다")
+def test_the_lock_is_only_for_my_account(fresh_home: Path) -> None:
+    with DataStore().running("run_1"):
+        (path,) = (fresh_home / "data" / "locks").iterdir()
+        assert (path.name, path.stat().st_size) == ("run_1", 0)
+        assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_a_lock_that_cannot_be_made_is_an_error(fresh_home: Path) -> None:
+    locks = fresh_home / "data" / "locks"
+    locks.parent.mkdir(parents=True)
+    locks.write_text("")
+    with pytest.raises(LoadError, match="쓰지 못했습니다"), DataStore().running("run_1"):
+        pass
+    locks.unlink()
+    locks.mkdir()
+    (locks / "run_1").write_bytes(b"not a database" * 100)
+    with pytest.raises(LoadError, match="DatabaseError"), DataStore().running("run_1"):
+        pass
