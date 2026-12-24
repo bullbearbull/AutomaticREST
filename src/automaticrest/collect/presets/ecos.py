@@ -12,12 +12,12 @@ from typing import Any
 from automaticrest.collect.client import (
     ApiError,
     ApiLimitExceeded,
-    CollectError,
     RateLimiter,
     Transport,
     check_page_limit,
     decode_json_object,
-    mask_secret_in_error,
+    mask_secret_in_rows,
+    masked_errors,
     pages_for,
     read_int,
     resolve_api_key,
@@ -155,21 +155,14 @@ class EcosClient:
     ) -> tuple[list[dict[str, Any]], int | None]:
         """한 구간을 받아 (행 목록, 전체 건수)를 돌려준다.
 
-        응답에서 만든 오류의 글에도 요청 주소가 되돌아올 수 있으므로 키를 가린다.
+        응답에 요청 주소가 되돌아올 수 있으므로 오류의 글과 받은 행에서 키를 가린다.
         """
-        status, body = self._send(self._url(service, start, end, args))
-        try:
-            return _rows_from_body(service, body, status)
-        except ApiError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
-
-    def _send(self, url: str) -> tuple[int, bytes]:
-        """간격을 지켜 전송하고, 오류의 글에서 키 값을 가려 같은 종류로 다시 낸다."""
-        try:
+        with masked_errors(self._api_key.secret):
+            url = self._url(service, start, end, args)
             self._limiter.wait()
-            return self._transport(url, self._timeout)
-        except CollectError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
+            status, body = self._transport(url, self._timeout)
+            rows, total = _rows_from_body(service, body, status)
+        return mask_secret_in_rows(rows, self._api_key.secret), total
 
     def _url(self, service: str, start: int, end: int, args: Sequence[str]) -> str:
         """서비스·키·건수·인자를 각각 한 번씩 인코딩해 경로로 잇는다."""

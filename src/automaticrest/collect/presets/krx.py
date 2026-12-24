@@ -11,10 +11,10 @@ from typing import Any, Protocol
 from automaticrest.collect.client import (
     ApiError,
     ApiKey,
-    CollectError,
     RateLimiter,
     decode_json_object,
-    mask_secret_in_error,
+    mask_secret_in_rows,
+    masked_errors,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -120,14 +120,13 @@ class KrxClient:
         return f"KrxClient(auth_key={self._api_key.masked()})"
 
     def daily(self, api_id: str, bas_dd: str) -> list[dict[str, Any]]:
-        """`api_id`의 하루치(`bas_dd`) 행을 가져온다."""
+        """`api_id`의 하루치(`bas_dd`) 행을 가져온다(오류의 글과 행에서 키 값을 가린다)."""
         name = _check_api_id(api_id)
         token = _date_token(_check_date(bas_dd))
-        try:
+        with masked_errors(self._api_key.secret):
             status, body = self._send(_url(name, token))
-            return _rows(body, status)
-        except ApiError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
+            rows = _rows(body, status)
+        return mask_secret_in_rows(rows, self._api_key.secret)
 
     def period(self, api_id: str, start: str, end: str) -> list[dict[str, Any]]:
         """`start`부터 `end`까지 토·일을 빼고 하루씩 모아 돌려준다."""
@@ -139,12 +138,9 @@ class KrxClient:
         return rows
 
     def _send(self, url: str) -> tuple[int, bytes]:
-        """간격을 지켜 요청하고, 전송 오류의 글에서 키를 가린다."""
-        try:
-            self._limiter.wait()
-            return self._transport(url, self._timeout, {KEY_HEADER: self._api_key.secret})
-        except CollectError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
+        """간격을 지켜 키를 헤더에 싣고 요청한다."""
+        self._limiter.wait()
+        return self._transport(url, self._timeout, {KEY_HEADER: self._api_key.secret})
 
 
 def collect_krx(

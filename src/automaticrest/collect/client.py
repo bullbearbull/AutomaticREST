@@ -8,12 +8,14 @@ import os
 import re
 import tempfile
 import time
+import traceback
 import urllib.parse
 import xml.parsers.expat
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import IO, Any, Protocol
+from typing import IO, Any, Protocol, TypeVar
 
 from automaticrest.collect.spreadsheet import spreadsheet_safe_cell
 
@@ -33,11 +35,15 @@ INVALID_RESPONSE = "invalid-response"
 #: 비밀값을 가릴 때 쓰는 글.
 MASK = "****"
 
+#: 이보다 짧은 비밀값은 받은 행에서 앞뒤에 영문·숫자가 붙어 있지 않을 때만 가린다.
+_SHORT_SECRET_LENGTH = 8
 _READ_CHUNK_BYTES = 64 * 1024
 #: 짝 없는 서로게이트(U+D800~U+DFFF) — UTF-8로 쓸 수 없어 대체 문자로 바꾼다.
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 #: 오류 메시지에 담기는 주소에서 값을 가릴 쿼리 파라미터 이름들.
 SECRET_PARAM_NAMES = ("crtfc_key", "serviceKey", "service_key", "api_key", "apiKey")
+
+_ValueT = TypeVar("_ValueT")
 
 
 class CollectError(Exception):
@@ -246,7 +252,7 @@ def decode_json_object(body: bytes) -> dict[str, Any] | None:
 def mask_secret_in_error(exc: CollectError, secret: str) -> CollectError:
     """오류의 글에서 비밀값을 가린 같은 종류의 새 오류를 만든다.
 
-    원문과 `quote`·`quote_plus` 형태를 모두 `****`로 바꾸고, `ApiError`면 `code`도 가린다.
+    원문과 퍼센트 인코딩 형태를 모두 `****`로 바꾸고, `ApiError`면 `code`도 가린다.
     종류·`service`·`status`는 그대로 두며, 비밀값이 빈 글자면 받은 오류를 그대로 돌려준다.
     """
     if not secret:
@@ -261,13 +267,92 @@ def mask_secret_in_error(exc: CollectError, secret: str) -> CollectError:
     return type(exc)(_mask_text(str(exc), secret))
 
 
-def _mask_text(text: str, secret: str) -> str:
-    """글에 든 비밀값의 원문과 인코딩 형태를 `****`로 바꾼다(긴 형태부터)."""
-    forms = {secret, urllib.parse.quote(secret, safe=""), urllib.parse.quote_plus(secret)}
-    masked = text
-    for form in sorted(forms, key=len, reverse=True):
-        masked = masked.replace(form, MASK)
+@contextmanager
+def masked_errors(secret: str) -> Iterator[None]:
+    """이 블록에서 난 오류를 비밀값이 보이지 않는 오류로 바꿔 낸다.
+
+    `CollectError`는 글을 가린 같은 종류의 오류로 다시 낸다. 그 밖의 오류는 출력될 글이나
+    `repr()`에 비밀값이 있을 때만 글을 가린 `ApiConnectionError`로 바꾸고, 없으면 그대로 둔다.
+    """
+    try:
+        yield
+    except CollectError as exc:
+        raise mask_secret_in_error(exc, secret) from None
+    except Exception as exc:
+        if not _shows_secret(exc, secret):
+            raise
+        text = _mask_text(str(exc), secret)
+        raise ApiConnectionError(
+            f"요청을 마치지 못했습니다({type(exc).__name__}): {text}"
+        ) from None
+
+
+def mask_secret_in_rows(rows: list[dict[str, _ValueT]], secret: str) -> list[dict[str, _ValueT]]:
+    """받은 행의 글자에서 비밀값을 `****`로 가린 새 행 목록을 돌려준다.
+
+    칸 이름과 칸 안에 겹친 목록·객체의 글자도 가리고, 글자가 아닌 값은 그대로 둔다.
+    8자보다 짧은 비밀값은 다른 낱말의 일부까지 바꾸지 않도록, 앞뒤에 영문·숫자가 붙어 있지
+    않을 때만 가린다.
+    """
+    masked: list[Any] = list(rows)
+    if not secret:
+        return masked
+    pattern = re.compile(_row_secret_pattern(secret))
+    pending: list[Any] = [masked]
+    while pending:
+        node = pending.pop()
+        entries = enumerate(node) if isinstance(node, list) else node.items()
+        for key, value in list(entries):
+            if isinstance(value, str):
+                node[key] = pattern.sub(MASK, value)
+            elif isinstance(value, (list, dict)):
+                node[key] = _copy_with_masked_names(value, pattern)
+                pending.append(node[key])
     return masked
+
+
+def _copy_with_masked_names(value: Any, pattern: re.Pattern[str]) -> Any:
+    """목록이나 객체를 한 겹만 베끼고, 객체면 이름에 든 비밀값을 가린다."""
+    if isinstance(value, list):
+        return list(value)
+    return {pattern.sub(MASK, name): item for name, item in value.items()}
+
+
+def _shows_secret(exc: Exception, secret: str) -> bool:
+    """오류(이어진 오류 포함)의 출력될 글이나 `repr()`에 비밀값이 있는지 본다."""
+    lines = traceback.format_exception(type(exc), exc, exc.__traceback__, limit=0)
+    shown = "".join([*lines, repr(exc)])
+    return _mask_text(shown, secret) != shown
+
+
+def _mask_text(text: str, secret: str) -> str:
+    """글에 든 비밀값의 원문과 퍼센트 인코딩 형태를 `****`로 바꾼다."""
+    if not secret:
+        return text
+    return re.sub(_secret_pattern(secret), MASK, text)
+
+
+def _secret_pattern(secret: str) -> str:
+    """비밀값의 원문과 퍼센트 인코딩 형태(대소문자, 일부만 인코딩한 것 포함)에 맞는 식."""
+    return "".join(_char_pattern(char) for char in secret)
+
+
+def _char_pattern(char: str) -> str:
+    """글자 하나의 인코딩 형태와 원문에 맞는 식. 빈칸은 `+`로도 온다."""
+    encoded = "".join(f"%{byte:02X}" for byte in char.encode("utf-8", "surrogatepass"))
+    forms = [f"(?i:{encoded})", re.escape(char)]
+    if char == " ":
+        forms.append(r"\+")
+    return f"(?:{'|'.join(forms)})"
+
+
+def _row_secret_pattern(secret: str) -> str:
+    """받은 행에서 비밀값을 찾는 식. 짧은 값은 앞뒤에 영문·숫자가 없는 곳에만 맞는다."""
+    pattern = _secret_pattern(secret)
+    if len(secret) >= _SHORT_SECRET_LENGTH:
+        return pattern
+    # `%3D`처럼 인코딩한 기호 바로 뒤도 낱말의 시작으로 본다.
+    return rf"(?:(?<![0-9A-Za-z])|(?<=%[0-9A-Fa-f]{{2}})){pattern}(?![0-9A-Za-z])"
 
 
 def read_limited(stream: Readable, max_bytes: int) -> bytes:

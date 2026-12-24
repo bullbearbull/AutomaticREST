@@ -14,11 +14,11 @@ from automaticrest.collect.client import (
     ApiError,
     ApiKey,
     ApiLimitExceeded,
-    CollectError,
     RateLimiter,
     Transport,
     decode_json,
-    mask_secret_in_error,
+    mask_secret_in_rows,
+    masked_errors,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -195,20 +195,13 @@ class KosisClient:
         return self._fetch(STATISTICS_SEARCH_PATH, params)
 
     def _fetch(self, path: str, params: Mapping[str, str]) -> list[dict[str, Any]]:
-        """간격을 지켜 한 번 호출하고, 오류의 글에서 키 값을 가린다."""
-        try:
-            status, body = self._send(self._url(path, params))
-            return _rows_from_body(body, status)
-        except ApiError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
-
-    def _send(self, url: str) -> tuple[int, bytes]:
-        """전송 도구의 오류를 키 값을 가린 같은 종류의 오류로 바꾼다."""
-        try:
+        """간격을 지켜 한 번 호출하고, 오류의 글과 받은 행에서 키 값을 가린다."""
+        with masked_errors(self._api_key.secret):
+            url = self._url(path, params)
             self._limiter.wait()
-            return self._transport(url, self._timeout)
-        except CollectError as exc:
-            raise mask_secret_in_error(exc, self._api_key.secret) from None
+            status, body = self._transport(url, self._timeout)
+            rows = _rows_from_body(body, status)
+        return mask_secret_in_rows(rows, self._api_key.secret)
 
     def _url(self, path: str, params: Mapping[str, str]) -> str:
         """고정 인자와 키를 붙인 주소를 한 번만 인코딩해 만든다."""

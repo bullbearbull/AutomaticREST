@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import copy
 import csv
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -33,7 +35,9 @@ from automaticrest.collect.client import (
     decode_json,
     decode_json_object,
     mask_secret_in_error,
+    mask_secret_in_rows,
     mask_secret_params,
+    masked_errors,
     pages_for,
     read_capped,
     read_int,
@@ -477,6 +481,84 @@ def test_mask_secret_in_error_masks_a_plain_collect_error() -> None:
 def test_mask_secret_in_error_returns_the_same_error_for_an_empty_secret() -> None:
     error = ApiError("ecos", "ERROR-100", "필수 값이 누락되었습니다.")
     assert mask_secret_in_error(error, "") is error
+
+
+@pytest.mark.parametrize("form", ["ab%2bcd%2fef", "ab%2Bcd/ef", "%61b%2Bcd%2Fef", "ab+cd%2fef"])
+def test_mask_secret_in_error_covers_mixed_and_lower_case_encoding(form: str) -> None:
+    masked = mask_secret_in_error(ApiConnectionError(f"k={form}&n=1"), "ab+cd/ef")
+    assert str(masked) == "k=****&n=1"
+
+
+def test_mask_secret_in_rows_masks_names_and_nested_text_in_a_copy() -> None:
+    rows: list[dict[str, Any]] = [
+        {"a": "x secret-key y", "b": {"c": ["secret-key", 1, None]}, "secret-key": True},
+        {"a": 1.5},
+    ]
+    before = copy.deepcopy(rows)
+    masked = mask_secret_in_rows(rows, "secret-key")
+    assert masked == [{"a": "x **** y", "b": {"c": [MASK, 1, None]}, MASK: True}, {"a": 1.5}]
+    assert rows == before
+
+
+def test_mask_secret_in_rows_reads_deeply_nested_values() -> None:
+    value: Any = "secret-key"
+    for _ in range(5_000):
+        value = [value]
+    masked: Any = mask_secret_in_rows([{"a": value}], "secret-key")[0]["a"]
+    while isinstance(masked, list):
+        masked = masked[0]
+    assert masked == MASK
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("OC=kim&target=law", "OC=****&target=law"),
+        ("OC%3Dkim%26target", "OC%3D****%26target"),
+        ("kim", "****"),
+        ("(kim)", "(****)"),
+        ("kimchi", "kimchi"),
+        ("joakim", "joakim"),
+        ("kim2", "kim2"),
+    ],
+)
+def test_mask_secret_in_rows_masks_a_short_secret_only_as_a_whole_word(
+    text: str, expected: str
+) -> None:
+    assert mask_secret_in_rows([{"a": text}], "kim") == [{"a": expected}]
+
+
+def test_mask_secret_in_rows_masks_a_long_secret_inside_a_word() -> None:
+    assert mask_secret_in_rows([{"a": "keysecretkeyx"}], "secretkey") == [{"a": "key****x"}]
+
+
+def test_mask_secret_in_rows_leaves_rows_alone_for_an_empty_secret() -> None:
+    assert mask_secret_in_rows([{"a": "b"}], "") == [{"a": "b"}]
+
+
+def test_masked_errors_keeps_the_type_and_masks_the_text() -> None:
+    with pytest.raises(ApiLimitExceeded) as info, masked_errors("secret-key"):
+        raise ApiLimitExceeded("ecos", "ERROR-602", "키 secret-key 의 한도 초과", status=429)
+    assert info.value.message == "키 **** 의 한도 초과"
+    assert info.value.status == 429
+
+
+def test_masked_errors_turns_another_error_that_shows_the_secret_into_a_connection_error() -> None:
+    with pytest.raises(ApiConnectionError) as info, masked_errors("secret-key"):
+        raise http.client.InvalidURL("주소에 빈칸이 있습니다: /a b?k=secret-key")
+    assert str(info.value) == (
+        "요청을 마치지 못했습니다(InvalidURL): 주소에 빈칸이 있습니다: /a b?k=****"
+    )
+    assert info.value.__cause__ is None
+    assert info.value.__suppress_context__
+
+
+@pytest.mark.parametrize("secret", ["secret-key", ""])
+def test_masked_errors_passes_another_error_without_the_secret_through(secret: str) -> None:
+    error = RuntimeError("전송 실패")
+    with pytest.raises(RuntimeError) as info, masked_errors(secret):
+        raise error
+    assert info.value is error
 
 
 def test_ascii_int_reads_eighteen_digits() -> None:
