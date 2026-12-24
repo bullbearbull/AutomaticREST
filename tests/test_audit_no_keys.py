@@ -151,13 +151,14 @@ class _Opener:
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """소켓을 쓰면 실패하게 한다."""
+    """소켓을 쓰면 실패하게 하고, 실패한 요청을 다시 보내지 않게 한다."""
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("테스트에서 네트워크를 쓰려 했습니다.")
 
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     monkeypatch.setattr(socket.socket, "connect", refuse)
+    monkeypatch.setattr(outbound, "RETRY_DELAYS", ())
 
 
 def _files(home: Path) -> dict[str, bytes]:

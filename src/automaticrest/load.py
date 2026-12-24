@@ -23,12 +23,15 @@ from automaticrest.settings import data_dir
 _LOCK_TIMEOUT = 30.0
 #: 행마다 붙는 칸 — 지금 값을 넣은 수집 번호와 조각 번호. CSV에는 내보내지 않는다.
 _ORIGIN = ("_run_id", "_piece_no")
+#: 행마다 붙는 칸 — 그 값을 마지막으로 받은 조각의 `collected_at`. CSV에는 내보내지 않는다.
+_COLLECTED = "_collected_at"
 
 _SCHEMA = (
     # 수집 하나. 조각이 `piece_count`개 모두 `pieces`에 있으면 끝난 수집이다.
     "CREATE TABLE IF NOT EXISTS runs (run_id TEXT PRIMARY KEY, dataset TEXT NOT NULL, "
     "conditions TEXT NOT NULL, piece_count INTEGER NOT NULL, started_at TEXT NOT NULL)",
     # 저장을 마친 조각. 행과 한 번에 저장하므로, 여기에 있으면 그 조각의 행이 모두 들어간 것이다.
+    # `collected_at`은 조각을 받기 시작한 시각이다.
     "CREATE TABLE IF NOT EXISTS pieces (run_id TEXT NOT NULL, piece_no INTEGER NOT NULL, "
     "conditions TEXT NOT NULL, collected_at TEXT NOT NULL, received INTEGER NOT NULL, "
     "added INTEGER NOT NULL, changed INTEGER NOT NULL, unchanged INTEGER NOT NULL, "
@@ -50,7 +53,8 @@ class LoadError(CollectError):
 class Loaded:
     """받은 행의 수와, 그 가운데 새로 더한 것, 값을 바꾼 것, 이미 같은 값이 있던 것의 수.
 
-    `removed`는 묶음을 다시 받았을 때 그 안에서 사라진 행의 수다. 받은 행에는 들지 않는다.
+    더 나중에 받은 값이 이미 있어 넣지 않은 행은 `unchanged`에 든다. `removed`는 묶음을 다시
+    받았을 때 그 안에서 사라진 행의 수다. 받은 행에는 들지 않는다.
     """
 
     received: int = 0
@@ -88,7 +92,8 @@ class DataStore:
 
     값은 모두 글자로 저장하고 없는 값은 `NULL`이다. 같은 행은 한 번만 들어가며, 다시 받은 값이
     다르면 새 값으로 바꾸고 옛 값은 `replaced_rows` 표에 남긴다. 무엇이 같은 행인지는
-    데이터셋의 열쇠가 정한다.
+    데이터셋의 열쇠가 정한다. 수집 둘이 겹쳐 먼저 받기 시작한 값이 나중에 와도, 더 나중에 받기
+    시작한 값은 바꾸지 않는다.
     """
 
     def __init__(self, path: Path | None = None) -> None:
@@ -108,7 +113,13 @@ class DataStore:
                     db.execute(statement)
                 db.execute(
                     "INSERT INTO runs VALUES (?, ?, ?, ?, ?)",
-                    (run_id, dataset.name, _json(conditions), piece_count, _now()),
+                    (
+                        run_id,
+                        dataset.name,
+                        _json(conditions),
+                        piece_count,
+                        _time_text(datetime.now(timezone.utc)),
+                    ),
                 )
 
     def load_piece(
@@ -118,22 +129,33 @@ class DataStore:
         piece_no: int,
         conditions: Mapping[str, object],
         rows: Sequence[Mapping[str, Any]],
+        *,
+        collected_at: datetime,
     ) -> Loaded:
-        """방금 받은 조각의 행과 끝났다는 표시를 한 번에 저장한다. 실패하면 둘 다 남지 않는다."""
+        """방금 받은 조각의 행과 끝났다는 표시를 한 번에 저장한다. 실패하면 둘 다 남지 않는다.
+
+        `collected_at`은 저장하는 시각이 아니라 조각을 받기 시작한 시각이다.
+        """
         cells = _checked_cells(dataset, rows)
+        started = _time_text(collected_at)
         with self._errors("저장소에 쓰지"), self._transaction() as db:
+            if _is_finished(db, run_id, piece_no):
+                raise LoadError(
+                    f"{run_id} 수집의 {piece_no}번 조각은 이미 저장했습니다. 같은 수집을 다른 "
+                    "곳에서 이어받고 있는지 확인하세요."
+                )
             loaded = Loaded(len(rows), unchanged=len(rows) - len(cells))
             if cells:
                 columns = _prepare_table(db, dataset, cells)
                 store = _upsert if dataset.unique else _replace_groups
-                loaded += store(db, dataset, columns, cells, (run_id, piece_no))
+                loaded += store(db, dataset, columns, cells, (run_id, piece_no), started)
             db.execute(
                 "INSERT INTO pieces VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
                     run_id,
                     piece_no,
                     _json(conditions),
-                    _now(),
+                    started,
                     loaded.received,
                     loaded.added,
                     loaded.changed,
@@ -156,20 +178,40 @@ class DataStore:
 
     def runs(self, limit: int) -> list[RunRecord]:
         """마지막에 시작한 수집부터 `limit`개를 돌려준다."""
+        return self._runs("1", (), limit)
+
+    def run(self, run_id: str) -> RunRecord | None:
+        """번호로 수집을 찾는다."""
+        return next(iter(self._runs("r.run_id = ?", (run_id,), 1)), None)
+
+    def last_unfinished(self) -> RunRecord | None:
+        """끝나지 않은 수집 가운데 마지막에 시작한 것."""
+        return next(iter(self._runs("COUNT(p.piece_no) < r.piece_count", (), 1)), None)
+
+    def finished_pieces(self, run_id: str) -> dict[int, dict[str, Any]]:
+        """수집에서 저장을 마친 조각의 번호와 조건."""
+        query = "SELECT piece_no, conditions FROM pieces WHERE run_id = ?"
+        with self._errors("저장소를 읽지"), closing(self._connect()) as db:
+            return {number: json.loads(text) for number, text in db.execute(query, (run_id,))}
+
+    def _runs(self, having: str, values: tuple[str, ...], limit: int) -> list[RunRecord]:
+        """조건에 맞는 수집을 마지막에 시작한 것부터 읽는다."""
         if not self.path.is_file():
             return []
         query = (
             "SELECT r.run_id, r.dataset, r.conditions, r.piece_count, COUNT(p.piece_no), "
             "r.started_at, TOTAL(p.received), TOTAL(p.added), TOTAL(p.changed), "
             "TOTAL(p.unchanged) FROM runs r LEFT JOIN pieces p ON p.run_id = r.run_id "
-            "GROUP BY r.run_id ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?"
+            f"GROUP BY r.run_id HAVING {having} ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?"
         )
         with self._errors("저장소를 읽지"), closing(self._connect()) as db:
             return [
                 RunRecord(
                     run_id, name, json.loads(text), count, done, started, Loaded(*map(int, sums))
                 )
-                for run_id, name, text, count, done, started, *sums in db.execute(query, (limit,))
+                for run_id, name, text, count, done, started, *sums in db.execute(
+                    query, (*values, limit)
+                )
             ]
 
     def _read(self, dataset: Dataset, limit: int | None) -> list[_Cells]:
@@ -239,6 +281,7 @@ def _prepare_table(db: sqlite3.Connection, dataset: Dataset, rows: Sequence[_Cel
         parts = [f"{_name(name)} TEXT NOT NULL" for name in dataset.key]
         parts += [f"{_name(name)} TEXT" for name in received if name not in dataset.key]
         parts += [f"{_ORIGIN[0]} TEXT NOT NULL", f"{_ORIGIN[1]} INTEGER NOT NULL"]
+        parts.append(f"{_COLLECTED} TEXT")
         if dataset.unique:
             parts.append(f"PRIMARY KEY ({_names(dataset.key)})")
         db.execute(f"CREATE TABLE {_name(dataset.name)} ({', '.join(parts)})")
@@ -246,8 +289,9 @@ def _prepare_table(db: sqlite3.Connection, dataset: Dataset, rows: Sequence[_Cel
             index = _name(f"{dataset.name}__key")
             db.execute(f"CREATE INDEX {index} ON {_name(dataset.name)} ({_names(dataset.key)})")
     else:
-        for name in received:
-            if name not in columns:
+        existing = _table_columns(db, dataset)
+        for name in (*received, _COLLECTED):
+            if name not in existing:
                 db.execute(f"ALTER TABLE {_name(dataset.name)} ADD COLUMN {_name(name)} TEXT")
     return _data_columns(db, dataset)
 
@@ -258,26 +302,35 @@ def _upsert(
     columns: Sequence[str],
     rows: Sequence[_Cells],
     origin: tuple[str, int],
+    collected_at: str,
 ) -> Loaded:
-    """새 행은 더하고 값이 달라진 행은 바꾼다. 값이 같은 행은 건드리지 않는다."""
+    """새 행은 더하고 값이 달라진 행은 바꾼다. 값이 같은 행은 받은 시각만 새로 적는다.
+
+    더 나중에 받기 시작한 조각이 넣거나 확인한 행은 건드리지 않는다.
+    """
     table = _name(dataset.name)
     where = " AND ".join(f"{_name(name)} = ?" for name in dataset.key)
-    every = [*columns, *_ORIGIN]
+    every = [*columns, *_ORIGIN, _COLLECTED]
     select = f"SELECT {_names(every)} FROM {table} WHERE {where}"
     insert = f"INSERT INTO {table} ({_names(every)}) VALUES ({', '.join('?' * len(every))})"
     update = f"UPDATE {table} SET {', '.join(f'{_name(name)} = ?' for name in every)} WHERE {where}"
+    confirm = f"UPDATE {table} SET {_COLLECTED} = ? WHERE {where}"
     added = changed = 0
     for row in rows:
         key = [row[name] for name in dataset.key]
         values = tuple(row.get(name) for name in columns)
         saved = db.execute(select, key).fetchone()
         if saved is None:
-            db.execute(insert, (*values, *origin))
+            db.execute(insert, (*values, *origin, collected_at))
             added += 1
+        elif _is_newer(saved[-1], collected_at):
+            continue
         elif saved[: len(columns)] != values:
-            _keep_old(db, dataset, columns, saved, origin)
-            db.execute(update, (*values, *origin, *key))
+            _keep_old(db, dataset, columns, saved[:-1], origin)
+            db.execute(update, (*values, *origin, collected_at, *key))
             changed += 1
+        else:
+            db.execute(confirm, (collected_at, *key))
     return Loaded(added=added, changed=changed, unchanged=len(rows) - added - changed)
 
 
@@ -287,25 +340,31 @@ def _replace_groups(
     columns: Sequence[str],
     rows: Sequence[_Cells],
     origin: tuple[str, int],
+    collected_at: str,
 ) -> Loaded:
     """열쇠가 같은 행의 묶음마다, 받은 행에 없는 옛 행은 빼고 새 행은 더한다.
 
     똑같은 행이 여러 개면 개수까지 맞춘다. 묶음 안에서 새 행과 빠진 행이 짝을 이루는 만큼은
-    바뀐 것으로 센다.
+    바뀐 것으로 센다. 더 나중에 받기 시작한 조각이 넣거나 확인한 묶음은 건드리지 않는다.
     """
     table = _name(dataset.name)
     where = " AND ".join(f"{_name(name)} = ?" for name in dataset.key)
-    every = [*columns, *_ORIGIN]
+    every = [*columns, *_ORIGIN, _COLLECTED]
     select = f"SELECT {_names(every)}, _rowid_ FROM {table} WHERE {where} ORDER BY _rowid_"
     insert = f"INSERT INTO {table} ({_names(every)}) VALUES ({', '.join('?' * len(every))})"
+    confirm = f"UPDATE {table} SET {_COLLECTED} = ? WHERE {where}"
     groups: dict[tuple[str | None, ...], list[tuple[str | None, ...]]] = defaultdict(list)
     for row in rows:
         key = tuple(row[name] for name in dataset.key)
         groups[key].append(tuple(row.get(name) for name in columns))
     total = Loaded()
     for key, received in groups.items():
+        found = db.execute(select, key).fetchall()
+        if any(_is_newer(old[-2], collected_at) for old in found):
+            total += Loaded(unchanged=len(received))
+            continue
         saved: dict[tuple[str | None, ...], list[tuple[Any, ...]]] = defaultdict(list)
-        for old in db.execute(select, key).fetchall():
+        for old in found:
             saved[old[: len(columns)]].append(old)
         new = []
         for values in received:
@@ -315,9 +374,10 @@ def _replace_groups(
                 new.append(values)
         gone = [old for left in saved.values() for old in left]
         for old in gone:
-            _keep_old(db, dataset, columns, old[:-1], origin)
+            _keep_old(db, dataset, columns, old[:-2], origin)
             db.execute(f"DELETE FROM {table} WHERE _rowid_ = ?", (old[-1],))
-        db.executemany(insert, [(*values, *origin) for values in new])
+        db.executemany(insert, [(*values, *origin, collected_at) for values in new])
+        db.execute(confirm, (collected_at, *key))
         changed = min(len(new), len(gone))
         total += Loaded(
             added=len(new) - changed,
@@ -343,10 +403,30 @@ def _keep_old(
     )
 
 
+def _is_finished(db: sqlite3.Connection, run_id: str, piece_no: int) -> bool:
+    """이미 저장을 마친 조각인지 본다."""
+    query = "SELECT 1 FROM pieces WHERE run_id = ? AND piece_no = ?"
+    return db.execute(query, (run_id, piece_no)).fetchone() is not None
+
+
+def _is_newer(saved: str | None, collected_at: str) -> bool:
+    """저장된 값을 이 조각보다 나중에 받기 시작했는지 본다.
+
+    받은 시각이 없는 값은 옛 값이다. 아직 오지 않은 시각은 시계가 틀렸을 때 적힌 것이라 믿지 않는다.
+    """
+    return saved is not None and collected_at < saved <= _time_text(datetime.now(timezone.utc))
+
+
+def _table_columns(db: sqlite3.Connection, dataset: Dataset) -> list[str]:
+    """표에 있는 모든 열의 이름. 표가 없으면 빈 목록이다."""
+    return [
+        name for (name,) in db.execute("SELECT name FROM pragma_table_info(?)", (dataset.name,))
+    ]
+
+
 def _data_columns(db: sqlite3.Connection, dataset: Dataset) -> list[str]:
     """표에 있는 데이터 열의 이름. 표가 없으면 빈 목록이다."""
-    rows = db.execute("SELECT name FROM pragma_table_info(?)", (dataset.name,))
-    return [name for (name,) in rows if name not in _ORIGIN]
+    return [name for name in _table_columns(db, dataset) if name not in (*_ORIGIN, _COLLECTED)]
 
 
 def _text(value: object) -> str | None:
@@ -369,6 +449,6 @@ def _json(value: Mapping[str, object]) -> str:
     return json.dumps(value, ensure_ascii=False)
 
 
-def _now() -> str:
-    """지금 시각(UTC)."""
-    return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+def _time_text(at: datetime) -> str:
+    """저장할 시각. 늘 같은 모양의 UTC라서 글자끼리 견줘도 앞뒤가 맞는다."""
+    return at.astimezone(timezone.utc).isoformat(timespec="milliseconds")

@@ -9,20 +9,22 @@ import json
 import shlex
 import socket
 import warnings
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from automaticrest import outbound, runner
+from automaticrest import outbound
 from automaticrest.audit import AuditLog, PieceRef
 from automaticrest.catalog import CATALOG
 from automaticrest.cli import main
-from automaticrest.collect.client import ApiLimitExceeded, RateLimiter
+from automaticrest.collect.client import ApiLimitExceeded
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.keys import KeyStore
 from automaticrest.load import DataStore
 from automaticrest.runner import collect
+from tests.conftest import FakeTime
 from tests.fake_apis import FakeApis
 
 KEY = "abcdefghij0123456789abcdefghij01"
@@ -187,13 +189,12 @@ def test_enable_reports_a_log_that_cannot_be_written(
 
 @pytest.fixture
 def apis(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
-    """아홉 서비스의 대역을 출구에 끼우고, 환경 변수의 키를 지우고, 기다리지 않게 한다."""
+    """아홉 서비스의 대역을 출구에 끼우고, 환경 변수의 키를 지운다."""
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("테스트에서 네트워크를 쓰려 했습니다.")
 
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
-    monkeypatch.setattr(runner, "RateLimiter", lambda: RateLimiter(0.0))
     for connection in CONNECTIONS.values():
         if connection.key_env is not None:
             monkeypatch.delenv(connection.key_env, raising=False)
@@ -398,6 +399,9 @@ def test_every_command_writes_one_json(
         (["connection", "list"], "connections"),
         (["key", "status"], "keys"),
         (["key", "remove", "ecos"], "removed"),
+        (["limit", "show"], "limits"),
+        (["limit", "set", "krx", "--day", "none"], "day"),
+        (["limit", "reset", "krx"], "day"),
         (["dataset", "list"], "datasets"),
         (["dataset", "describe", "worldbank_data"], "conditions"),
         (["run", "show"], "runs"),
@@ -511,6 +515,119 @@ def test_pieces_finished_before_a_failure_are_kept(
     assert (record.pieces_done, record.piece_count) == (1, 2)
 
 
+def _stop_after_one(apis: FakeApis, capsys: pytest.CaptureFixture[str]) -> str:
+    """조각 셋 가운데 하나만 받고 하루 한도에 닿은 수집의 번호."""
+    ConnectionStore().enable("worldbank")
+    assert main(["limit", "set", "worldbank", "--day", "1"]) == 0
+    assert main([*POPULATION, "NY.GDP.MKTP.CD", "SP.POP.TOTL.FE.IN"]) == 5
+    (record,) = DataStore().runs(10)
+    assert (record.pieces_done, record.piece_count) == (1, 3)
+    assert len(apis.requests) == 1
+    assert f"automaticrest run resume {record.run_id}" in capsys.readouterr().err
+    return record.run_id
+
+
+@pytest.mark.parametrize("named", [False, True], ids=["last", "named"])
+def test_a_run_stopped_at_the_limit_can_be_resumed(
+    named: bool, apis: FakeApis, fake_time: FakeTime, capsys: pytest.CaptureFixture[str]
+) -> None:
+    run_id = _stop_after_one(apis, capsys)
+    args = ["run", "resume", *([run_id] if named else [])]
+    assert main([*args, "--json"]) == 5
+    output = capsys.readouterr()
+    found = json.loads(output.out)
+    assert (found["ok"], found["run_id"]) == (False, run_id)
+    assert found["error"]["name"] == "RequestLimitReached"
+    retry_at = datetime.fromisoformat(found["error"]["retry_at"])
+    assert 0 < retry_at.timestamp() - fake_time.now <= 24 * 60 * 60 + 1
+    assert f"{retry_at.astimezone():%Y-%m-%d %H:%M:%S}" in found["error"]["message"]
+    assert "조각 3개 가운데 1개까지는 저장했습니다" in output.err
+
+    assert main(["limit", "reset", "worldbank"]) == 0
+    capsys.readouterr()
+    assert main(args) == 0
+    output = capsys.readouterr()
+    assert "받은 행 2개(새 행 2, 바뀐 행 0, 그대로인 행 0)" in output.out
+    assert run_id in output.out
+    assert [line.split()[0] for line in output.err.splitlines()] == ["이어받습니다:", "2/3", "3/3"]
+    assert len(apis.requests) == 3
+
+    assert main(["run", "resume", run_id, "--json"]) == 0
+    found = _json(capsys)
+    assert (found["pieces_skipped"], found["piece_count"], found["received"]) == (3, 3, 0)
+    assert main(["run", "resume", run_id]) == 0
+    assert "이미 끝난 수집입니다" in capsys.readouterr().out
+    assert len(apis.requests) == 3
+    assert main(["run", "resume"]) == 1
+    assert "끝나지 않은 수집이 없습니다" in capsys.readouterr().err
+    assert main(["run", "resume", "run_0"]) == 2
+    assert "그런 번호의 수집이 없습니다" in capsys.readouterr().err
+
+
+def test_an_answer_over_the_limit_tells_when_to_try_again(
+    apis: FakeApis, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ConnectionStore().enable("worldbank")
+    apis.status = 429
+    assert main([*POPULATION, "--json"]) == 5
+    error = _json(capsys)["error"]
+    assert error["name"] == "ApiLimitExceeded"
+    assert "retry_at" not in error
+
+
+def test_a_run_that_did_not_start_has_no_number(
+    apis: FakeApis, capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["collect", "ecos_key_statistic", "--json"]) == 4
+    output = capsys.readouterr()
+    assert "run_id" not in json.loads(output.out)
+    assert "run resume" not in output.err
+
+
+def test_limits_are_shown_changed_and_reset(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["limit", "show"]) == 0
+    lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()}
+    assert list(lines) == list(CONNECTIONS)
+    assert "1초 1건, 1분 1,000건, 하루 20,000건" in lines["opendart"]
+    assert "API마다 따로 셈" in lines["data.go.kr"]
+    assert main(["limit", "set", "opendart", "--day", "40000", "--minute", "none"]) == 0
+    assert "1초 1건, 하루 40,000건 (고침)" in capsys.readouterr().out
+    assert main(["limit", "show", "--json"]) == 0
+    found = {item["connection"]: item for item in _json(capsys)["limits"]}
+    assert found["opendart"] == {
+        "connection": "opendart",
+        "second": 1,
+        "minute": None,
+        "hour": None,
+        "day": 40_000,
+        "per_api": False,
+        "changed": ["day", "minute"],
+    }
+    assert main(["limit", "reset", "opendart", "--json"]) == 0
+    assert _json(capsys)["day"] == 20_000
+    assert main(["limit", "set", "opendart"]) == 2
+    assert "--day" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "x", "1.5", "9" * 11])
+def test_a_wrong_limit_is_refused(value: str) -> None:
+    with pytest.raises(SystemExit) as info:
+        main(["limit", "set", "opendart", f"--day={value}"])
+    assert info.value.code == 2
+
+
+def test_a_request_sent_again_is_shown_with_its_number(
+    apis: FakeApis, capsys: pytest.CaptureFixture[str]
+) -> None:
+    ConnectionStore().enable("worldbank")
+    apis.status = 503
+    assert main(POPULATION) == 1
+    assert main(["audit", "show"]) == 0
+    lines = [line for line in capsys.readouterr().out.splitlines() if "요청 보냄" in line]
+    assert ["번째 시도" in line for line in lines] == [False, True, True, True]
+    assert "4번째 시도" in lines[-1]
+
+
 def test_an_unexpected_error_is_reported(
     apis: FakeApis, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -533,7 +650,8 @@ def test_received_control_characters_do_not_reach_the_terminal(
     dataset = CATALOG["worldbank_country"].dataset
     store = DataStore()
     store.start_run(dataset, "run_1", {}, 1)
-    store.load_piece(dataset, "run_1", 1, {}, [{"id": "KOR", "name": "a\x1b[2Jb\r\nc\x9bd"}])
+    rows = [{"id": "KOR", "name": "a\x1b[2Jb\r\nc\x9bd"}]
+    store.load_piece(dataset, "run_1", 1, {}, rows, collected_at=datetime.now(timezone.utc))
     assert main(["data", "show", "worldbank_country"]) == 0
     assert capsys.readouterr().out == "[1]\n  id: KOR\n  name: a [2Jb c d\n"
 
@@ -545,7 +663,8 @@ def test_output_that_the_terminal_cannot_show(
     dataset = CATALOG["worldbank_country"].dataset
     store = DataStore()
     store.start_run(dataset, "run_1", {}, 1)
-    store.load_piece(dataset, "run_1", 1, {}, [{"id": "KOR", "name": "가 é 😀"}])
+    rows = [{"id": "KOR", "name": "가 é 😀"}]
+    store.load_piece(dataset, "run_1", 1, {}, rows, collected_at=datetime.now(timezone.utc))
     for extra in ([], ["--json"]):
         raw = io.BytesIO()
         monkeypatch.setattr("sys.stdout", io.TextIOWrapper(raw, encoding=encoding))

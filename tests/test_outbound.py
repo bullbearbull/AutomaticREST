@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import ast
+import http.client
 import io
 import socket
 import urllib.error
 import urllib.request
 from collections.abc import Callable, Mapping
+from datetime import datetime, timezone
 from email.message import Message
 from pathlib import Path
 
@@ -19,6 +21,7 @@ from automaticrest.collect.client import (
     MAX_ERROR_BODY_BYTES,
     MAX_RESPONSE_BYTES,
     ApiConnectionError,
+    ApiLimitExceeded,
     ApiResponseTooLargeError,
     OutboundRequiredError,
     RateLimiter,
@@ -33,7 +36,9 @@ from automaticrest.collect.presets.law_go_kr import LawClient
 from automaticrest.collect.presets.opendart import OpenDartClient
 from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
+from automaticrest.limits import LimitStore, RequestLimitReached
 from automaticrest.outbound import ConnectionDisabledError, Outbound
+from tests.conftest import FakeTime
 
 #: 모든 프리셋이 받는 모양의 지어낸 키(영문 소문자·숫자 32자).
 TEST_KEY = "testkey1234567890testkey12345678"
@@ -192,7 +197,7 @@ def test_only_the_enabled_connection_sends(name: str, opener: _FakeOpener) -> No
         expected = ApiConnectionError if other == name else ConnectionDisabledError
         with pytest.raises(expected):
             REQUESTS[other](Outbound(other), RateLimiter(0.0))
-    assert [request.host for request in opener.request_objects] == [CONNECTIONS[name].host]
+    assert {request.host for request in opener.request_objects} == {CONNECTIONS[name].host}
 
 
 def test_disabling_while_collecting_stops_the_next_request(
@@ -243,6 +248,174 @@ def test_an_enabled_connection_returns_the_response(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(outbound, "_OPENER", fake)
     assert Outbound("worldbank")(WORLDBANK_URL, 5.0) == (200, b"[]")
     assert fake.requests == [WORLDBANK_URL]
+
+
+class _Answers:
+    """`OpenerDirector.open` 대역 — 준비한 답을 차례로 준다. 상태가 200이 아니면 HTTP 오류다."""
+
+    def __init__(self, *answers: int | tuple[int, str] | Exception) -> None:
+        self._answers = list(answers)
+        self.requests: list[str] = []
+
+    def open(self, request: urllib.request.Request, timeout: float) -> _FakeResponse:
+        # 표준 라이브러리는 받은 요청 객체를 고쳐 쓰므로, 다시 보낼 때는 새 객체여야 한다.
+        assert not hasattr(request, "used")
+        request.used = True  # type: ignore[attr-defined]
+        self.requests.append(request.full_url)
+        answer = self._answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        status, retry_after = answer if isinstance(answer, tuple) else (answer, None)
+        if status == 200:
+            return _FakeResponse(b"[]")
+        headers = Message()
+        if retry_after is not None:
+            headers["Retry-After"] = retry_after
+        raise urllib.error.HTTPError(
+            request.full_url, status, "error", headers, io.BytesIO(str(status).encode())
+        )
+
+
+@pytest.fixture
+def answer(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _Answers]:
+    """세계은행 연결을 켜고, 준비한 답을 차례로 주는 대역을 끼운다."""
+    ConnectionStore().enable("worldbank")
+
+    def use(*answers: int | tuple[int, str] | Exception) -> _Answers:
+        fake = _Answers(*answers)
+        monkeypatch.setattr(outbound, "_OPENER", fake)
+        return fake
+
+    return use
+
+
+@pytest.mark.parametrize(
+    "trouble",
+    [
+        502,
+        503,
+        504,
+        urllib.error.URLError("거절됨"),
+        TimeoutError("늦음"),
+        http.client.IncompleteRead(b"", 10),
+        http.client.RemoteDisconnected("끊김"),
+        http.client.BadStatusLine("?"),
+    ],
+    ids=lambda value: str(value) if isinstance(value, int) else type(value).__name__,
+)
+def test_a_passing_trouble_is_sent_again(
+    trouble: int | Exception, answer: Callable[..., _Answers], fake_time: FakeTime
+) -> None:
+    fake = answer(trouble, trouble, trouble, 200)
+    assert Outbound("worldbank")(WORLDBANK_URL) == (200, b"[]")
+    assert fake.requests == [WORLDBANK_URL] * 4
+    assert fake_time.slept == [2.0, 5.0, 15.0]
+
+
+def test_sending_again_ends_after_three_times(answer: Callable[..., _Answers]) -> None:
+    fake = answer(503, 503, 503, 503, 200)
+    assert Outbound("worldbank")(WORLDBANK_URL) == (503, b"503")
+    assert len(fake.requests) == 4
+    fake = answer(*[urllib.error.URLError("거절됨")] * 4, 200)
+    with pytest.raises(ApiConnectionError):
+        Outbound("worldbank")(WORLDBANK_URL)
+    assert len(fake.requests) == 4
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 404, 500])
+def test_other_errors_are_not_sent_again(status: int, answer: Callable[..., _Answers]) -> None:
+    fake = answer(status, 200)
+    assert Outbound("worldbank")(WORLDBANK_URL) == (status, str(status).encode())
+    assert len(fake.requests) == 1
+
+
+def test_sending_again_waits_as_long_as_the_service_asks(
+    answer: Callable[..., _Answers], fake_time: FakeTime
+) -> None:
+    answer((503, "40"), (503, "1"), 200)
+    assert Outbound("worldbank")(WORLDBANK_URL) == (200, b"[]")
+    assert fake_time.slept == [40.0, 5.0]
+    fake = answer((503, "61"), 200)
+    assert Outbound("worldbank")(WORLDBANK_URL)[0] == 503
+    assert len(fake.requests) == 1
+
+
+def test_requests_sent_again_are_counted(
+    answer: Callable[..., _Answers], fake_time: FakeTime
+) -> None:
+    LimitStore().save("worldbank", {"day": 3})
+    fake = answer(502, 502, 502, 200)
+    with pytest.raises(RequestLimitReached):
+        Outbound("worldbank")(WORLDBANK_URL)
+    assert len(fake.requests) == 2
+
+
+@pytest.mark.parametrize("name", list(REQUESTS))
+def test_an_answer_over_the_limit_stops_at_once(
+    name: str, answer: Callable[..., _Answers], fake_time: FakeTime
+) -> None:
+    ConnectionStore().enable(name)
+    fake = answer(429, 200)
+    with pytest.raises(ApiLimitExceeded) as info:
+        REQUESTS[name](Outbound(name), RateLimiter(0.0))
+    assert (info.value.service, info.value.status, info.value.retry_at) == (name, 429, None)
+    assert len(fake.requests) == 1
+    assert fake_time.slept == []
+
+
+@pytest.mark.parametrize("name", list(REQUESTS))
+def test_the_time_to_try_again_is_told_and_kept(
+    name: str, answer: Callable[..., _Answers], fake_time: FakeTime
+) -> None:
+    ConnectionStore().enable(name)
+    fake_time.now = float(int(fake_time.now))
+    fake = answer((429, "600"), 200)
+    with pytest.raises(ApiLimitExceeded, match="이후에 다시 할 수 있습니다") as info:
+        REQUESTS[name](Outbound(name), RateLimiter(0.0))
+    expected = datetime.fromtimestamp(fake_time.now + 600, timezone.utc)
+    assert info.value.retry_at == expected
+    # 그 시각까지는 새로 시작해도 보내지 않는다.
+    with pytest.raises(RequestLimitReached) as again:
+        REQUESTS[name](Outbound(name), RateLimiter(0.0))
+    assert again.value.retry_at == expected
+    assert len(fake.requests) == 1
+
+
+def test_the_time_to_try_again_can_be_a_date(
+    answer: Callable[..., _Answers], fake_time: FakeTime
+) -> None:
+    fake_time.now = datetime(2026, 12, 24, tzinfo=timezone.utc).timestamp()
+    answer((429, "Thu, 24 Dec 2026 01:00:00 GMT"))
+    with pytest.raises(ApiLimitExceeded) as info:
+        Outbound("worldbank")(WORLDBANK_URL)
+    assert info.value.retry_at == datetime(2026, 12, 24, 1, tzinfo=timezone.utc)
+
+
+@pytest.mark.parametrize("value", ["", "soon", "-5", "9" * 30, "Thu, 99 Dec 2026 01:00:00 GMT"])
+def test_a_time_that_cannot_be_read_is_ignored(value: str, answer: Callable[..., _Answers]) -> None:
+    answer((429, value), 200)
+    with pytest.raises(ApiLimitExceeded) as info:
+        Outbound("worldbank")(WORLDBANK_URL)
+    assert info.value.retry_at is None
+    assert Outbound("worldbank")(WORLDBANK_URL) == (200, b"[]")
+
+
+def test_a_connection_turned_off_while_waiting_sends_nothing(
+    answer: Callable[..., _Answers], fake_time: FakeTime, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = answer(200, 200)
+    out = Outbound("worldbank")
+    out(WORLDBANK_URL)
+    wait = fake_time.sleep
+
+    def turn_off(seconds: float) -> None:
+        wait(seconds)
+        ConnectionStore().disable("worldbank")
+
+    monkeypatch.setattr(fake_time, "sleep", turn_off)
+    with pytest.raises(ConnectionDisabledError):
+        out(WORLDBANK_URL)
+    assert len(fake.requests) == 1
 
 
 def test_an_unknown_connection_is_rejected() -> None:
@@ -305,7 +478,8 @@ def _send(
 ) -> tuple[int, bytes]:
     """출구가 하는 것처럼 요청을 만들어 보낸다."""
     request = outbound._build_request(url, host=host, headers=headers)
-    return outbound._send(request, timeout, max_bytes=max_bytes)
+    status, body, _retry_after = outbound._send(request, timeout, max_bytes=max_bytes)
+    return status, body
 
 
 def test_send_rejects_non_https_urls() -> None:

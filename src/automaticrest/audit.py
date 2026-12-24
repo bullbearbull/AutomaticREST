@@ -23,7 +23,7 @@ from automaticrest.files import write_private
 from automaticrest.settings import audit_dir, config_dir
 
 #: 기록에 담는 칸, 요청 내용의 해시, 이어진 해시의 형식 번호. 바꾸면 새 번호를 쓴다.
-RECORD_FORMAT = 2
+RECORD_FORMAT = 3
 MAC_FORMAT = 1
 CHAIN_FORMAT = 1
 
@@ -81,6 +81,7 @@ class SentRequest:
     destination: str
     started: float
     piece: PieceRef | None = None
+    attempt: int = 1
 
 
 @dataclass(frozen=True)
@@ -133,18 +134,23 @@ class AuditLog:
         content: bytes,
         *,
         piece: PieceRef | None = None,
+        attempt: int = 1,
     ) -> SentRequest:
-        """요청을 보내기 전에 남긴다. 내용(`request_content`)은 해시로만 적는다."""
+        """요청을 보내기 전에 남긴다. 내용(`request_content`)은 해시로만 적는다.
+
+        같은 요청을 다시 보낼 때도 요청 번호는 새로 만들고, 몇 번째 시도인지(`attempt`)를 적는다.
+        """
         request_id = f"req_{secrets.token_hex(16)}"
         fields = {
             "request_id": request_id,
             "connection": connection,
             "destination": destination,
             **_piece_fields(piece),
+            "attempt": attempt,
             "sent_bytes": len(content),
         }
         self._append("request", "sending", fields, content=content)
-        return SentRequest(request_id, connection, destination, time.monotonic(), piece)
+        return SentRequest(request_id, connection, destination, time.monotonic(), piece, attempt)
 
     def request_received(self, sent: SentRequest, status: int, received_bytes: int) -> None:
         """응답을 받은 요청을 남긴다. HTTP 오류 응답도 여기에 든다."""
@@ -206,6 +212,7 @@ class AuditLog:
             "connection": sent.connection,
             "destination": sent.destination,
             **_piece_fields(sent.piece),
+            "attempt": sent.attempt,
             "elapsed_ms": round((time.monotonic() - sent.started) * 1000),
         }
         self._append("request", result, {**fields, **outcome})

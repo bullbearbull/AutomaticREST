@@ -1,14 +1,16 @@
-"""출구 — 밖으로 나가는 요청이 모두 지나는 한 곳. 켠 연결로만 보내고 감사 로그에 남긴다."""
+"""출구 — 밖으로 나가는 요청이 모두 지나는 한 곳. 켠 연결로만, 한도 안에서 보내고 기록한다."""
 
 from __future__ import annotations
 
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 from collections.abc import Mapping
 from contextlib import suppress
-from http.client import HTTPMessage
-from typing import IO
+from email.utils import parsedate_to_datetime
+from http.client import BadStatusLine, HTTPMessage, IncompleteRead
+from typing import IO, NamedTuple
 
 from automaticrest import __version__
 from automaticrest.audit import AuditLog, AuditLogError, PieceRef, request_content
@@ -18,18 +20,38 @@ from automaticrest.collect.client import (
     MAX_RESPONSE_BYTES,
     SECRET_PARAM_NAMES,
     ApiConnectionError,
+    ApiLimitExceeded,
     CollectError,
+    ascii_int,
     mask_secret_params,
     read_capped,
     read_limited,
 )
 from automaticrest.connections import ConnectionStore, get_connection
+from automaticrest.limits import MAX_WAIT, LimitStore, RequestCounter, moment, retry_text
+
+#: 다시 보내기 전에 기다리는 시간(초). 이 수만큼만 다시 보낸다.
+RETRY_DELAYS = (2.0, 5.0, 15.0)
 
 _USER_AGENT = f"automaticrest/{__version__}"
+#: 요청 한도를 넘었다는 HTTP 상태.
+_LIMIT_STATUS = 429
+#: 잠깐 뒤에 다시 보내면 될 수 있는 HTTP 상태.
+_RETRIED_STATUSES = frozenset({502, 503, 504})
+#: 잠깐 뒤에 다시 보내면 될 수 있는 오류 — 연결하지 못했거나 응답이 도중에 끊긴 것.
+_RETRIED_ERRORS = (ApiConnectionError, BadStatusLine, IncompleteRead)
 
 
 class ConnectionDisabledError(CollectError):
     """꺼진 연결이라 요청을 보내지 않았을 때."""
+
+
+class _Reply(NamedTuple):
+    """받은 응답. `retry_after`는 서비스가 알려 준, 다시 보내기 전에 기다릴 시간(초)이다."""
+
+    status: int
+    body: bytes
+    retry_after: float | None
 
 
 class Outbound:
@@ -38,6 +60,10 @@ class Outbound:
     요청마다 연결이 켜져 있는지 다시 확인하므로, 수집하는 도중에 끄면 다음 요청부터 나가지
     않는다. 연결에 정해진 호스트가 아닌 곳으로도 보내지 않는다. 요청은 보내기 전과 끝난 뒤에
     감사 로그에 남기며, 남기지 못하면 `AuditLogError`를 내고 보내지 않는다.
+
+    요청 한도를 지키려고 1분까지는 기다렸다 보내고, 더 기다려야 하면 보내지 않고
+    `RequestLimitReached`를 낸다. 연결하지 못했거나 서비스가 잠깐 멈춘 것(502, 503, 504)이면
+    `RETRY_DELAYS`만큼 쉬며 다시 보내고, 서비스가 한도를 넘었다고 답하면(429) 바로 멈춘다.
     """
 
     def __init__(
@@ -53,6 +79,8 @@ class Outbound:
         self._store = ConnectionStore() if store is None else store
         self._audit = AuditLog() if audit is None else audit
         self._piece = piece
+        self._limits = LimitStore()
+        self._counter = RequestCounter()
 
     def __call__(
         self,
@@ -60,16 +88,32 @@ class Outbound:
         timeout: float = DEFAULT_TIMEOUT,
         headers: Mapping[str, str] | None = None,
     ) -> tuple[int, bytes]:
-        """연결이 켜져 있으면 요청을 보내고, 꺼져 있으면 `ConnectionDisabledError`를 낸다."""
+        """요청을 보내 (상태 코드, 본문)을 돌려준다. 꺼진 연결이면 `ConnectionDisabledError`."""
+        for attempt, delay in enumerate(RETRY_DELAYS, start=1):
+            wait = delay
+            try:
+                reply = self._send_once(url, timeout, headers, attempt)
+            except _RETRIED_ERRORS:
+                pass
+            else:
+                wait = max(delay, reply.retry_after or 0.0)
+                if reply.status not in _RETRIED_STATUSES or wait > MAX_WAIT:
+                    return reply.status, reply.body
+            time.sleep(wait)
+        reply = self._send_once(url, timeout, headers, len(RETRY_DELAYS) + 1)
+        return reply.status, reply.body
+
+    def _send_once(
+        self, url: str, timeout: float, headers: Mapping[str, str] | None, attempt: int
+    ) -> _Reply:
+        """한도 안에서 요청을 한 번 보낸다. 다시 보내는 것도 여기에서 똑같이 세고 기록한다."""
         connection = self._connection
-        if not self._store.is_enabled(connection.name):
-            self._audit.request_blocked(connection.name, connection.host, piece=self._piece)
-            raise ConnectionDisabledError(
-                f"{connection.title} 연결이 꺼져 있어 요청을 보내지 않았습니다. "
-                f"켜려면 터미널에서 automaticrest connection enable {connection.name} 명령을 "
-                "실행하세요."
-            )
+        self._require_enabled()
         request = _build_request(url, host=connection.host, headers=headers)
+        scope = connection.counted_as(urllib.parse.urlsplit(url).path)
+        self._counter.take(scope, self._limits.get(connection.name), connection.title)
+        # 한도를 지키려고 기다리는 동안 껐을 수 있다.
+        self._require_enabled()
         content = request_content(
             request.get_method(),
             request.host,
@@ -78,17 +122,43 @@ class Outbound:
             key_segment=connection.key_segment,
         )
         sent = self._audit.request_started(
-            connection.name, connection.host, content, piece=self._piece
+            connection.name, connection.host, content, piece=self._piece, attempt=attempt
         )
         try:
-            status, body = _send(request, timeout)
+            reply = _send(request, timeout)
         except BaseException as exc:
             # 기록하지 못해도 원래 오류를 올린다. 보내기 전의 기록은 이미 남아 있다.
             with suppress(AuditLogError):
                 self._audit.request_failed(sent, exc)
             raise
-        self._audit.request_received(sent, status, len(body))
-        return status, body
+        self._audit.request_received(sent, reply.status, len(reply.body))
+        if reply.status == _LIMIT_STATUS:
+            raise self._limit_exceeded(scope, reply.retry_after)
+        return reply
+
+    def _require_enabled(self) -> None:
+        """꺼진 연결이면 막은 일을 남기고 `ConnectionDisabledError`를 낸다."""
+        connection = self._connection
+        if self._store.is_enabled(connection.name):
+            return
+        self._audit.request_blocked(connection.name, connection.host, piece=self._piece)
+        raise ConnectionDisabledError(
+            f"{connection.title} 연결이 꺼져 있어 요청을 보내지 않았습니다. "
+            f"켜려면 터미널에서 automaticrest connection enable {connection.name} 명령을 "
+            "실행하세요."
+        )
+
+    def _limit_exceeded(self, scope: str, retry_after: float | None) -> ApiLimitExceeded:
+        """한도를 넘었다는 응답의 오류. 서비스가 시각을 알려 주면 그때까지 요청을 멈춘다."""
+        text = "요청 한도를 넘었다고 답했습니다."
+        free = None if retry_after is None else self._counter.pause(scope, retry_after)
+        if free is not None:
+            text += f" {retry_text(free)}"
+        error = ApiLimitExceeded(
+            self._connection.name, str(_LIMIT_STATUS), text, status=_LIMIT_STATUS
+        )
+        error.retry_at = None if free is None else moment(free)
+        return error
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
@@ -132,8 +202,8 @@ def _build_request(
 
 def _send(
     request: urllib.request.Request, timeout: float, *, max_bytes: int = MAX_RESPONSE_BYTES
-) -> tuple[int, bytes]:
-    """표준 라이브러리로 요청을 보내 (상태 코드, 본문)을 돌려준다.
+) -> _Reply:
+    """표준 라이브러리로 요청을 보내 응답을 돌려준다.
 
     HTTP 오류는 상태 코드와 본문으로 돌려준다. 리다이렉트는 따라가지 않고 3xx 상태 코드로
     돌려준다. 연결 실패는 `ApiConnectionError`이며, 메시지의 주소에서 키 파라미터 값은 가린다.
@@ -142,10 +212,24 @@ def _send(
     """
     try:
         with _OPENER.open(request, timeout=timeout) as response:
-            return int(response.status), read_limited(response, max_bytes)
+            return _Reply(int(response.status), read_limited(response, max_bytes), None)
     except urllib.error.HTTPError as exc:
         with exc:
-            return int(exc.code), read_capped(exc, min(max_bytes, MAX_ERROR_BODY_BYTES))
+            body = read_capped(exc, min(max_bytes, MAX_ERROR_BODY_BYTES))
+            return _Reply(int(exc.code), body, _retry_after(exc.headers.get("Retry-After")))
     except OSError as exc:
         masked = mask_secret_params(request.full_url, SECRET_PARAM_NAMES)
         raise ApiConnectionError(f"연결하지 못했습니다({type(exc).__name__}): {masked}") from None
+
+
+def _retry_after(value: str | None) -> float | None:
+    """`Retry-After` 머리글을 기다릴 시간(초)으로 바꾼다. 없거나 읽을 수 없으면 `None`이다."""
+    if value is None:
+        return None
+    seconds = ascii_int(value.strip())
+    if seconds is not None:
+        return float(seconds)
+    try:
+        return max(0.0, parsedate_to_datetime(value).timestamp() - time.time())
+    except (TypeError, ValueError, OverflowError):
+        return None

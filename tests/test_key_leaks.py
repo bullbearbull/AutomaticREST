@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pytest
 
-from automaticrest import outbound, runner
+from automaticrest import outbound
 from automaticrest.catalog import CATALOG
 from automaticrest.cli import main
 from automaticrest.collect.client import CollectError, RateLimiter
@@ -53,7 +53,8 @@ CONNECTION_ERRORS: dict[str, Callable[[str], BaseException]] = {
     "incomplete-read": lambda note: http.client.IncompleteRead(note.encode(), 10),
     "interrupt": KeyboardInterrupt,
 }
-ENDINGS = ["rows", "api-error", "http-error", *CONNECTION_ERRORS]
+STATUSES = {"http-error": 500, "unavailable": 503, "over-limit": 429}
+ENDINGS = ["rows", "api-error", *STATUSES, *CONNECTION_ERRORS]
 
 
 class _Terminal(io.StringIO):
@@ -65,14 +66,15 @@ class _Terminal(io.StringIO):
 
 @pytest.fixture(autouse=True)
 def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
-    """소켓을 쓰면 실패하게 하고, 요청 사이에 기다리지 않게 한다."""
+    """소켓을 쓰면 실패하게 하고, 환경 변수의 키를 지우고, 다시 보내는 수를 줄인다."""
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("테스트에서 네트워크를 쓰려 했습니다.")
 
     monkeypatch.setattr(socket, "getaddrinfo", refuse)
     monkeypatch.setattr(socket.socket, "connect", refuse)
-    monkeypatch.setattr(runner, "RateLimiter", lambda: RateLimiter(0.0))
+    # 다시 보내는 길은 지나되 한 번만 다시 보낸다.
+    monkeypatch.setattr(outbound, "RETRY_DELAYS", (1.0,))
     for connection in CONNECTIONS.values():
         if connection.key_env is not None:
             monkeypatch.delenv(connection.key_env, raising=False)
@@ -133,7 +135,7 @@ def _collect_args(dataset: str) -> list[str]:
 def _end(apis: FakeApis, ending: str) -> None:
     """대역이 요청을 끝내는 방법을 정한다."""
     apis.failing = ending != "rows"
-    apis.status = 500 if ending == "http-error" else 200
+    apis.status = STATUSES.get(ending, 200)
     apis.error = CONNECTION_ERRORS.get(ending)
 
 

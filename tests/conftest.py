@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import sys
+import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from automaticrest import limits, outbound
 from automaticrest.settings import HOME_ENV_VAR
 
 #: 기본 정수 자릿수 제한 — 5,000자리 정수가 풀리지 않는 값.
@@ -20,6 +22,30 @@ def fresh_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "automaticrest-home"
     monkeypatch.setenv(HOME_ENV_VAR, str(home))
     return home
+
+
+class FakeTime:
+    """기다리지 않는 시계. `sleep`은 기다린 시간을 적고 시각만 앞으로 옮긴다."""
+
+    def __init__(self, now: float) -> None:
+        self.now = now
+        self.slept: list[float] = []
+
+    def time(self) -> float:
+        return self.now
+
+    def sleep(self, seconds: float) -> None:
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+@pytest.fixture(autouse=True)
+def fake_time(monkeypatch: pytest.MonkeyPatch) -> FakeTime:
+    """요청 한도를 지키려고 기다리는 자리와 다시 보내기 전에 쉬는 자리에 가짜 시계를 끼운다."""
+    fake = FakeTime(time.time())
+    monkeypatch.setattr(limits, "time", fake)
+    monkeypatch.setattr(outbound, "time", fake)
+    return fake
 
 
 @pytest.fixture

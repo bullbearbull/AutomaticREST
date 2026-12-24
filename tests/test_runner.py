@@ -7,6 +7,7 @@ import io
 import json
 import socket
 import sqlite3
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,12 +23,14 @@ from automaticrest.audit import AuditLog
 from automaticrest.collect.client import ApiConnectionError, ApiError, RateLimiter
 from automaticrest.connections import ConnectionStore
 from automaticrest.datasets import WORLDBANK_DATA, Plan, worldbank_data
+from automaticrest.limits import LimitStore, RequestLimitReached
 from automaticrest.load import DataStore, Loaded
 from automaticrest.outbound import ConnectionDisabledError
-from automaticrest.runner import RunResult, collect
+from automaticrest.runner import ResumeError, RunResult, collect, resume
 
 POPULATION = "SP.POP.TOTL"
 GDP = "NY.GDP.MKTP.CD"
+WOMEN = "SP.POP.TOTL.FE.IN"
 
 #: 지표마다 (이름, 나라의 ISO2 코드, ISO3 코드, 이름, 연도, 값). 소득 묶음에는 ISO3 코드가 없다.
 VALUES: dict[str, list[tuple[str, str, str, str, str, object]]] = {
@@ -38,6 +41,7 @@ VALUES: dict[str, list[tuple[str, str, str, str, str, object]]] = {
         ("Population, total", "XM", "", "Low income", "2021", None),
     ],
     GDP: [("GDP (current US$)", "KR", "KOR", "Korea, Rep.", "2021", 1943893173112.12)],
+    WOMEN: [("Population, female", "KR", "KOR", "Korea, Rep.", "2021", 25893826)],
 }
 
 
@@ -199,6 +203,115 @@ def test_a_failed_piece_keeps_the_finished_ones(server: _WorldBank) -> None:
 
 
 @pytest.mark.usefixtures("enabled")
+def test_a_stopped_run_continues_from_the_first_unfinished_piece(
+    server: _WorldBank, tmp_path: Path
+) -> None:
+    server.per_page = 1
+    server.failing = {GDP}
+    plan = worldbank_data([POPULATION, GDP, WOMEN], ["KOR", "XD", "XM"])
+    started: list[str] = []
+    with pytest.raises(ApiConnectionError):
+        collect(plan, on_start=started.append)
+    (run_id,) = started
+    server.failing = set()
+    server.requests.clear()
+    pieces: list[tuple[str, int, int]] = []
+    result = resume(
+        run_id, on_piece=lambda done: pieces.append((done.run_id, done.piece_no, done.piece_count))
+    )
+    assert result == RunResult(run_id, Loaded(received=2, added=2))
+    assert server.requests == [(GDP, "1"), (WOMEN, "1")]
+    assert pieces == [(run_id, 2, 3), (run_id, 3, 3)]
+    (record,) = DataStore().runs(10)
+    assert (record.pieces_done, record.piece_count) == (3, 3)
+    assert record.loaded == Loaded(received=6, added=6)
+    resumed = DataStore().export_csv(WORLDBANK_DATA, tmp_path / "resumed.csv").read_bytes()
+    # 끊기지 않고 받은 것과 결과가 같다.
+    assert _collect(plan).loaded == Loaded(received=6, unchanged=6)
+    assert DataStore().export_csv(WORLDBANK_DATA, tmp_path / "again.csv").read_bytes() == resumed
+
+
+@pytest.mark.usefixtures("enabled")
+def test_a_piece_stopped_halfway_starts_from_its_first_page(server: _WorldBank) -> None:
+    server.per_page = 2
+    LimitStore().save("worldbank", {"day": 3})
+    started: list[str] = []
+    plan = worldbank_data([GDP, POPULATION])
+    # 하루에 두 건까지라, 두 번째 조각의 첫 쪽까지만 받고 멈춘다.
+    with pytest.raises(RequestLimitReached) as info:
+        collect(plan, on_start=started.append)
+    assert info.value.retry_at is not None
+    assert server.requests == [(GDP, "1"), (POPULATION, "1")]
+    assert _query("SELECT COUNT(*) FROM worldbank_data") == [(1,)]
+    LimitStore().reset("worldbank")
+    server.requests.clear()
+    assert resume(started[0]).loaded == Loaded(received=4, added=4)
+    assert server.requests == [(POPULATION, "1"), (POPULATION, "2")]
+
+
+@pytest.mark.usefixtures("enabled")
+def test_a_finished_run_is_not_collected_again(server: _WorldBank) -> None:
+    run_id = _collect(worldbank_data(GDP)).run_id
+    server.requests.clear()
+    assert resume(run_id) == RunResult(run_id, Loaded())
+    assert server.requests == []
+    with pytest.raises(ValueError, match="그런 번호의 수집이 없습니다"):
+        resume("run_0")
+
+
+@pytest.mark.usefixtures("enabled")
+@pytest.mark.parametrize(
+    "change",
+    [
+        "UPDATE runs SET piece_count = 3",
+        "UPDATE pieces SET conditions = '{}'",
+        "UPDATE runs SET dataset = 'unknown'",
+    ],
+)
+def test_a_run_that_cannot_be_split_the_same_way_is_refused(
+    change: str, server: _WorldBank
+) -> None:
+    server.failing = {GDP}
+    with pytest.raises(ApiConnectionError):
+        _collect(worldbank_data([POPULATION, GDP]))
+    with closing(sqlite3.connect(DataStore().path)) as db, db:
+        db.execute(change)
+    server.failing = set()
+    server.requests.clear()
+    ((run_id,),) = _query("SELECT run_id FROM runs")
+    with pytest.raises(ResumeError):
+        resume(run_id)
+    assert server.requests == []
+
+
+@pytest.mark.usefixtures("enabled")
+def test_the_collected_time_is_when_the_piece_started(
+    server: _WorldBank, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """먼저 받기 시작한 수집이 나중에 끝나도, 그 사이에 받은 새 값을 덮지 않는다."""
+    respond = server.open
+    server.values[GDP] = [(*server.values[GDP][0][:-1], "old")]
+
+    def overtaken(request: urllib.request.Request, timeout: float) -> _Response:
+        """옛 값을 받는 사이에 다른 수집이 새 값을 받아 먼저 저장한다."""
+        monkeypatch.setattr(server, "open", respond)
+        response = respond(request, timeout)
+        time.sleep(0.01)
+        server.values[GDP] = [(*server.values[GDP][0][:-1], "new")]
+        assert _collect(worldbank_data(GDP)).loaded == Loaded(received=1, added=1)
+        return response
+
+    monkeypatch.setattr(server, "open", overtaken)
+    assert _collect(worldbank_data(GDP)).loaded == Loaded(received=1, unchanged=1)
+    assert _query("SELECT value FROM worldbank_data") == [("new",)]
+    # 먼저 시작한 수집이 나중에 저장됐다.
+    assert _query(
+        "SELECT p.collected_at = MIN(p.collected_at) OVER (), r.rowid FROM pieces p "
+        "JOIN runs r ON r.run_id = p.run_id ORDER BY p.rowid"
+    ) == [(0, 2), (1, 1)]
+
+
+@pytest.mark.usefixtures("enabled")
 def test_a_response_without_its_source_is_not_stored(server: _WorldBank) -> None:
     server.source = None
     with pytest.raises(ApiError, match="sourceid"):
@@ -234,8 +347,7 @@ def test_the_audit_log_and_the_store_share_the_run_and_piece_numbers(server: _Wo
     assert [(record["result"], record["piece_no"]) for record in records] == [
         ("sending", 1),
         ("received", 1),
-        ("sending", 2),
-        ("failed", 2),
+        *[("sending", 2), ("failed", 2)] * 4,
     ]
     assert {(record["dataset"], record["run_id"]) for record in records} == {
         ("worldbank_data", run_id)
