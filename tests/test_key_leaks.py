@@ -123,13 +123,12 @@ def _set_key(monkeypatch: pytest.MonkeyPatch, name: str, key: str) -> int:
 
 
 def _collect_args(dataset: str) -> list[str]:
-    """꼭 있어야 하는 조건을 데이터셋이 알려 주는 예로 채운 명령."""
+    """조건을 데이터셋이 알려 주는 예로 채운 명령."""
     args = ["collect", dataset]
-    for condition in CATALOG[dataset].conditions:
-        if condition.required:
-            example = condition.example
-            values = example if isinstance(example, tuple) else (example,)
-            args += [condition.option, *map(str, values)]
+    for condition in CATALOG[dataset].example:
+        example = condition.example
+        values = example if isinstance(example, tuple) else (example,)
+        args += [condition.option, *map(str, values)]
     return args
 
 
@@ -343,7 +342,7 @@ def test_an_error_in_python_does_not_show_the_key(name: str, ending: str, apis: 
     ConnectionStore().enable(name)
     _end(apis, ending)
     found = CATALOG[_datasets(name)[0]]
-    plan = found.plan({item.name: item.example for item in found.conditions if item.required})
+    plan = found.plan({item.name: item.example for item in found.example})
     with pytest.raises(CollectError) as info:
         collect(plan, limiter=RateLimiter(0.0))
     shown = "".join(traceback.format_exception(info.type, info.value, info.tb)) + repr(info.value)

@@ -30,6 +30,7 @@ from automaticrest.collect.presets.worldbank import (
     PER_PAGE,
     PER_PAGE_PARAM,
     SERVICE,
+    SOURCE_NEEDED,
     SOURCE_PARAM,
     WorldBankClient,
     collect_worldbank,
@@ -610,6 +611,15 @@ def test_an_empty_list_becomes_a_blank_cell() -> None:
     assert row[ROW_TOPICS] == ""
 
 
+@pytest.mark.parametrize(
+    ("topics", "cell"), [([{}], ""), ([{ROW_ID: "8", ROW_VALUE: "Health"}, {}], "Health")]
+)
+def test_an_empty_object_in_a_list_is_left_out(topics: list[object], cell: str) -> None:
+    transport = FakeTransport([_body([{**_indicator_row(), ROW_TOPICS: topics}])])
+    (row,) = _client(transport).indicators()
+    assert row[ROW_TOPICS] == cell
+
+
 def test_a_nested_object_is_written_as_json_text() -> None:
     country = {ROW_ID: "KR", ROW_VALUE: KOREA_NAME, "extra": {"a": 1}, "items": [1]}
     transport = FakeTransport([_body([{"country": country}])])
@@ -1115,3 +1125,64 @@ def test_rows_without_a_known_source_are_invalid_when_it_is_asked(sourceid: obje
     with pytest.raises(ApiError) as info:
         _client(FakeTransport(responses)).data(GDP, with_source=True)
     assert info.value.code == INVALID_RESPONSE
+
+
+def _indicator_answer(*sources: object) -> tuple[int, bytes]:
+    """`/indicator/{지표}`의 응답 — 출처마다 한 행이다."""
+    return _body([{**_indicator_row(), "source": {ROW_ID: source}} for source in sources])
+
+
+def _last_values() -> tuple[int, bytes]:
+    """`mrnev`로 부른 응답 — 출처가 null이다."""
+    return _json([{ROW_PAGE: 1, ROW_PAGES: 1, "sourceid": None}, [_data_row()]])
+
+
+def test_the_source_of_the_last_values_is_asked_first() -> None:
+    transport = FakeTransport([_indicator_answer("2"), _last_values()])
+    (row,) = _client(transport).data(GDP, KOREA, mrnev=1, with_source=True)
+    assert row["source_id"] == 2
+    assert _paths(transport) == [f"/v2/indicator/{GDP}", f"/v2/country/{KOREA}/indicator/{GDP}"]
+    query = _query(transport.urls[1])
+    assert (query[MRNEV_PARAM], query[SOURCE_PARAM]) == (["1"], ["2"])
+
+
+def test_a_given_source_is_used_for_the_last_values() -> None:
+    transport = FakeTransport([_last_values()])
+    (row,) = _client(transport).data(GDP, KOREA, mrnev=1, source=40, with_source=True)
+    assert row["source_id"] == 40
+    assert len(transport.urls) == 1
+
+
+def test_the_source_of_the_response_comes_before_the_given_one() -> None:
+    answer = _json([{ROW_PAGE: 1, ROW_PAGES: 1, "sourceid": "2"}, [_data_row()]])
+    (row,) = _client(FakeTransport([answer])).data(GDP, source=40, with_source=True)
+    assert row["source_id"] == 2
+
+
+def test_the_source_is_not_asked_when_it_is_not_needed() -> None:
+    transport = FakeTransport([_last_values()])
+    assert len(_client(transport).data(GDP, KOREA, mrnev=1)) == 1
+    assert len(transport.urls) == 1
+
+
+def test_an_indicator_in_one_source_twice_has_one_source() -> None:
+    transport = FakeTransport([_indicator_answer("88", "88"), _last_values()])
+    (row,) = _client(transport).data(GDP, KOREA, mrnev=1, with_source=True)
+    assert row["source_id"] == 88
+
+
+def test_an_indicator_in_several_sources_needs_a_source() -> None:
+    transport = FakeTransport([_indicator_answer("93", "88")])
+    with pytest.raises(ApiError, match=r"88, 93.*source") as info:
+        _client(transport).data(GDP, KOREA, mrnev=1, with_source=True)
+    assert info.value.code == SOURCE_NEEDED
+    assert len(transport.urls) == 1
+
+
+@pytest.mark.parametrize("sources", [(), (None,), ("two",)])
+def test_an_indicator_without_a_known_source_is_invalid(sources: tuple[object, ...]) -> None:
+    transport = FakeTransport([_indicator_answer(*sources)])
+    with pytest.raises(ApiError) as info:
+        _client(transport).data(GDP, KOREA, mrnev=1, with_source=True)
+    assert info.value.code == INVALID_RESPONSE
+    assert len(transport.urls) == 1

@@ -61,9 +61,12 @@ LIMIT_STATUS = 429
 _MAX_FIXED_POINT_EXPONENT = 30
 #: 응답을 해석할 수 없거나 정해진 모양이 아닐 때의 오류 코드.
 INVALID_RESPONSE = "invalid-response"
+#: 지표의 출처가 여럿이라 `source`를 정해 줘야 할 때의 오류 코드.
+SOURCE_NEEDED = "source-needed"
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
 _BAD_PAGES = f"{PAGES_KEY} 값이 올바르지 않습니다."
 _NO_SOURCE = f"응답에 {SOURCE_KEY} 값이 없습니다."
+_NO_INDICATOR_SOURCE = "지표의 출처 번호를 알 수 없습니다."
 _BAD_ARRAY = "응답이 두 칸 배열이 아닙니다."
 _BAD_FIRST = "응답의 첫 칸이 객체가 아닙니다."
 _BAD_ROWS = "행 목록이 목록도 null도 아닙니다."
@@ -138,15 +141,19 @@ class WorldBankClient:
         """한 지표의 나라별 값을 쪽을 넘겨 가며 모두 모아 돌려준다.
 
         같은 지표라도 출처마다 값이 다를 수 있다. `with_source`가 참이면 응답이 알려 준 출처
-        번호를 행마다 `source_id` 칸으로 더한다.
+        번호를 행마다 `source_id` 칸으로 더한다. `mrnev`로 부른 응답에는 출처가 없으므로, 그때는
+        `source`로 준 출처를 적는다. `source`도 없으면 지표의 출처를 먼저 묻고 그 출처의 값을
+        받는다.
         """
         name = _check_indicator(indicator)
         codes = _country_codes(countries)
         query = _data_query(date, mrv, mrnev, source)
+        if with_source and query.mrnev is not None and query.source is None:
+            query = replace(query, source=self._source_of(name))
 
         def fetch(page: int) -> _Page:
             current = self._fetch(_data_url(name, codes, query, page))
-            return _add_source(current) if with_source else current
+            return _add_source(current, query.source) if with_source else current
 
         return _pages(fetch, None)
 
@@ -165,6 +172,19 @@ class WorldBankClient:
         """나라와 지역 묶음 목록을 모아 돌려준다(최대 `max_rows`행)."""
         limit = _check_count(max_rows, MAX_ROWS_LABEL)
         return _pages(lambda page: self._fetch(_countries_url(page)), limit)
+
+    def _source_of(self, indicator: str) -> int:
+        """지표의 출처 번호를 묻는다. 출처가 여럿이면 고르지 않고 `ApiError`를 낸다."""
+        rows = _pages(lambda page: self._fetch(_indicator_url(indicator, page)), None)
+        found = {read_int(row.get(SOURCE_COLUMN)) for row in rows}
+        sources = sorted(number for number in found if number is not None)
+        if not sources:
+            raise _invalid(_NO_INDICATOR_SOURCE, HTTP_OK)
+        if len(sources) > 1:
+            listed = ", ".join(map(str, sources))
+            message = f"{indicator} 지표는 출처가 여럿입니다({listed}). source 조건으로 정하세요."
+            raise ApiError(SERVICE, SOURCE_NEEDED, message, status=HTTP_OK)
+        return sources[0]
 
     def _fetch(self, url: str) -> _Page:
         """한 쪽을 요청하고 응답을 한 쪽으로 푼다."""
@@ -399,6 +419,11 @@ def _indicators_url(source: int | None, page: int) -> str:
     return _query_url(path, _page_params(page))
 
 
+def _indicator_url(indicator: str, page: int) -> str:
+    """지표 하나의 설명을 묻는 주소를 만든다."""
+    return _query_url(f"/indicator/{indicator}", _page_params(page))
+
+
 def _countries_url(page: int) -> str:
     """나라 목록 요청 주소를 만든다."""
     return _query_url("/country", _page_params(page))
@@ -457,11 +482,15 @@ def _page(payload: object, status: int) -> _Page:
     return _Page(rows=[_row(item, status) for item in rows], pages=pages, page=page, source=source)
 
 
-def _add_source(page: _Page) -> _Page:
-    """행마다 출처 번호 칸을 더한다. 행이 있는데 출처 번호를 모르면 `invalid-response`."""
-    if page.rows and page.source is None:
+def _add_source(page: _Page, asked: int | None) -> _Page:
+    """행마다 출처 번호 칸을 더한다. 응답에 출처가 없으면 요청한 출처(`asked`)를 적는다.
+
+    행이 있는데 어느 쪽으로도 출처 번호를 모르면 `invalid-response`다.
+    """
+    source = asked if page.source is None else page.source
+    if page.rows and source is None:
         raise _invalid(_NO_SOURCE, HTTP_OK)
-    rows = [{**row, SOURCE_COLUMN: page.source} for row in page.rows]
+    rows = [{**row, SOURCE_COLUMN: source} for row in page.rows]
     return replace(page, rows=rows)
 
 
@@ -510,10 +539,15 @@ def _cell(value: object) -> Any:
 
 
 def _list_cell(value: list[object]) -> Any:
-    """모든 항목이 문자열 `value`를 가진 객체면 그 값들을 `"; "`로 잇고, 아니면 JSON 글자."""
-    texts = [_text_value(item) for item in value]
+    """모든 항목이 문자열 `value`를 가진 객체면 그 값들을 `"; "`로 잇고, 아니면 JSON 글자.
+
+    빈 목록은 쪽의 마지막 행에서만 `[{}]`로 온다. 같은 행이 쪽 안의 자리에 따라 달라지지 않게
+    빈 객체는 뺀다.
+    """
+    items = [item for item in value if item != {}]
+    texts = [_text_value(item) for item in items]
     if any(text is None for text in texts):
-        return json.dumps(value, ensure_ascii=False)
+        return json.dumps(items, ensure_ascii=False)
     return "; ".join(text for text in texts if text is not None)
 
 

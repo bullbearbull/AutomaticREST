@@ -147,6 +147,8 @@ def _fred(path: str, query: Query, note: str) -> bytes:
 def _kosis(path: str, query: Query, note: str) -> bytes:
     table = {"ORG_ID": "101", "TBL_ID": "DT_1IN1502", "TBL_NM": "인구"}
     if path.endswith("statisticsParameterData.do"):
+        if not {"startPrdDe", "newEstPrdCnt"} & set(query):
+            return _json({"err": "30", "errMsg": "데이터가 존재하지 않습니다."})
         row = {**table, "PRD_SE": "Y", "ITM_ID": "T100", "C1": "00", "DT": "1", "NOTE": note}
         return _json([{**row, "PRD_DE": year} for year in ("2023", "2024")])
     if path.endswith("statisticsSearch.do"):
@@ -194,17 +196,46 @@ def _opendart(path: str, query: Query, note: str) -> bytes:
     return _json({**ok, "list": [{**base, "account_nm": name, "note": note} for name in names]})
 
 
-def _worldbank(path: str, _query: Query, note: str) -> bytes:
-    row: dict[str, Any] = {"id": "KOR", "name": "Korea, Rep.", "note": note}
-    if "/indicator/" in path:
-        indicator = path.rsplit("/", 1)[1]
-        row = {
-            "indicator": {"id": indicator, "value": "Population, total"},
-            "country": {"id": "KR", "value": "Korea, Rep."},
-            "date": "2024",
-            "value": 51751065,
-        }
-    return _json([{"page": 1, "pages": 1, "total": 1, "sourceid": "2"}, [row]])
+def _worldbank(path: str, query: Query, note: str) -> bytes:
+    meta = {"page": 1, "pages": 1, "total": 1}
+    if path.endswith("/country"):
+        return _json([meta, [{"id": "KOR", "name": "Korea, Rep.", "note": note}]])
+    if "/country/" not in path:
+        return _json([meta, _worldbank_indicators(path)])
+    row: dict[str, Any] = {
+        "indicator": {"id": path.rsplit("/", 1)[1], "value": "Population, total"},
+        "country": {"id": "KR", "value": "Korea, Rep."},
+        "date": "2024",
+        "value": 51751065,
+    }
+    if "mrnev" in query:
+        # 값이 있는 최근 시점만 부르면 출처와 단위가 오지 않는다.
+        return _json([{**meta, "sourceid": None}, [row]])
+    return _json([{**meta, "sourceid": query.get("source", "2")}, [{**row, "unit": ""}]])
+
+
+def _worldbank_indicators(path: str) -> list[dict[str, Any]]:
+    """지표 목록. `/source/88/indicator`면 그 출처만, `/indicator/CoCA_fexp`면 그 지표만이다."""
+    health = [{"id": "8", "value": "Health"}]
+    rows: list[dict[str, Any]] = [
+        {"id": name, "source": {"id": source, "value": "출처"}, "topics": topics}
+        for name, source, topics in (
+            ("SP.POP.TOTL", "2", health),
+            ("CoCA_fexp", "93", []),
+            ("CoCA_fexp", "88", []),
+            ("CoCA_fexp", "88", health),
+            ("NO.SOURCE", None, []),
+        )
+    ]
+    parts = path.split("/")
+    if "source" in parts:
+        rows = [row for row in rows if row["source"]["id"] == parts[parts.index("source") + 1]]
+    elif parts[-1] != "indicator":
+        rows = [row for row in rows if row["id"] == parts[-1]]
+    if rows and not rows[-1]["topics"]:
+        # 쪽의 마지막 행에서는 빈 목록이 이렇게 온다.
+        rows[-1]["topics"] = [{}]
+    return rows
 
 
 _ROWS: dict[str, Callable[[str, Query, str], bytes]] = {

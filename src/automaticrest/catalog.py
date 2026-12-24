@@ -42,7 +42,10 @@ _DASHED_DAY = r"\d{4}-\d{2}-\d{2}"
 
 @dataclass(frozen=True)
 class Condition:
-    """수집 조건 하나. `many`면 값을 여러 개 받고, `number`면 정수를 받는다."""
+    """수집 조건 하나. `many`면 값을 여러 개 받고, `number`면 정수를 받는다.
+
+    `in_example`이면 꼭 필요하지는 않아도 예에 넣는다.
+    """
 
     name: str
     text: str
@@ -52,6 +55,7 @@ class Condition:
     number: bool = False
     pattern: str | None = None
     choices: tuple[str, ...] = ()
+    in_example: bool = False
 
     @property
     def option(self) -> str:
@@ -98,6 +102,11 @@ class Collection:
     title: str
     conditions: tuple[Condition, ...]
     split: Callable[..., list[Piece]]
+
+    @property
+    def example(self) -> tuple[Condition, ...]:
+        """그대로 모을 수 있는 예에 넣는 조건."""
+        return tuple(item for item in self.conditions if item.required or item.in_example)
 
     def plan(self, given: Mapping[str, object]) -> Plan:
         """조건을 모두 확인해 수집 계획을 만든다. 틀리면 요청을 보내기 전에 `ValueError`를 낸다.
@@ -551,9 +560,25 @@ _KOSIS = (
                 choices=kosis.PERIODS,
             ),
             Condition("obj_ls", "분류2부터 분류8까지의 코드", ("0", "0"), many=True),
-            Condition("start", "시작 시점. end와 함께 준다", "2020", pattern=r"\d{4,8}"),
-            Condition("end", "끝 시점", "2024", pattern=r"\d{4,8}"),
-            Condition("latest", "최근 시점의 수. start, end 대신 준다", 3, number=True),
+            Condition(
+                "start",
+                "시작 시점. end와 함께 준다. latest가 없으면 꼭 필요",
+                "2020",
+                pattern=r"\d{4,8}",
+            ),
+            Condition(
+                "end",
+                "끝 시점. start와 함께 준다. latest가 없으면 꼭 필요",
+                "2024",
+                pattern=r"\d{4,8}",
+            ),
+            Condition(
+                "latest",
+                "최근 시점의 수. start와 end가 없으면 꼭 필요",
+                3,
+                number=True,
+                in_example=True,
+            ),
             Condition("interval", "시점 사이의 간격", 1, number=True),
         ),
         _kosis_statistic,
@@ -828,10 +853,17 @@ def _worldbank_data(**given: Any) -> list[Piece]:
     return [*worldbank_data(**given).pieces]
 
 
+#: 코드가 같은 지표가 여러 출처에 있고, 출처까지 같으면서 내용이 다른 것도 있다.
+_WORLDBANK_INDICATOR = Dataset(
+    "worldbank_indicator", worldbank.SERVICE, ("id", worldbank.SOURCE_COLUMN), unique=False
+)
+
+
 def _worldbank_indicator(source: int | None = None, max_rows: int | None = None) -> list[Piece]:
     def fetch(send: Sender, limiter: RateLimiter, _key: str) -> _Rows:
         client = worldbank.WorldBankClient(transport=send, limiter=limiter)
-        return client.indicators(source=source, max_rows=max_rows)
+        rows = client.indicators(source=source, max_rows=max_rows)
+        return _filled((worldbank.SOURCE_COLUMN,), rows)
 
     return [Piece({"source": source, "max_rows": max_rows}, fetch)]
 
@@ -864,7 +896,7 @@ _WORLDBANK = (
         _worldbank_data,
     ),
     Collection(
-        Dataset("worldbank_indicator", worldbank.SERVICE, ("id",)),
+        _WORLDBANK_INDICATOR,
         "지표 목록",
         (Condition("source", "출처 번호(2는 세계개발지표)", 2, number=True), _MAX_ROWS),
         _worldbank_indicator,

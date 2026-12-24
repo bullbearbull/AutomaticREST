@@ -336,22 +336,39 @@ def _prepare_table(db: sqlite3.Connection, dataset: Dataset, rows: Sequence[_Cel
     received = list(dict.fromkeys(name for row in rows for name in row))
     columns = _data_columns(db, dataset)
     if not columns:
-        parts = [f"{_name(name)} TEXT NOT NULL" for name in dataset.key]
-        parts += [f"{_name(name)} TEXT" for name in received if name not in dataset.key]
-        parts += [f"{_ORIGIN[0]} TEXT NOT NULL", f"{_ORIGIN[1]} INTEGER NOT NULL"]
-        parts.append(f"{_COLLECTED} TEXT")
-        if dataset.unique:
-            parts.append(f"PRIMARY KEY ({_names(dataset.key)})")
-        db.execute(f"CREATE TABLE {_name(dataset.name)} ({', '.join(parts)})")
-        if not dataset.unique:
-            index = _name(f"{dataset.name}__key")
-            db.execute(f"CREATE INDEX {index} ON {_name(dataset.name)} ({_names(dataset.key)})")
+        _create_table(db, dataset, received)
     else:
+        if not dataset.unique and _has_primary_key(db, dataset):
+            _rebuild_table(db, dataset, columns)
         existing = _table_columns(db, dataset)
         for name in (*received, _COLLECTED):
             if name not in existing:
                 db.execute(f"ALTER TABLE {_name(dataset.name)} ADD COLUMN {_name(name)} TEXT")
     return _data_columns(db, dataset)
+
+
+def _create_table(db: sqlite3.Connection, dataset: Dataset, columns: Sequence[str]) -> None:
+    """데이터셋의 표를 만든다. 열쇠마다 한 행이면 열쇠를 기본 키로, 묶음이면 색인으로 둔다."""
+    parts = [f"{_name(name)} TEXT NOT NULL" for name in dataset.key]
+    parts += [f"{_name(name)} TEXT" for name in columns if name not in dataset.key]
+    parts += [f"{_ORIGIN[0]} TEXT NOT NULL", f"{_ORIGIN[1]} INTEGER NOT NULL"]
+    parts.append(f"{_COLLECTED} TEXT")
+    if dataset.unique:
+        parts.append(f"PRIMARY KEY ({_names(dataset.key)})")
+    db.execute(f"CREATE TABLE {_name(dataset.name)} ({', '.join(parts)})")
+    if not dataset.unique:
+        index = _name(f"{dataset.name}__key")
+        db.execute(f"CREATE INDEX {index} ON {_name(dataset.name)} ({_names(dataset.key)})")
+
+
+def _rebuild_table(db: sqlite3.Connection, dataset: Dataset, columns: Sequence[str]) -> None:
+    """열쇠마다 한 행만 두던 표를 묶음을 두는 표로 다시 만들고, 행을 그대로 옮긴다."""
+    table, old = _name(dataset.name), _name(f"{dataset.name}__old")
+    every = _names(_table_columns(db, dataset))
+    db.execute(f"ALTER TABLE {table} RENAME TO {old}")
+    _create_table(db, dataset, columns)
+    db.execute(f"INSERT INTO {table} ({every}) SELECT {every} FROM {old} ORDER BY _rowid_")
+    db.execute(f"DROP TABLE {old}")
 
 
 def _upsert(
@@ -480,6 +497,12 @@ def _table_columns(db: sqlite3.Connection, dataset: Dataset) -> list[str]:
     return [
         name for (name,) in db.execute("SELECT name FROM pragma_table_info(?)", (dataset.name,))
     ]
+
+
+def _has_primary_key(db: sqlite3.Connection, dataset: Dataset) -> bool:
+    """열쇠마다 한 행만 두는 표인지 본다."""
+    query = "SELECT 1 FROM pragma_table_info(?) WHERE pk > 0"
+    return db.execute(query, (dataset.name,)).fetchone() is not None
 
 
 def _data_columns(db: sqlite3.Connection, dataset: Dataset) -> list[str]:
