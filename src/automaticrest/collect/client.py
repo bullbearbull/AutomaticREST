@@ -512,7 +512,7 @@ def _write_rows(stream: IO[str], header: Sequence[str], rows: Sequence[Mapping[s
     """머리글과 행을 이미 열어 둔 UTF-8 BOM 스트림에 쓴다."""
     writer = csv.writer(stream)
     if header:
-        writer.writerow([spreadsheet_safe_cell(_replace_lone_surrogates(name)) for name in header])
+        writer.writerow([spreadsheet_safe_cell(replace_lone_surrogates(name)) for name in header])
     for row in rows:
         writer.writerow([_cell_text(row.get(name)) for name in header])
 
@@ -521,9 +521,9 @@ def _cell_text(value: Any) -> str:
     """칸 값으로 바꾼다. `None`은 빈칸, 나머지는 수식 방지 규칙을 거친다."""
     if value is None:
         return ""
-    return spreadsheet_safe_cell(_replace_lone_surrogates(str(value)))
+    return spreadsheet_safe_cell(replace_lone_surrogates(str(value)))
 
 
-def _replace_lone_surrogates(text: str) -> str:
+def replace_lone_surrogates(text: str) -> str:
     """짝 없는 서로게이트 글자를 U+FFFD로 바꾼다(한 글자로 합쳐진 짝은 그대로)."""
     return _LONE_SURROGATE.sub("\ufffd", text)

@@ -23,7 +23,7 @@ from automaticrest.collect.client import CollectError
 from automaticrest.settings import audit_dir, config_dir
 
 #: 기록에 담는 칸, 요청 내용의 해시, 이어진 해시의 형식 번호. 바꾸면 새 번호를 쓴다.
-RECORD_FORMAT = 1
+RECORD_FORMAT = 2
 MAC_FORMAT = 1
 CHAIN_FORMAT = 1
 
@@ -66,6 +66,15 @@ class AuditLogError(CollectError):
 
 
 @dataclass(frozen=True)
+class PieceRef:
+    """요청이 어느 수집의 몇 번째 조각인지. 저장소의 수집 기록과 같은 번호를 쓴다."""
+
+    dataset: str
+    run_id: str
+    piece_no: int
+
+
+@dataclass(frozen=True)
 class SentRequest:
     """보내기 전의 기록을 남긴 요청 하나. 끝난 뒤의 기록을 같은 번호로 잇는다."""
 
@@ -73,6 +82,7 @@ class SentRequest:
     connection: str
     destination: str
     started: float
+    piece: PieceRef | None = None
 
 
 @dataclass(frozen=True)
@@ -111,21 +121,32 @@ class AuditLog:
         self._mark_path = config_dir() / "audit-mark.json"
         self._via = via
 
-    def request_blocked(self, connection: str, destination: str) -> None:
+    def request_blocked(
+        self, connection: str, destination: str, *, piece: PieceRef | None = None
+    ) -> None:
         """꺼진 연결이라 보내지 않은 요청을 남긴다."""
-        self._append("request", "blocked", {"connection": connection, "destination": destination})
+        fields = {"connection": connection, "destination": destination, **_piece_fields(piece)}
+        self._append("request", "blocked", fields)
 
-    def request_started(self, connection: str, destination: str, content: bytes) -> SentRequest:
+    def request_started(
+        self,
+        connection: str,
+        destination: str,
+        content: bytes,
+        *,
+        piece: PieceRef | None = None,
+    ) -> SentRequest:
         """요청을 보내기 전에 남긴다. 내용(`request_content`)은 해시로만 적는다."""
         request_id = f"req_{secrets.token_hex(16)}"
         fields = {
             "request_id": request_id,
             "connection": connection,
             "destination": destination,
+            **_piece_fields(piece),
             "sent_bytes": len(content),
         }
         self._append("request", "sending", fields, content=content)
-        return SentRequest(request_id, connection, destination, time.monotonic())
+        return SentRequest(request_id, connection, destination, time.monotonic(), piece)
 
     def request_received(self, sent: SentRequest, status: int, received_bytes: int) -> None:
         """응답을 받은 요청을 남긴다. HTTP 오류 응답도 여기에 든다."""
@@ -177,6 +198,7 @@ class AuditLog:
             "request_id": sent.request_id,
             "connection": sent.connection,
             "destination": sent.destination,
+            **_piece_fields(sent.piece),
             "elapsed_ms": round((time.monotonic() - sent.started) * 1000),
         }
         self._append("request", result, {**fields, **outcome})
@@ -296,6 +318,11 @@ class AuditLog:
             raise AuditLogError(
                 f"감사 로그를 {verb} 못했습니다({type(exc).__name__}): {exc}"
             ) from exc
+
+
+def _piece_fields(piece: PieceRef | None) -> dict[str, object]:
+    """요청이 속한 조각을 적는 칸. 조각 없이 보낸 요청이면 아무것도 적지 않는다."""
+    return {} if piece is None else asdict(piece)
 
 
 def request_content(

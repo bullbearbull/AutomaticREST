@@ -30,6 +30,11 @@ def config_dir() -> Path:
     return home_dir() / "config"
 
 
+def data_dir() -> Path:
+    """받은 데이터를 두는 폴더."""
+    return home_dir() / "data"
+
+
 def audit_dir() -> Path:
     """감사 로그를 두는 폴더."""
     return home_dir() / "audit"

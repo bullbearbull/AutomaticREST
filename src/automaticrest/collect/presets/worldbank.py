@@ -7,7 +7,7 @@ import json
 import re
 import urllib.parse
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -46,6 +46,9 @@ NAME_SUFFIX = "name"
 MESSAGE_KEY = "message"
 ID_KEY = "id"
 PAGES_KEY = "pages"
+SOURCE_KEY = "sourceid"
+#: `data(with_source=True)`가 행마다 더하는 칸의 이름.
+SOURCE_COLUMN = "source_id"
 
 DATA_FILE = "worldbank_data.csv"
 INDICATORS_FILE = "worldbank_indicators.csv"
@@ -60,6 +63,7 @@ _MAX_FIXED_POINT_EXPONENT = 30
 INVALID_RESPONSE = "invalid-response"
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
 _BAD_PAGES = f"{PAGES_KEY} 값이 올바르지 않습니다."
+_NO_SOURCE = f"응답에 {SOURCE_KEY} 값이 없습니다."
 _BAD_ARRAY = "응답이 두 칸 배열이 아닙니다."
 _BAD_FIRST = "응답의 첫 칸이 객체가 아닙니다."
 _BAD_ROWS = "행 목록이 목록도 null도 아닙니다."
@@ -92,11 +96,12 @@ class _DataQuery:
 
 @dataclass(frozen=True)
 class _Page:
-    """응답 한 쪽에서 읽은 행과 전체 쪽 수, 되돌려받은 쪽 번호(`None`이면 모름)."""
+    """응답 한 쪽에서 읽은 행과 전체 쪽 수, 되돌려받은 쪽 번호와 출처 번호(`None`이면 모름)."""
 
     rows: list[dict[str, Any]]
     pages: int
     page: int | None = None
+    source: int | None = None
 
 
 class WorldBankClient:
@@ -128,12 +133,22 @@ class WorldBankClient:
         mrv: int | None = None,
         mrnev: int | None = None,
         source: int | None = None,
+        with_source: bool = False,
     ) -> list[dict[str, Any]]:
-        """한 지표의 나라별 값을 쪽을 넘겨 가며 모두 모아 돌려준다."""
+        """한 지표의 나라별 값을 쪽을 넘겨 가며 모두 모아 돌려준다.
+
+        같은 지표라도 출처마다 값이 다를 수 있다. `with_source`가 참이면 응답이 알려 준 출처
+        번호를 행마다 `source_id` 칸으로 더한다.
+        """
         name = _check_indicator(indicator)
         codes = _country_codes(countries)
         query = _data_query(date, mrv, mrnev, source)
-        return _pages(lambda page: self._fetch(_data_url(name, codes, query, page)), None)
+
+        def fetch(page: int) -> _Page:
+            current = self._fetch(_data_url(name, codes, query, page))
+            return _add_source(current) if with_source else current
+
+        return _pages(fetch, None)
 
     def indicators(
         self, *, source: int | None = None, max_rows: int | None = None
@@ -215,6 +230,22 @@ def collect_worldbank_countries(
     client = WorldBankClient(transport=transport, limiter=limiter)
     rows = client.countries(max_rows=max_rows)
     return write_rows_csv(rows, Path(out_dir) / COUNTRIES_FILE)
+
+
+def check_data_conditions(
+    indicators: str | Iterable[str],
+    countries: str | Iterable[str] = "all",
+    *,
+    date: str | None = None,
+    mrv: int | None = None,
+    mrnev: int | None = None,
+    source: int | None = None,
+) -> tuple[list[str], list[str]]:
+    """지표 값을 요청하기 전에 조건을 모두 검사하고, 지표와 나라 코드의 목록을 돌려준다."""
+    names = _indicator_list(indicators)
+    codes = _country_codes(countries)
+    _data_query(date, mrv, mrnev, source)
+    return names, codes
 
 
 def _check_indicator(value: object) -> str:
@@ -418,11 +449,20 @@ def _page(payload: object, status: int) -> _Page:
         raise _invalid(_BAD_FIRST, status)
     pages = _page_count(meta.get(PAGES_KEY), status)
     page = read_int(meta.get(PAGE_PARAM))
+    source = read_int(meta.get(SOURCE_KEY))
     if rows is None:
-        return _Page(rows=[], pages=pages, page=page)
+        return _Page(rows=[], pages=pages, page=page, source=source)
     if not isinstance(rows, list):
         raise _invalid(_BAD_ROWS, status)
-    return _Page(rows=[_row(item, status) for item in rows], pages=pages, page=page)
+    return _Page(rows=[_row(item, status) for item in rows], pages=pages, page=page, source=source)
+
+
+def _add_source(page: _Page) -> _Page:
+    """행마다 출처 번호 칸을 더한다. 행이 있는데 출처 번호를 모르면 `invalid-response`."""
+    if page.rows and page.source is None:
+        raise _invalid(_NO_SOURCE, HTTP_OK)
+    rows = [{**row, SOURCE_COLUMN: page.source} for row in page.rows]
+    return replace(page, rows=rows)
 
 
 def _page_count(value: object, status: int) -> int:

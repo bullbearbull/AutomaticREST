@@ -24,6 +24,7 @@ from automaticrest import audit, outbound
 from automaticrest.audit import (
     AuditLog,
     AuditLogError,
+    PieceRef,
     chain_hash,
     content_mac,
     request_content,
@@ -218,12 +219,37 @@ def test_a_request_is_recorded_before_and_after(
     assert received["result"] == "received"
     assert (received["status"], received["received_bytes"]) == (200, 6)
     for record in (sending, received):
-        assert (record["format"], record["chain_format"]) == (1, 1)
+        assert (record["format"], record["chain_format"]) == (2, 1)
         assert record["connection"] == "worldbank"
         assert record["destination"] == "api.worldbank.org"
         assert record["actor"]["account"]
         assert record["actor"]["via"] == "python"
         assert record["time"].endswith("+00:00")
+
+
+def test_every_record_of_a_request_names_its_piece(
+    log_path: Path, use_opener: Callable[[_Opener], _Opener]
+) -> None:
+    piece = PieceRef("worldbank_data", "run_1", 3)
+    use_opener(_Opener())
+    with pytest.raises(ConnectionDisabledError):
+        Outbound("worldbank", piece=piece)(URL)
+    _enable()
+    Outbound("worldbank", piece=piece)(URL)
+    use_opener(_Opener(error=urllib.error.URLError("거절됨")))
+    with pytest.raises(ApiConnectionError):
+        Outbound("worldbank", piece=piece)(URL)
+    records = _requests(log_path)
+    assert [record["result"] for record in records] == [
+        "blocked",
+        "sending",
+        "received",
+        "sending",
+        "failed",
+    ]
+    for record in records:
+        named = (record["dataset"], record["run_id"], record["piece_no"])
+        assert named == ("worldbank_data", "run_1", 3)
 
 
 def test_an_http_error_is_recorded_with_its_status(

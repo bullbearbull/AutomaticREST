@@ -10,7 +10,7 @@ from contextlib import suppress
 from http.client import HTTPMessage
 from typing import IO
 
-from automaticrest.audit import AuditLog, AuditLogError, request_content
+from automaticrest.audit import AuditLog, AuditLogError, PieceRef, request_content
 from automaticrest.collect.client import (
     DEFAULT_TIMEOUT,
     MAX_ERROR_BODY_BYTES,
@@ -39,11 +39,14 @@ class Outbound:
     감사 로그에 남기며, 남기지 못하면 `AuditLogError`를 내고 보내지 않는다.
     """
 
-    def __init__(self, name: str, *, store: ConnectionStore | None = None) -> None:
-        """연결 이름과, 켜고 끈 상태를 읽을 곳을 받는다."""
+    def __init__(
+        self, name: str, *, store: ConnectionStore | None = None, piece: PieceRef | None = None
+    ) -> None:
+        """연결 이름, 켜고 끈 상태를 읽을 곳, 감사 로그에 함께 적을 수집의 조각을 받는다."""
         self._connection = get_connection(name)
         self._store = ConnectionStore() if store is None else store
         self._audit = AuditLog()
+        self._piece = piece
 
     def __call__(
         self,
@@ -54,7 +57,7 @@ class Outbound:
         """연결이 켜져 있으면 요청을 보내고, 꺼져 있으면 `ConnectionDisabledError`를 낸다."""
         connection = self._connection
         if not self._store.is_enabled(connection.name):
-            self._audit.request_blocked(connection.name, connection.host)
+            self._audit.request_blocked(connection.name, connection.host, piece=self._piece)
             raise ConnectionDisabledError(
                 f"{connection.title} 연결이 꺼져 있어 요청을 보내지 않았습니다. "
                 f"켜려면 터미널에서 automaticrest connection enable {connection.name} 명령을 "
@@ -68,7 +71,9 @@ class Outbound:
             key_param=connection.key_param,
             key_segment=connection.key_segment,
         )
-        sent = self._audit.request_started(connection.name, connection.host, content)
+        sent = self._audit.request_started(
+            connection.name, connection.host, content, piece=self._piece
+        )
         try:
             status, body = _send(request, timeout)
         except BaseException as exc:

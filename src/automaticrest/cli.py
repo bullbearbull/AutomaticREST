@@ -154,8 +154,10 @@ def _audit_line(record: AuditRecord) -> str:
 
 
 def _audit_details(body: dict[str, Any]) -> str:
-    """HTTP 상태, 크기, 걸린 시간, 오류의 종류 가운데 기록에 있는 것을 잇는다."""
+    """수집의 조각, HTTP 상태, 크기, 걸린 시간, 오류의 종류 가운데 기록에 있는 것을 잇는다."""
     details = []
+    if "run_id" in body:
+        details.append(f"{body['dataset']} {body['run_id']} 조각 {body['piece_no']}")
     if "status" in body:
         details.append(f"HTTP {body['status']}")
     if "received_bytes" in body:

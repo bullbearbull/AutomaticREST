@@ -1089,3 +1089,29 @@ def test_an_eighteen_digit_page_count_raises_too_many_pages() -> None:
     client = _client(transport)
     with pytest.raises(TooManyPagesError):
         client.indicators()
+
+
+def test_the_source_of_the_response_is_added_only_when_asked() -> None:
+    def pages() -> list[tuple[int, bytes]]:
+        return [
+            _json([{ROW_PAGE: page, ROW_PAGES: 2, "sourceid": "2"}, [_data_row(f"202{page}")]])
+            for page in (1, 2)
+        ]
+
+    plain = _client(FakeTransport(pages())).data(GDP)
+    assert len(plain) == 2
+    assert all("source_id" not in row for row in plain)
+    sourced = _client(FakeTransport(pages())).data(GDP, with_source=True)
+    assert sourced == [{**row, "source_id": 2} for row in plain]
+
+
+@pytest.mark.parametrize("sourceid", [_MISSING, None, "", "two"])
+def test_rows_without_a_known_source_are_invalid_when_it_is_asked(sourceid: object) -> None:
+    meta: dict[str, object] = {ROW_PAGE: 1, ROW_PAGES: 1}
+    if sourceid is not _MISSING:
+        meta["sourceid"] = sourceid
+    responses = [_json([meta, [_data_row()]])]
+    assert len(_client(FakeTransport(responses)).data(GDP)) == 1
+    with pytest.raises(ApiError) as info:
+        _client(FakeTransport(responses)).data(GDP, with_source=True)
+    assert info.value.code == INVALID_RESPONSE
