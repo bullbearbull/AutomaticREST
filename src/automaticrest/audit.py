@@ -1,4 +1,4 @@
-"""감사 로그 — 보낸 요청과 연결을 켜고 끈 일을 남긴다. 기록은 더하기만 한다."""
+"""감사 로그 — 보낸 요청, 연결을 켜고 끈 일, 키를 넣고 지운 일을 남긴다. 더하기만 한다."""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import os
 import secrets
 import sqlite3
 import sys
-import tempfile
 import time
 import urllib.parse
 from collections.abc import Iterator, Mapping
@@ -20,6 +19,7 @@ from pathlib import Path
 from typing import Literal
 
 from automaticrest.collect.client import CollectError
+from automaticrest.files import write_private
 from automaticrest.settings import audit_dir, config_dir
 
 #: 기록에 담는 칸, 요청 내용의 해시, 이어진 해시의 형식 번호. 바꾸면 새 번호를 쓴다.
@@ -34,8 +34,6 @@ _FIRST_CHAIN = bytes(32)
 _SECRET_BYTES = 32
 #: 다른 프로세스가 기록하는 동안 기다리는 시간(초).
 _LOCK_TIMEOUT = 30.0
-#: 파일을 바꿔 넣지 못했을 때 다시 해 보기 전에 기다리는 시간(초).
-_REPLACE_DELAYS = (0.05, 0.1, 0.2, 0.4)
 
 
 def _guard(event: str, condition: str = "") -> str:
@@ -164,6 +162,15 @@ class AuditLog:
     ) -> None:
         """연결을 켜거나 끈 일을 남긴다."""
         self._append(f"connection.{action}", result, {"connection": connection})
+
+    def key_change(
+        self,
+        action: Literal["set", "remove"],
+        result: Literal["changing", "changed", "failed"],
+        connection: str,
+    ) -> None:
+        """API 키를 넣거나 지운 일을 남긴다. 키는 받지도 적지도 않는다."""
+        self._append(f"key.{action}", result, {"connection": connection})
 
     def read(self, limit: int) -> list[AuditRecord]:
         """마지막 기록 `limit`개를 번호 차례로 돌려준다. 읽은 일도 기록한다."""
@@ -468,27 +475,5 @@ def _account() -> str:
 
 
 def _write_json(path: Path, data: Mapping[str, object]) -> None:
-    """내 계정만 읽는 임시 파일에 다 쓴 뒤 한 번에 바꿔 넣는다."""
-    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
-    temp_path = Path(temp_name)
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as stream:
-            json.dump(data, stream)
-            stream.flush()
-            os.fsync(stream.fileno())
-        _replace(temp_path, path)
-    except BaseException:
-        temp_path.unlink(missing_ok=True)
-        raise
-
-
-def _replace(source: Path, target: Path) -> None:
-    """파일을 바꿔 넣는다. 다른 프로그램이 잠깐 열고 있으면 조금 기다렸다 다시 한다."""
-    for delay in _REPLACE_DELAYS:
-        try:
-            os.replace(source, target)
-        except PermissionError:
-            time.sleep(delay)
-        else:
-            return
-    os.replace(source, target)
+    """내 계정만 읽는 JSON 파일로 저장한다."""
+    write_private(path, json.dumps(data))

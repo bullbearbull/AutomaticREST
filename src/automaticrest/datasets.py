@@ -4,19 +4,39 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Protocol
 
-from automaticrest.collect.client import RateLimiter, Transport
+from automaticrest.collect.client import RateLimiter
 from automaticrest.collect.presets import worldbank
 
 
 @dataclass(frozen=True)
 class Dataset:
-    """저장소의 표 하나. `key`는 행 하나를 가리키는 칸들이고, 열쇠가 같으면 같은 행이다."""
+    """저장소의 표 하나. `key`는 행을 찾는 칸들이다.
+
+    `unique`가 참이면 열쇠가 같은 행은 하나뿐이다. 거짓이면 열쇠가 같은 행들이 한 묶음이고,
+    다시 받으면 묶음을 통째로 새로 받은 것으로 바꾼다. 응답에 행 하나를 가리키는 번호가 없는
+    데이터에 쓴다.
+    """
 
     name: str
     connection: str
     key: tuple[str, ...]
+    unique: bool = True
+
+
+class Sender(Protocol):
+    """요청을 보내고 (HTTP 상태 코드, 본문)을 돌려주는 함수 꼴. 헤더도 실을 수 있다."""
+
+    def __call__(
+        self, url: str, timeout: float, headers: Mapping[str, str] | None = None
+    ) -> tuple[int, bytes]:
+        """요청을 보내고 상태 코드와 본문을 돌려준다."""
+        ...
+
+
+#: 출구, 간격 제한, API 키(필요 없는 서비스면 빈 글자)를 받아 조각의 행을 모두 돌려주는 함수.
+Fetch = Callable[[Sender, RateLimiter, str], list[dict[str, Any]]]
 
 
 @dataclass(frozen=True)
@@ -24,7 +44,7 @@ class Piece:
     """한 번에 받아 한 번에 저장하는 단위. `fetch`는 받은 행을 모두 돌려준다."""
 
     conditions: Mapping[str, object]
-    fetch: Callable[[Transport, RateLimiter], list[dict[str, Any]]]
+    fetch: Fetch
 
 
 @dataclass(frozen=True)
@@ -68,8 +88,8 @@ def worldbank_data(
     }
 
     def piece(indicator: str) -> Piece:
-        def fetch(transport: Transport, limiter: RateLimiter) -> list[dict[str, Any]]:
-            client = worldbank.WorldBankClient(transport=transport, limiter=limiter)
+        def fetch(send: Sender, limiter: RateLimiter, _key: str) -> list[dict[str, Any]]:
+            client = worldbank.WorldBankClient(transport=send, limiter=limiter)
             return client.data(
                 indicator,
                 codes,

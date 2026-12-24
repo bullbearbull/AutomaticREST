@@ -228,3 +228,93 @@ def test_a_folder_that_cannot_be_made_is_reported(fresh_home: Path) -> None:
     (fresh_home / "data").write_text("")
     with pytest.raises(LoadError, match="쓰지 못했습니다"):
         _load([_row()])
+
+
+TRADES = Dataset("trades", "worldbank", key=("region",), unique=False)
+
+
+def _trades(rows: list[tuple[str, object]], run_id: str) -> Loaded:
+    """묶음으로 바꾸는 데이터셋의 조각 하나를 저장한다."""
+    store = DataStore()
+    store.start_run(TRADES, run_id, {}, 1)
+    received = [{"region": region, "price": price} for region, price in rows]
+    return store.load_piece(TRADES, run_id, 1, {}, received)
+
+
+def test_equal_rows_of_a_group_are_all_kept() -> None:
+    rows: list[tuple[str, object]] = [("a", 10), ("a", 10), ("a", 20)]
+    assert _trades(rows, "run_1") == Loaded(received=3, added=3)
+    assert _trades(rows, "run_2") == Loaded(received=3, unchanged=3)
+    assert _query("SELECT price, _run_id FROM trades ORDER BY price") == [
+        ("10", "run_1"),
+        ("10", "run_1"),
+        ("20", "run_1"),
+    ]
+    assert _query("SELECT * FROM replaced_rows") == []
+
+
+def test_a_group_becomes_what_was_received_last() -> None:
+    _trades([("a", 10), ("a", 10), ("a", 20), ("b", 5)], "run_1")
+    loaded = _trades([("a", 10), ("a", 30)], "run_2")
+    assert loaded == Loaded(received=2, changed=1, unchanged=1, removed=1)
+    assert _query("SELECT region, price, _run_id FROM trades ORDER BY region, price") == [
+        ("a", "10", "run_1"),
+        ("a", "30", "run_2"),
+        ("b", "5", "run_1"),
+    ]
+    old = _query("SELECT row, run_id, replaced_by_run_id FROM replaced_rows ORDER BY row")
+    assert old == [
+        ('{"region": "a", "price": "10"}', "run_1", "run_2"),
+        ('{"region": "a", "price": "20"}', "run_1", "run_2"),
+    ]
+
+
+def test_an_empty_answer_does_not_remove_a_group() -> None:
+    _trades([("a", 10)], "run_1")
+    assert _trades([], "run_2") == Loaded()
+    assert _query("SELECT price FROM trades") == [("10",)]
+
+
+def test_a_group_needs_its_key() -> None:
+    store = DataStore()
+    store.start_run(TRADES, "run_1", {}, 1)
+    with pytest.raises(LoadError, match="region"):
+        store.load_piece(TRADES, "run_1", 1, {}, [{"price": 1}])
+    assert _query("SELECT * FROM pieces") == []
+
+
+def test_a_group_and_the_finished_mark_are_stored_together() -> None:
+    _trades([("a", 10)], "run_1")
+    store = DataStore()
+    store.start_run(TRADES, "run_2", {}, 1)
+    with closing(sqlite3.connect(store.path)) as db:
+        db.execute("DROP TABLE replaced_rows")
+    with pytest.raises(LoadError):
+        store.load_piece(TRADES, "run_2", 1, {}, [{"region": "a", "price": 20}])
+    assert _query("SELECT price FROM trades") == [("10",)]
+    assert _query("SELECT run_id FROM pieces") == [("run_1",)]
+
+
+def test_rows_are_read_in_key_order_up_to_a_limit() -> None:
+    _load([_row(day="2"), _row(day="1"), _row(day="3")])
+    assert [row["day"] for row in DataStore().rows(SALES, 2)] == ["1", "2"]
+    assert len(DataStore().rows(SALES)) == 3
+
+
+def test_runs_show_the_last_one_first() -> None:
+    assert DataStore().runs(10) == []
+    _load([_row()], "run_1")
+    DataStore().start_run(SALES, "run_2", {"year": 2025}, 3)
+    last, first = DataStore().runs(10)
+    assert (last.run_id, last.conditions, last.pieces_done, last.piece_count) == (
+        "run_2",
+        {"year": 2025},
+        0,
+        3,
+    )
+    assert (first.run_id, first.pieces_done, first.loaded) == (
+        "run_1",
+        1,
+        Loaded(received=1, added=1),
+    )
+    assert [record.run_id for record in DataStore().runs(1)] == ["run_2"]

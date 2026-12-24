@@ -10,6 +10,7 @@ from contextlib import suppress
 from http.client import HTTPMessage
 from typing import IO
 
+from automaticrest import __version__
 from automaticrest.audit import AuditLog, AuditLogError, PieceRef, request_content
 from automaticrest.collect.client import (
     DEFAULT_TIMEOUT,
@@ -24,7 +25,7 @@ from automaticrest.collect.client import (
 )
 from automaticrest.connections import ConnectionStore, get_connection
 
-_USER_AGENT = "automaticrest-collect/0.1"
+_USER_AGENT = f"automaticrest/{__version__}"
 
 
 class ConnectionDisabledError(CollectError):
@@ -40,12 +41,17 @@ class Outbound:
     """
 
     def __init__(
-        self, name: str, *, store: ConnectionStore | None = None, piece: PieceRef | None = None
+        self,
+        name: str,
+        *,
+        store: ConnectionStore | None = None,
+        piece: PieceRef | None = None,
+        audit: AuditLog | None = None,
     ) -> None:
-        """연결 이름, 켜고 끈 상태를 읽을 곳, 감사 로그에 함께 적을 수집의 조각을 받는다."""
+        """연결 이름, 켜고 끈 상태를 읽을 곳, 기록에 함께 적을 수집의 조각, 감사 로그를 받는다."""
         self._connection = get_connection(name)
         self._store = ConnectionStore() if store is None else store
-        self._audit = AuditLog()
+        self._audit = AuditLog() if audit is None else audit
         self._piece = piece
 
     def __call__(

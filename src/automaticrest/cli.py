@@ -1,19 +1,36 @@
-"""`automaticrest` 명령 — 연결을 보고, 켜고, 끈다. 감사 로그를 보고 검사한다."""
+"""`automaticrest` 명령 — 키를 넣고, 연결을 켜고, 데이터를 모으고, 결과와 감사 로그를 본다."""
 
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
 import sys
-from collections.abc import Sequence
+import traceback
+import warnings
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from automaticrest.audit import AuditLog, AuditLogError, AuditRecord
+from automaticrest.catalog import CATALOG, Collection, Condition
+from automaticrest.collect.client import ApiLimitExceeded, CollectError, MissingApiKeyError
 from automaticrest.connections import CONNECTIONS, Connection, ConnectionStore, get_connection
+from automaticrest.console import Output, Parser, UsageError, masked
+from automaticrest.keys import FoundKey, KeyStore, KeyStoreError
+from automaticrest.load import DataStore, Loaded, RunRecord
+from automaticrest.outbound import ConnectionDisabledError
+from automaticrest.runner import Progress, collect
 
 EXIT_OK = 0
 EXIT_FAILED = 1
+EXIT_USAGE = 2
+EXIT_DISABLED = 3
+EXIT_NO_KEY = 4
+EXIT_LIMIT = 5
+EXIT_INTERRUPTED = 130
 _YES = frozenset({"y", "yes"})
 #: 감사 로그의 `action`과 `result`를 화면에 보여 주는 말.
 _AUDIT_LABELS = {
@@ -25,114 +42,594 @@ _AUDIT_LABELS = {
     ("connection.enable", "changed"): "연결 켬",
     ("connection.enable", "failed"): "연결 켜기 실패",
     ("connection.disable", "changed"): "연결 끔",
+    ("key.set", "changing"): "키 넣기 시작",
+    ("key.set", "changed"): "키 넣음",
+    ("key.set", "failed"): "키 넣기 실패",
+    ("key.remove", "changed"): "키 지움",
     ("audit.read", "done"): "감사 로그 봄",
     ("audit.mark", "missing"): "마지막 표시 없음",
     ("audit.mark", "mismatch"): "마지막 표시와 다름",
 }
 
+_Command = Callable[[argparse.Namespace, Output, AuditLog], int]
+
+
+class CommandError(Exception):
+    """명령을 마치지 못한 이유. `name`은 JSON 결과의 오류 이름이다."""
+
+    def __init__(self, name: str, message: str) -> None:
+        """오류 이름과 글을 담는다."""
+        self.name = name
+        super().__init__(message)
+
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """명령을 실행하고 종료 코드를 돌려준다."""
-    args = _parser().parse_args(argv)
-    audit = AuditLog(via="command")
-    store = ConnectionStore(audit=audit)
+    """명령을 실행하고 종료 코드를 돌려준다. 명령을 잘못 쓰면 `SystemExit(2)`를 낸다."""
+    given = sys.argv[1:] if argv is None else list(argv)
     try:
-        if args.command == "audit":
-            return (
-                _audit_verify(audit) if args.action == "verify" else _audit_show(audit, args.limit)
-            )
-        if args.action == "list":
-            return _list(store)
-        connection = get_connection(args.name)
-        if args.action == "enable":
-            return _enable(store, connection)
-        return _disable(store, connection)
-    except AuditLogError as exc:
-        print(exc, file=sys.stderr)
+        args = _parse(given)
+    except UsageError as exc:
+        out = Output("--json" in given)
+        if exc.usage:
+            out.note(exc.usage)
+        out.error("UsageError", str(exc))
+        raise SystemExit(EXIT_USAGE) from None
+    out = Output(args.json)
+    run: _Command = args.run
+    try:
+        return run(args, out, AuditLog(via="command"))
+    except KeyboardInterrupt:
+        out.error("Interrupted", "멈췄습니다.")
+        return EXIT_INTERRUPTED
+    except CommandError as exc:
+        out.error(exc.name, str(exc))
         return EXIT_FAILED
-    except OSError as exc:
-        print(f"연결 상태를 저장하지 못했습니다: {exc}", file=sys.stderr)
+    except (CollectError, OSError, ValueError) as exc:
+        out.error(type(exc).__name__, str(exc))
+        return _exit_code(exc)
+    except Exception as exc:
+        out.note(masked(traceback.format_exc()))
+        out.error(type(exc).__name__, f"예상하지 못한 오류로 멈췄습니다({type(exc).__name__}).")
         return EXIT_FAILED
 
 
-def _parser() -> argparse.ArgumentParser:
+def _exit_code(exc: Exception) -> int:
+    """오류의 종류로 종료 코드를 정한다. `ValueError`는 명령에 준 값이 틀린 것이다."""
+    codes: tuple[tuple[type[Exception], int], ...] = (
+        (ConnectionDisabledError, EXIT_DISABLED),
+        (MissingApiKeyError, EXIT_NO_KEY),
+        (ApiLimitExceeded, EXIT_LIMIT),
+        (ValueError, EXIT_USAGE),
+    )
+    return next((code for kind, code in codes if isinstance(exc, kind)), EXIT_FAILED)
+
+
+# 명령의 인자
+
+
+def _parse(argv: list[str]) -> argparse.Namespace:
+    """인자를 읽는다. 모르는 인자는 되풀이하지 않고 `UsageError`를 낸다."""
+    args, unknown = _parser().parse_known_args(argv)
+    if unknown:
+        text = "받지 않는 인자가 있습니다."
+        if args.command == "key":
+            text += " API 키는 인자로 받지 않습니다. 명령을 실행하면 물어봅니다."
+        raise UsageError(text, args.usage)
+    return args
+
+
+def _parser() -> Parser:
     """명령의 인자를 정한다."""
-    parser = argparse.ArgumentParser(
-        prog="automaticrest", description="외부 API에서 데이터를 가져와 저장하는 도구"
-    )
+    parser = Parser(prog="automaticrest", description="외부 API에서 데이터를 가져와 저장하는 도구")
     commands = parser.add_subparsers(dest="command", required=True, metavar="명령")
-    connection = commands.add_parser("connection", help="연결을 보고, 켜고, 끈다")
-    actions = connection.add_subparsers(dest="action", required=True, metavar="동작")
-    actions.add_parser("list", help="연결과 켜짐 상태를 본다")
-    for action, text in (("enable", "연결을 켠다"), ("disable", "연결을 끈다")):
-        command = actions.add_parser(action, help=text)
-        command.add_argument("name", choices=list(CONNECTIONS), metavar="이름", help="연결 이름")
-    audit = commands.add_parser("audit", help="감사 로그를 보고 검사한다")
-    audit_actions = audit.add_subparsers(dest="action", required=True, metavar="동작")
-    show = audit_actions.add_parser("show", help="마지막 기록을 본다")
-    show.add_argument(
-        "--limit", type=_positive_int, default=20, metavar="개수", help="볼 기록의 수(기본 20)"
+
+    actions = _group(commands, "connection", "연결을 보고, 켜고, 끈다")
+    _leaf(actions, "list", "연결과 켜짐 상태를 본다", _connection_list)
+    _add_connection(_leaf(actions, "enable", "연결을 켠다", _connection_enable))
+    _add_connection(_leaf(actions, "disable", "연결을 끈다", _connection_disable))
+
+    actions = _group(commands, "key", "API 키를 넣고, 보고, 지운다")
+    _add_connection(_leaf(actions, "set", "키를 물어보고 이 PC에 보관한다", _key_set))
+    status = _leaf(actions, "status", "연결마다 키가 있는지 본다", _key_status)
+    status.add_argument(
+        "name", nargs="?", type=_connection_name, metavar="이름", help="연결 이름. 없으면 모두"
     )
-    audit_actions.add_parser("verify", help="기록이 빠지거나 바뀌지 않았는지 검사한다")
+    _add_connection(_leaf(actions, "remove", "보관한 키를 지운다", _key_remove))
+
+    actions = _group(commands, "dataset", "모을 수 있는 데이터를 본다")
+    listing = _leaf(actions, "list", "데이터셋의 목록을 본다", _dataset_list)
+    listing.add_argument(
+        "--connection", type=_connection_name, metavar="이름", help="이 연결의 데이터셋만 본다"
+    )
+    _add_dataset(_leaf(actions, "describe", "데이터셋의 조건을 본다", _dataset_describe))
+
+    datasets = commands.add_parser("collect", help="데이터를 모아 저장한다").add_subparsers(
+        dest="dataset", required=True, metavar="데이터셋"
+    )
+    for name, found in CATALOG.items():
+        _add_conditions(_leaf(datasets, name, found.title, _collect), found.conditions)
+
+    actions = _group(commands, "run", "수집한 기록을 본다")
+    _add_limit(_leaf(actions, "show", "마지막 수집을 본다", _run_show), 20, "볼 수집의 수")
+
+    actions = _group(commands, "data", "저장한 데이터를 보고 내보낸다")
+    show = _leaf(actions, "show", "저장한 행을 본다", _data_show)
+    _add_dataset(show)
+    _add_limit(show, 5, "볼 행의 수")
+    export = _leaf(actions, "export", "CSV 파일로 내보낸다", _data_export)
+    _add_dataset(export)
+    export.add_argument("path", type=Path, metavar="경로", help="만들 CSV 파일")
+    export.add_argument("--overwrite", action="store_true", help="이미 있는 파일을 바꾼다")
+
+    actions = _group(commands, "audit", "감사 로그를 보고 검사한다")
+    _add_limit(_leaf(actions, "show", "마지막 기록을 본다", _audit_show), 20, "볼 기록의 수")
+    _leaf(actions, "verify", "기록이 빠지거나 바뀌지 않았는지 검사한다", _audit_verify)
     return parser
+
+
+def _group(commands: Any, name: str, text: str) -> Any:
+    """동작을 여러 개 가진 명령을 더한다."""
+    return commands.add_parser(name, help=text).add_subparsers(
+        dest="action", required=True, metavar="동작"
+    )
+
+
+def _leaf(actions: Any, name: str, text: str, run: _Command) -> Parser:
+    """실행할 함수가 있는 동작을 더한다. 모두 `--json`을 받는다."""
+    parser: Parser = actions.add_parser(name, help=text, description=text)
+    parser.add_argument("--json", action="store_true", help="결과를 JSON으로 쓴다")
+    parser.set_defaults(run=run, usage=f"쓰는 법은 {parser.prog} --help")
+    return parser
+
+
+def _add_connection(parser: Parser) -> None:
+    """연결 이름을 받는다."""
+    parser.add_argument("name", type=_connection_name, metavar="이름", help="연결 이름")
+
+
+def _add_dataset(parser: Parser) -> None:
+    """데이터셋 이름을 받는다."""
+    parser.add_argument("dataset", type=_dataset_name, metavar="데이터셋", help="데이터셋 이름")
+
+
+def _add_limit(parser: Parser, default: int, text: str) -> None:
+    """몇 개를 볼지 받는다."""
+    parser.add_argument(
+        "--limit",
+        type=_positive_int,
+        default=default,
+        metavar="개수",
+        help=f"{text}(기본 {default})",
+    )
+
+
+def _add_conditions(parser: Parser, conditions: Sequence[Condition]) -> None:
+    """데이터셋의 조건을 옵션으로 받는다. 값은 `Collection.plan`이 확인한다."""
+    for condition in conditions:
+        need = "꼭 필요. " if condition.required else ""
+        text = f"{need}{condition.text}. 예: {condition.example_text}".replace("%", "%%")
+        parser.add_argument(
+            condition.option,
+            dest=f"condition_{condition.name}",
+            nargs="+" if condition.many else None,
+            metavar="값",
+            help=text,
+        )
+
+
+def _connection_name(text: str) -> str:
+    """목록에 있는 연결 이름만 받는 명령 인자."""
+    if text not in CONNECTIONS:
+        raise UsageError(f"연결 이름은 {', '.join(CONNECTIONS)} 중 하나여야 합니다.")
+    return text
+
+
+def _dataset_name(text: str) -> str:
+    """목록에 있는 데이터셋 이름만 받는 명령 인자."""
+    if text not in CATALOG:
+        raise UsageError(
+            "목록에 없는 데이터셋입니다. automaticrest dataset list 명령으로 볼 수 있습니다."
+        )
+    return text
 
 
 def _positive_int(text: str) -> int:
     """1 이상의 정수만 받는 명령 인자."""
-    value = int(text)
-    if value < 1:
-        raise ValueError(text)
-    return value
+    if not (text.isascii() and text.isdigit() and len(text) <= 9 and int(text) > 0):
+        raise UsageError("--limit은 1 이상의 정수여야 합니다.")
+    return int(text)
 
 
-def _list(store: ConnectionStore) -> int:
+# connection
+
+
+def _connection_list(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     """연결마다 켜짐 여부, 이름, 호스트, 서비스를 한 줄에 적는다."""
+    store = ConnectionStore(audit=audit)
+    found = []
     for connection in CONNECTIONS.values():
-        state = "켜짐" if store.is_enabled(connection.name) else "꺼짐"
-        print(f"{state}  {connection.name:<12}  {connection.host:<22}  {connection.title}")
+        enabled = store.is_enabled(connection.name)
+        state = "켜짐" if enabled else "꺼짐"
+        out.line(f"{state}  {connection.name:<12}  {connection.host:<22}  {connection.title}")
+        found.append(
+            {
+                "name": connection.name,
+                "title": connection.title,
+                "host": connection.host,
+                "enabled": enabled,
+            }
+        )
+    out.result({"connections": found})
     return EXIT_OK
 
 
-def _enable(store: ConnectionStore, connection: Connection) -> int:
+def _connection_enable(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     """터미널에서 사람에게 확인을 받은 뒤 연결을 켠다."""
+    store = ConnectionStore(audit=audit)
+    connection = get_connection(args.name)
+    result = {"connection": connection.name, "enabled": True}
     if store.is_enabled(connection.name):
-        print(f"{connection.title} 연결은 이미 켜져 있습니다.")
+        out.line(f"{connection.title} 연결은 이미 켜져 있습니다.")
+        out.result(result)
         return EXIT_OK
-    if sys.stdin is None or not sys.stdin.isatty():
-        print("연결을 켜는 일은 터미널에서 직접 확인해야 합니다.", file=sys.stderr)
-        return EXIT_FAILED
-    print(f"{connection.title} 연결을 켜면 {connection.host}에 요청을 보낼 수 있습니다.")
+    _need_terminal("연결을 켜는 일은 터미널에서 직접 확인해야 합니다.")
+    out.guide(f"{connection.title} 연결을 켜면 {connection.host}에 요청을 보낼 수 있습니다.")
+    question = "켤까요? [y/N] "
+    if out.as_json:
+        out.guide(question)
+        question = ""
     try:
-        answer = input("켤까요? [y/N] ")
+        answer = input(question)
     except EOFError:
         answer = ""
     if answer.strip().lower() not in _YES:
-        print("켜지 않았습니다.")
+        out.declined("켜지 않았습니다.")
         return EXIT_FAILED
-    store.enable(connection.name)
-    print(f"{connection.title} 연결을 켰습니다.")
-    return EXIT_OK
-
-
-def _disable(store: ConnectionStore, connection: Connection) -> int:
-    """연결을 끈다. 확인을 받지 않는다."""
     try:
-        store.disable(connection.name)
+        store.enable(connection.name)
+    except OSError as exc:
+        raise _state_error(exc) from None
+    out.line(f"{connection.title} 연결을 켰습니다.")
+    out.result(result)
+    return EXIT_OK
+
+
+def _connection_disable(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """연결을 끈다. 확인을 받지 않는다."""
+    connection = get_connection(args.name)
+    try:
+        ConnectionStore(audit=audit).disable(connection.name)
     except AuditLogError as exc:
-        print(f"{connection.title} 연결은 껐습니다. {exc}", file=sys.stderr)
+        raise CommandError(
+            type(exc).__name__, f"{connection.title} 연결은 껐습니다. {exc}"
+        ) from None
+    except OSError as exc:
+        raise _state_error(exc) from None
+    out.line(f"{connection.title} 연결을 껐습니다.")
+    out.result({"connection": connection.name, "enabled": False})
+    return EXIT_OK
+
+
+def _state_error(exc: OSError) -> CommandError:
+    """켜고 끈 상태를 쓰지 못한 오류."""
+    return CommandError(type(exc).__name__, f"연결 상태를 저장하지 못했습니다: {exc}")
+
+
+def _need_terminal(message: str) -> None:
+    """사람이 터미널에서 실행한 것이 아니면 멈춘다."""
+    if sys.stdin is None or not sys.stdin.isatty():
+        raise CommandError("TerminalRequired", message)
+
+
+# key
+
+
+def _key_set(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """터미널에서 키를 물어보고 보관한다. 입력하는 키는 화면에 나오지 않는다."""
+    connection = get_connection(args.name)
+    if connection.key_env is None:
+        raise ValueError(f"{connection.title} 연결에는 API 키가 필요 없습니다.")
+    _need_terminal(
+        f"API 키는 터미널에서 직접 넣어야 합니다. {connection.key_env} 환경 변수로도 줄 수 "
+        "있습니다."
+    )
+    if connection.terms:
+        out.guide(f"이용 조건: {connection.terms}")
+    value = _ask_key(f"{connection.title} API 키(입력해도 화면에 보이지 않습니다): ")
+    if not value.strip():
+        out.declined("키를 넣지 않았습니다.")
         return EXIT_FAILED
-    print(f"{connection.title} 연결을 껐습니다.")
+    store = KeyStore(audit=audit)
+    shown = connection.masked(store.save(connection.name, value))
+    out.line(f"{connection.title} API 키를 보관했습니다: {shown}")
+    _note_environment(connection, store, out)
+    out.result({"connection": connection.name, "masked": shown})
     return EXIT_OK
 
 
-def _audit_show(audit: AuditLog, limit: int) -> int:
-    """감사 로그의 마지막 기록을 한 줄에 하나씩 보여 준다."""
-    records = audit.read(limit)
+def _ask_key(prompt: str) -> str:
+    """화면에 보이지 않게 키를 입력받는다. 가릴 수 없는 터미널이면 받지 않는다."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        try:
+            return getpass.getpass(prompt)
+        except getpass.GetPassWarning:
+            raise CommandError(
+                "TerminalRequired", "입력을 가릴 수 없는 터미널이라 키를 받지 않았습니다."
+            ) from None
+        except EOFError:
+            return ""
+
+
+def _note_environment(connection: Connection, store: KeyStore, out: Output) -> None:
+    """환경 변수의 키를 먼저 쓴다는 것을 알린다."""
+    found = store.find(connection.name)
+    if found is not None and found.source == "environment":
+        out.note(f"{connection.key_env} 환경 변수가 있어서 그 키를 먼저 씁니다.")
+
+
+def _key_status(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """연결마다 키가 있는지, 어디에 있는지 적는다. 읽지 못한 키가 있으면 실패로 끝난다."""
+    store = KeyStore(audit=audit)
+    names = list(CONNECTIONS) if args.name is None else [args.name]
+    found = []
+    failures = []
+    for name in names:
+        connection = get_connection(name)
+        try:
+            key = store.find(name)
+        except KeyStoreError as exc:
+            failures.append(str(exc))
+            continue
+        out.line(f"{name:<12}  {_key_state(connection, key)}")
+        found.append(
+            {
+                "connection": name,
+                "required": connection.key_env is not None,
+                "environment_variable": connection.key_env,
+                "source": None if key is None else key.source,
+                "masked": None if key is None else connection.masked(key.key),
+            }
+        )
+    if failures:
+        raise CommandError(KeyStoreError.__name__, "\n".join(failures))
+    out.result({"keys": found})
+    return EXIT_OK
+
+
+def _key_state(connection: Connection, found: FoundKey | None) -> str:
+    """키의 상태를 사람이 읽는 말로 바꾼다."""
+    if connection.key_env is None:
+        return "필요 없음"
+    if found is None:
+        return "없음"
+    place = f"환경 변수 {connection.key_env}" if found.source == "environment" else "이 PC에 보관"
+    return f"{connection.masked(found.key)}  {place}"
+
+
+def _key_remove(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """보관한 키를 지운다. 확인을 받지 않는다."""
+    connection = get_connection(args.name)
+    store = KeyStore(audit=audit)
+    try:
+        removed = store.remove(connection.name)
+    except AuditLogError as exc:
+        raise CommandError(
+            type(exc).__name__, f"{connection.title} API 키는 지웠습니다. {exc}"
+        ) from None
+    text = "를 지웠습니다." if removed else "는 보관하고 있지 않습니다."
+    out.line(f"{connection.title} API 키{text}")
+    _note_environment(connection, store, out)
+    out.result({"connection": connection.name, "removed": removed})
+    return EXIT_OK
+
+
+# dataset
+
+
+def _dataset_list(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """데이터셋마다 이름, 서비스, 내용을 한 줄에 적는다."""
+    found = []
+    for name, item in CATALOG.items():
+        connection = item.dataset.connection
+        if args.connection in (None, connection):
+            out.line(f"{name:<30}  {connection:<12}  {item.title}")
+            found.append({"name": name, "connection": connection, "title": item.title})
+    out.result({"datasets": found})
+    return EXIT_OK
+
+
+def _dataset_describe(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """데이터셋의 서비스, 이용 조건, 수집 조건, 명령의 예를 적는다."""
+    found = CATALOG[args.dataset]
+    connection = get_connection(found.dataset.connection)
+    example = _example(found)
+    out.line(f"{found.dataset.name}: {found.title}")
+    out.line(f"연결: {connection.name} ({connection.title}, {connection.host})")
+    if connection.terms:
+        out.line(f"이용 조건: {connection.terms}")
+    out.line("조건:" if found.conditions else "조건: 없음")
+    for condition in found.conditions:
+        need = " (꼭 필요)" if condition.required else ""
+        many = " 값을 여러 개 줄 수 있다." if condition.many else ""
+        out.line(f"  {condition.option}{need}  {condition.text}.{many}")
+        out.line(f"      예: {condition.example_text}")
+    out.line(f"예: {example}")
+    out.result(
+        {
+            "name": found.dataset.name,
+            "title": found.title,
+            "connection": connection.name,
+            "terms": connection.terms,
+            "conditions": [_described(condition) for condition in found.conditions],
+            "example": example,
+        }
+    )
+    return EXIT_OK
+
+
+def _described(condition: Condition) -> dict[str, object]:
+    """조건 하나를 JSON으로 알려 줄 모양."""
+    return {
+        "option": condition.option,
+        "text": condition.text,
+        "type": "integer" if condition.number else "string",
+        "required": condition.required,
+        "many": condition.many,
+        "choices": list(condition.choices),
+        "example": condition.example,
+    }
+
+
+def _example(found: Collection) -> str:
+    """꼭 필요한 조건만 넣은 명령의 예."""
+    needed = [item for item in found.conditions if item.required]
+    options = [f"{item.option} {item.example_text}" for item in needed]
+    return " ".join(["automaticrest collect", found.dataset.name, *options])
+
+
+# collect, run, data
+
+
+def _collect(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """데이터를 모아 저장하고, 새로 들어온 행과 바뀐 행의 수를 알린다."""
+    found = CATALOG[args.dataset]
+    prefix = "condition_"
+    given = {
+        name.removeprefix(prefix): value
+        for name, value in vars(args).items()
+        if name.startswith(prefix)
+    }
+    plan = found.plan(given)
+    done = 0
+
+    def report(progress: Progress) -> None:
+        nonlocal done
+        done = progress.piece_no
+        out.note(f"{done}/{progress.piece_count} 저장함: {_counts(progress.loaded)}")
+
+    try:
+        result = collect(plan, keys=KeyStore(audit=audit), audit=audit, on_piece=report)
+    except BaseException:
+        if done:
+            out.note(f"조각 {len(plan.pieces)}개 가운데 {done}개까지는 저장했습니다.")
+        raise
+    out.line(f"모았습니다: {found.dataset.name}, {_counts(result.loaded)}")
+    if not result.loaded.received:
+        out.note("받은 행이 없습니다. 조건을 확인하세요. 저장해 둔 행은 그대로 둡니다.")
+    out.line(f"수집 번호: {result.run_id}")
+    out.result(
+        {
+            "run_id": result.run_id,
+            "dataset": found.dataset.name,
+            "piece_count": len(plan.pieces),
+            **asdict(result.loaded),
+        }
+    )
+    return EXIT_OK
+
+
+def _counts(loaded: Loaded) -> str:
+    """받은 행의 수를 나누어 적는다."""
+    parts = [
+        f"새 행 {loaded.added:,}",
+        f"바뀐 행 {loaded.changed:,}",
+        f"그대로인 행 {loaded.unchanged:,}",
+    ]
+    if loaded.removed:
+        parts.append(f"없어진 행 {loaded.removed:,}")
+    return f"받은 행 {loaded.received:,}개({', '.join(parts)})"
+
+
+def _run_show(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """마지막 수집부터 시각, 데이터셋, 끝난 조각, 행의 수, 조건을 적는다."""
+    records = DataStore().runs(args.limit)
     if not records:
-        print("아직 기록이 없습니다.")
+        out.line("아직 수집한 기록이 없습니다.")
     for record in records:
-        print(_audit_line(record))
+        for line in _run_lines(record):
+            out.line(line)
+    out.result({"runs": [_run_result(record) for record in records]})
     return EXIT_OK
+
+
+def _run_lines(record: RunRecord) -> list[str]:
+    """수집 하나를 두 줄로 적는다."""
+    time = datetime.fromisoformat(record.started_at).astimezone().strftime("%Y-%m-%d %H:%M:%S")
+    pieces = f"조각 {record.pieces_done}/{record.piece_count}"
+    conditions = json.dumps(record.conditions, ensure_ascii=False)
+    return [
+        f"{time}  {record.dataset}  {pieces}  {_counts(record.loaded)}",
+        f"    {record.run_id}  {conditions}",
+    ]
+
+
+def _run_result(record: RunRecord) -> dict[str, object]:
+    """수집 하나를 JSON으로 알려 줄 모양."""
+    loaded = asdict(record.loaded)
+    del loaded["removed"]
+    return {
+        "run_id": record.run_id,
+        "dataset": record.dataset,
+        "conditions": record.conditions,
+        "piece_count": record.piece_count,
+        "pieces_done": record.pieces_done,
+        "started_at": record.started_at,
+        **loaded,
+    }
+
+
+def _data_show(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """저장한 행을 앞에서부터 한 칸에 한 줄씩 적는다. 빈 칸은 건너뛴다."""
+    rows = DataStore().rows(CATALOG[args.dataset].dataset, args.limit)
+    for number, row in enumerate(rows, start=1):
+        out.line(f"[{number}]")
+        for name, value in row.items():
+            if value is not None:
+                out.line(f"  {name}: {_one_line(value)}")
+    out.result({"dataset": args.dataset, "rows": rows})
+    return EXIT_OK
+
+
+def _one_line(text: str) -> str:
+    """받은 글의 줄바꿈을 빈칸으로 바꾼다."""
+    return " ".join(text.splitlines())
+
+
+def _data_export(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """저장한 데이터를 CSV로 내보낸다. 이미 있는 파일은 `--overwrite`가 있어야 바꾼다."""
+    path: Path = args.path
+    if path.exists() and not args.overwrite:
+        raise CommandError(
+            "FileExistsError", f"파일이 이미 있습니다. 바꾸려면 --overwrite를 주세요: {path}"
+        )
+    DataStore().export_csv(CATALOG[args.dataset].dataset, path)
+    out.line(f"내보냈습니다: {path}")
+    out.result({"dataset": args.dataset, "path": str(path.absolute())})
+    return EXIT_OK
+
+
+# audit
+
+
+def _audit_show(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """감사 로그의 마지막 기록을 한 줄에 하나씩 보여 준다."""
+    records = audit.read(args.limit)
+    if not records:
+        out.line("아직 기록이 없습니다.")
+    for record in records:
+        out.line(_audit_line(record))
+    out.result({"records": [_audit_result(record) for record in records]})
+    return EXIT_OK
+
+
+def _audit_result(record: AuditRecord) -> dict[str, object]:
+    """기록 하나를 JSON으로 알려 줄 모양. 읽을 수 없는 기록은 글자 그대로 담는다."""
+    try:
+        body = json.loads(record.body)
+    except ValueError:
+        body = record.body
+    return {"seq": record.seq, "body": body}
 
 
 def _audit_line(record: AuditRecord) -> str:
@@ -153,7 +650,7 @@ def _audit_line(record: AuditRecord) -> str:
     return "  ".join([f"{record.seq:>6}", *(column for column in columns if column)])
 
 
-def _audit_details(body: dict[str, Any]) -> str:
+def _audit_details(body: Mapping[str, Any]) -> str:
     """수집의 조각, HTTP 상태, 크기, 걸린 시간, 오류의 종류 가운데 기록에 있는 것을 잇는다."""
     details = []
     if "run_id" in body:
@@ -169,12 +666,16 @@ def _audit_details(body: dict[str, Any]) -> str:
     return ", ".join(details)
 
 
-def _audit_verify(audit: AuditLog) -> int:
+def _audit_verify(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     """감사 로그를 검사한다. 어긋나거나 확인할 수 없으면 실패로 끝난다."""
     check = audit.verify()
-    if check.status == "ok":
-        print(check.message)
-        return EXIT_OK
-    state = "어긋남" if check.status == "broken" else "확인할 수 없음"
-    print(f"{state}: {check.message}", file=sys.stderr)
-    return EXIT_FAILED
+    if check.status != "ok":
+        name, state = (
+            ("AuditLogBroken", "어긋남")
+            if check.status == "broken"
+            else ("AuditLogUnknown", "확인할 수 없음")
+        )
+        raise CommandError(name, f"{state}: {check.message}")
+    out.line(check.message)
+    out.result({"count": check.count, "message": check.message})
+    return EXIT_OK

@@ -1,0 +1,895 @@
+"""모을 수 있는 데이터셋의 목록 — 데이터셋마다 조건과, 조건으로 조각을 만드는 방법."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Callable, Iterable, Mapping
+from contextlib import suppress
+from dataclasses import dataclass
+from functools import partial
+from typing import Any
+
+from automaticrest.collect.client import RateLimiter, ascii_int
+from automaticrest.collect.presets import (
+    data_go_kr,
+    ecos,
+    finlife,
+    fred,
+    kosis,
+    krx,
+    law_go_kr,
+    opendart,
+    worldbank,
+)
+from automaticrest.collect.presets.apt_trade import apt_trades
+from automaticrest.collect.presets.kma_forecast import BASE_TIMES, village_forecast
+from automaticrest.datasets import (
+    WORLDBANK_DATA,
+    Dataset,
+    Piece,
+    Plan,
+    Sender,
+    worldbank_data,
+)
+
+_Rows = list[dict[str, Any]]
+
+_YEAR = r"\d{4}"
+_MONTH = r"\d{6}"
+_DAY = r"\d{8}"
+_DASHED_DAY = r"\d{4}-\d{2}-\d{2}"
+
+
+@dataclass(frozen=True)
+class Condition:
+    """수집 조건 하나. `many`면 값을 여러 개 받고, `number`면 정수를 받는다."""
+
+    name: str
+    text: str
+    example: str | int | tuple[str, ...]
+    required: bool = False
+    many: bool = False
+    number: bool = False
+    pattern: str | None = None
+    choices: tuple[str, ...] = ()
+
+    @property
+    def option(self) -> str:
+        """명령에서 쓰는 옵션 이름."""
+        return f"--{self.name.replace('_', '-')}"
+
+    def read(self, value: object) -> object:
+        """값의 모양을 확인하고 다듬는다. 틀리면 `ValueError`이고, 글에 값을 담지 않는다."""
+        if not self.many:
+            return self._read_one(value)
+        items = list(value) if isinstance(value, (list, tuple)) else [value]
+        if not items:
+            raise ValueError(f"{self.name}: 값이 없습니다.")
+        return [self._read_one(item) for item in items]
+
+    def _read_one(self, value: object) -> object:
+        """값 하나를 확인한다."""
+        if self.number:
+            number = ascii_int(value.strip()) if isinstance(value, str) else value
+            if isinstance(number, bool) or not isinstance(number, int):
+                raise ValueError(f"{self.name}: 정수여야 합니다.")
+            return number
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"{self.name}: 비어 있지 않은 글자여야 합니다.")
+        text = value.strip()
+        if self.choices and text not in self.choices:
+            raise ValueError(f"{self.name}: {', '.join(self.choices)} 가운데 하나여야 합니다.")
+        if self.pattern is not None and not re.fullmatch(self.pattern, text, re.ASCII):
+            raise ValueError(f"{self.name}: 모양이 다릅니다(예: {self.example_text}).")
+        return text
+
+    @property
+    def example_text(self) -> str:
+        """명령에 그대로 붙여 넣을 수 있는 예."""
+        values = self.example if isinstance(self.example, tuple) else (str(self.example),)
+        return " ".join(f'"{value}"' if " " in value else value for value in values)
+
+
+@dataclass(frozen=True)
+class Collection:
+    """모을 수 있는 데이터셋 하나. `split`은 확인한 조건을 받아 수집을 조각으로 나눈다."""
+
+    dataset: Dataset
+    title: str
+    conditions: tuple[Condition, ...]
+    split: Callable[..., list[Piece]]
+
+    def plan(self, given: Mapping[str, object]) -> Plan:
+        """조건을 모두 확인해 수집 계획을 만든다. 틀리면 요청을 보내기 전에 `ValueError`를 낸다.
+
+        계획에는 준 조건만 이름 그대로 남으므로, 저장소의 수집 기록에 있는 조건으로 같은
+        계획을 다시 만들 수 있다.
+        """
+        names = {condition.name for condition in self.conditions}
+        if not names.issuperset(given):
+            known = ", ".join(sorted(names)) or "없음"
+            raise ValueError(f"{self.dataset.name}에 없는 조건이 있습니다. 조건: {known}")
+        values: dict[str, object] = {}
+        for condition in self.conditions:
+            value = given.get(condition.name)
+            if value is not None:
+                values[condition.name] = condition.read(value)
+            elif condition.required:
+                raise ValueError(f"{self.dataset.name}에는 {condition.name} 조건이 필요합니다.")
+        pieces = self.split(**values)
+        for piece in pieces:
+            _check(piece)
+        return Plan(self.dataset, values, pieces)
+
+
+class _NotSent(Exception):
+    """조건을 확인하느라 요청을 보내기 직전에 멈췄을 때."""
+
+
+def _stop(url: str, timeout: float, headers: Mapping[str, str] | None = None) -> tuple[int, bytes]:
+    """요청을 보내지 않는 출구."""
+    raise _NotSent
+
+
+def _check(piece: Piece) -> None:
+    """프리셋이 요청을 보내기 직전까지 가 보고, 조건이 틀리면 `ValueError`를 낸다."""
+    with suppress(_NotSent):
+        # 프리셋이 키의 모양을 보므로 모든 서비스가 받는 모양의 글자를 넘긴다.
+        piece.fetch(_stop, RateLimiter(0.0), "0" * 32)
+
+
+def _unique(values: Iterable[str]) -> list[str]:
+    """겹친 값은 처음 것만 남긴다."""
+    return list(dict.fromkeys(values))
+
+
+def _with(added: Mapping[str, object], rows: _Rows) -> _Rows:
+    """행마다 요청한 조건을 칸으로 더한다. 같은 이름의 칸이 있으면 요청한 값을 쓴다."""
+    return [{**added, **row, **added} for row in rows]
+
+
+def _filled(names: Iterable[str], rows: _Rows) -> _Rows:
+    """열쇠 칸 가운데 서비스가 비워 두는 것을 빈 글자로 채운다."""
+    blank = dict.fromkeys(names, "")
+    return [
+        {**blank, **row, **{name: "" for name in blank if row.get(name) is None}} for row in rows
+    ]
+
+
+def _without(names: Iterable[str], rows: _Rows) -> _Rows:
+    """요청할 때마다 달라지는 칸을 뺀다."""
+    dropped = set(names)
+    return [{name: value for name, value in row.items() if name not in dropped} for row in rows]
+
+
+# 공공데이터포털
+
+
+def _apt_trade(lawd_cds: list[str], deal_ymds: list[str]) -> list[Piece]:
+    """지역과 달마다 한 조각이다."""
+
+    def piece(lawd_cd: str, deal_ymd: str) -> Piece:
+        added = {"lawd_cd": lawd_cd, "deal_ymd": deal_ymd}
+
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            rows = apt_trades(lawd_cd, deal_ymd, api_key=key, transport=send, limiter=limiter)
+            return _with(added, rows)
+
+        return Piece(added, fetch)
+
+    return [piece(code, month) for code in _unique(lawd_cds) for month in _unique(deal_ymds)]
+
+
+def _village_forecast(base_date: str, base_time: str, nx: int, ny: int) -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        return village_forecast(
+            base_date, base_time, nx, ny, api_key=key, transport=send, limiter=limiter
+        )
+
+    conditions = {"base_date": base_date, "base_time": base_time, "nx": nx, "ny": ny}
+    return [Piece(conditions, fetch)]
+
+
+_DATA_GO_KR = (
+    Collection(
+        # 거래마다 붙는 번호가 없고 똑같은 거래가 여러 건일 수 있어, 지역과 달을 묶음으로 바꾼다.
+        Dataset("apt_trade", data_go_kr.SERVICE, ("lawd_cd", "deal_ymd"), unique=False),
+        "아파트 매매 실거래가",
+        (
+            Condition(
+                "lawd_cds",
+                "법정동코드 앞 5자리",
+                ("11110", "11140"),
+                required=True,
+                many=True,
+                pattern=r"\d{5}",
+            ),
+            Condition(
+                "deal_ymds",
+                "계약한 달",
+                ("202411", "202412"),
+                required=True,
+                many=True,
+                pattern=_MONTH,
+            ),
+        ),
+        _apt_trade,
+    ),
+    Collection(
+        Dataset(
+            "kma_village_forecast",
+            data_go_kr.SERVICE,
+            ("baseDate", "baseTime", "nx", "ny", "fcstDate", "fcstTime", "category"),
+        ),
+        "기상청 단기예보",
+        (
+            Condition("base_date", "발표일(최근 3일)", "20261224", required=True, pattern=_DAY),
+            Condition("base_time", "발표 시각", "0500", required=True, choices=BASE_TIMES),
+            Condition("nx", "격자 X", 60, required=True, number=True),
+            Condition("ny", "격자 Y", 127, required=True, number=True),
+        ),
+        _village_forecast,
+    ),
+)
+
+
+# 한국은행 ECOS
+
+_ECOS_TIME = r"\d{4}(?:S\d|Q\d|\d{2}(?:S\d|\d{2})?)?"
+_ECOS_ITEMS = tuple(f"ITEM_CODE{level}" for level in range(1, ecos.MAX_ITEM_CODES + 1))
+
+
+def _ecos_statistic(
+    stat_code: str, cycle: str, start: str, end: str, item_codes: list[str] | None = None
+) -> list[Piece]:
+    codes = item_codes or []
+
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = ecos.EcosClient(key, transport=send, limiter=limiter)
+        return _filled(_ECOS_ITEMS, client.statistic_search(stat_code, cycle, start, end, codes))
+
+    conditions = {"stat_code": stat_code, "cycle": cycle, "start": start, "end": end}
+    return [Piece({**conditions, "item_codes": codes}, fetch)]
+
+
+def _ecos_table(stat_code: str | None = None) -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = ecos.EcosClient(key, transport=send, limiter=limiter)
+        return client.statistic_table_list(stat_code)
+
+    return [Piece({} if stat_code is None else {"stat_code": stat_code}, fetch)]
+
+
+def _ecos_item(stat_codes: list[str]) -> list[Piece]:
+    """통계표마다 한 조각이다."""
+
+    def piece(stat_code: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = ecos.EcosClient(key, transport=send, limiter=limiter)
+            return client.statistic_item_list(stat_code)
+
+        return Piece({"stat_code": stat_code}, fetch)
+
+    return [piece(code) for code in _unique(stat_codes)]
+
+
+def _ecos_key_statistic() -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        return ecos.EcosClient(key, transport=send, limiter=limiter).key_statistic_list()
+
+    return [Piece({}, fetch)]
+
+
+_ECOS = (
+    Collection(
+        Dataset("ecos_statistic", ecos.SERVICE, ("STAT_CODE", *_ECOS_ITEMS, "TIME"), unique=False),
+        "통계 값",
+        (
+            Condition("stat_code", "통계표코드(ecos_table에서 찾음)", "722Y001", required=True),
+            Condition(
+                "cycle",
+                "주기(A 년, S 반년, Q 분기, M 월, SM 반월, D 일)",
+                "M",
+                required=True,
+                choices=ecos.CYCLES,
+            ),
+            Condition(
+                "start",
+                "시작(2024, 2024S1, 2024Q1, 202401, 202401S1, 20240101)",
+                "202401",
+                required=True,
+                pattern=_ECOS_TIME,
+            ),
+            Condition("end", "끝(시작과 같은 모양)", "202412", required=True, pattern=_ECOS_TIME),
+            Condition("item_codes", "항목코드 1~4(ecos_item에서 찾음)", ("0101000",), many=True),
+        ),
+        _ecos_statistic,
+    ),
+    Collection(
+        Dataset("ecos_table", ecos.SERVICE, ("STAT_CODE",), unique=False),
+        "통계표 목록",
+        (Condition("stat_code", "통계표코드 하나만 볼 때", "722Y001"),),
+        _ecos_table,
+    ),
+    Collection(
+        Dataset("ecos_item", ecos.SERVICE, ("STAT_CODE",), unique=False),
+        "통계표의 항목 목록",
+        (Condition("stat_codes", "통계표코드", ("722Y001",), required=True, many=True),),
+        _ecos_item,
+    ),
+    Collection(
+        Dataset("ecos_key_statistic", ecos.SERVICE, ("CLASS_NAME", "KEYSTAT_NAME"), unique=False),
+        "100대 통계지표",
+        (),
+        _ecos_key_statistic,
+    ),
+)
+
+
+# 금융감독원 금융상품 비교공시
+
+
+def _finlife(
+    options: bool, service: str, groups: list[str] | None = None, finance_cd: str | None = None
+) -> list[Piece]:
+    """권역마다 한 조각이다. `options`가 참이면 금리와 만기 같은 선택 사항의 행을 받는다."""
+
+    def piece(group: str) -> Piece:
+        added = {"service": service, "top_fin_grp_no": group}
+
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = finlife.FinlifeClient(key, transport=send, limiter=limiter)
+            found = client.search(service, group, finance_cd=finance_cd)
+            rows = found.options if options else found.base
+            return _with(added, _filled(("dcls_month", "fin_co_no"), rows))
+
+        given = {} if finance_cd is None else {"finance_cd": finance_cd}
+        return Piece({"service": service, "group": group, **given}, fetch)
+
+    return [piece(group) for group in _unique(groups or finlife.default_groups(service))]
+
+
+_FINLIFE_KEY = ("service", "top_fin_grp_no", "dcls_month", "fin_co_no")
+_FINLIFE_CONDITIONS = (
+    Condition(
+        "service",
+        "목록(" + ", ".join(f"{name} {title}" for name, title in finlife.SERVICES.items()) + ")",
+        "depositProductsSearch",
+        required=True,
+        choices=tuple(finlife.SERVICES),
+    ),
+    Condition(
+        "groups",
+        "권역(" + ", ".join(f"{code} {title}" for code, title in finlife.GROUPS.items()) + ")",
+        ("020000", "030300"),
+        many=True,
+        choices=tuple(finlife.GROUPS),
+    ),
+    Condition("finance_cd", "금융회사 코드나 이름", "0010001"),
+)
+
+_FINLIFE = (
+    Collection(
+        Dataset("finlife_product", finlife.SERVICE, _FINLIFE_KEY, unique=False),
+        "금융회사와 금융상품",
+        _FINLIFE_CONDITIONS,
+        partial(_finlife, False),
+    ),
+    Collection(
+        Dataset("finlife_option", finlife.SERVICE, _FINLIFE_KEY, unique=False),
+        "금융상품의 금리와 만기 같은 선택 사항",
+        _FINLIFE_CONDITIONS,
+        partial(_finlife, True),
+    ),
+)
+
+
+# FRED
+
+#: 요청한 날에 따라 달라지는 칸. 남기면 값이 그대로여도 날마다 바뀐 행이 된다.
+_FRED_TODAY = ("realtime_start", "realtime_end")
+
+
+def _fred_observation(
+    series_ids: list[str], frequency: str | None = None, **given: str
+) -> list[Piece]:
+    """시계열마다 한 조각이다. 단위나 주기가 다르면 다른 행으로 쌓는다."""
+    options = dict(given) if frequency is None else {**given, "frequency": frequency}
+
+    def piece(series_id: str) -> Piece:
+        added = {
+            "series_id": series_id,
+            "units": given.get("units", "lin"),
+            "frequency": frequency or "",
+            "aggregation_method": given.get("aggregation_method", "avg") if frequency else "",
+        }
+
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = fred.FredClient(key, transport=send, limiter=limiter)
+            return _with(added, _without(_FRED_TODAY, client.observations(series_id, **options)))
+
+        return Piece({"series_id": series_id, **options}, fetch)
+
+    return [piece(name) for name in _unique(series_ids)]
+
+
+def _fred_series(text: str, max_rows: int | None = None) -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = fred.FredClient(key, transport=send, limiter=limiter)
+        return _without(_FRED_TODAY, client.search(text, max_rows=max_rows))
+
+    return [Piece({"text": text, "max_rows": max_rows}, fetch)]
+
+
+_MAX_ROWS = Condition("max_rows", "받을 행의 최대 수", 100, number=True)
+
+_FRED = (
+    Collection(
+        Dataset(
+            "fred_observation",
+            fred.SERVICE,
+            ("series_id", "units", "frequency", "aggregation_method", "date"),
+        ),
+        "시계열의 관측값",
+        (
+            Condition(
+                "series_ids",
+                "시계열 ID",
+                ("GDP", "UNRATE"),
+                required=True,
+                many=True,
+            ),
+            Condition("start", "시작일", "2020-01-01", pattern=_DASHED_DAY),
+            Condition("end", "마지막 날", "2024-12-31", pattern=_DASHED_DAY),
+            Condition("units", "단위 변환", "pc1", choices=tuple(sorted(fred.UNITS))),
+            Condition("frequency", "낮출 주기", "a", choices=tuple(sorted(fred.FREQUENCIES))),
+            Condition(
+                "aggregation_method",
+                "주기를 낮추는 방법. frequency와 함께 준다",
+                "avg",
+                choices=tuple(sorted(fred.AGGREGATION_METHODS)),
+            ),
+        ),
+        _fred_observation,
+    ),
+    Collection(
+        Dataset("fred_series", fred.SERVICE, ("id",)),
+        "검색으로 찾은 시계열 목록",
+        (Condition("text", "검색어", "gross domestic product", required=True), _MAX_ROWS),
+        _fred_series,
+    ),
+)
+
+
+# KOSIS
+
+_KOSIS_CLASSES = tuple(f"C{level}" for level in range(1, kosis.MAX_OBJECT_LEVELS + 2))
+
+
+def _kosis_statistic(
+    org_id: str,
+    tbl_id: str,
+    itm_ids: list[str],
+    obj_l1: list[str],
+    prd_se: str,
+    obj_ls: list[str] | None = None,
+    start: str | None = None,
+    end: str | None = None,
+    latest: int | None = None,
+    interval: int | None = None,
+) -> list[Piece]:
+    period = {"start": start, "end": end, "latest": latest, "interval": interval}
+
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = kosis.KosisClient(key, transport=send, limiter=limiter)
+        rows = client.statistics_data(
+            org_id,
+            tbl_id,
+            itm_id=itm_ids,
+            obj_l1=obj_l1,
+            obj_ls=obj_ls or (),
+            prd_se=prd_se,
+            start=start,
+            end=end,
+            latest=latest,
+            interval=interval,
+        )
+        return _filled(_KOSIS_CLASSES, rows)
+
+    conditions = {
+        "org_id": org_id,
+        "tbl_id": tbl_id,
+        "itm_ids": itm_ids,
+        "obj_l1": obj_l1,
+        "obj_ls": obj_ls or [],
+        "prd_se": prd_se,
+    }
+    given = {name: value for name, value in period.items() if value is not None}
+    return [Piece({**conditions, **given}, fetch)]
+
+
+def _kosis_search(keyword: str, page: int = 1, result_count: int = 100) -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = kosis.KosisClient(key, transport=send, limiter=limiter)
+        rows = client.search(keyword, start_count=page, result_count=result_count)
+        # 검색어와 검색 결과의 수는 통계표가 아니라 검색에 딸린 값이다.
+        return _without(("QUERY", "STAT_DB_CNT"), rows)
+
+    return [Piece({"keyword": keyword, "page": page, "result_count": result_count}, fetch)]
+
+
+def _kosis_list(vw_cd: str, parent_list_id: str = "") -> list[Piece]:
+    # 응답의 VW_CD와 겹치지 않는 칸 이름을 쓴다. SQLite는 열 이름의 대소문자를 가리지 않는다.
+    added = {"view": vw_cd, "parent": parent_list_id}
+
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = kosis.KosisClient(key, transport=send, limiter=limiter)
+        return _with(added, client.statistics_list(vw_cd, parent_list_id))
+
+    return [Piece({"vw_cd": vw_cd, "parent_list_id": parent_list_id}, fetch)]
+
+
+_KOSIS = (
+    Collection(
+        Dataset(
+            "kosis_statistic",
+            kosis.SERVICE,
+            ("ORG_ID", "TBL_ID", "PRD_SE", "PRD_DE", "ITM_ID", *_KOSIS_CLASSES),
+            unique=False,
+        ),
+        "통계표의 값",
+        (
+            Condition("org_id", "기관코드(kosis_search에서 찾음)", "101", required=True),
+            Condition("tbl_id", "통계표ID(kosis_search에서 찾음)", "DT_1IN1502", required=True),
+            Condition("itm_ids", "항목 코드(ALL은 전체)", ("T100",), required=True, many=True),
+            Condition("obj_l1", "분류1 코드(ALL은 전체)", ("00",), required=True, many=True),
+            Condition(
+                "prd_se",
+                "수록주기(D 일, M 월, Q 분기, H·S 반기, Y 년, F 다년, IR 부정기)",
+                "Y",
+                required=True,
+                choices=kosis.PERIODS,
+            ),
+            Condition("obj_ls", "분류2부터 분류8까지의 코드", ("0", "0"), many=True),
+            Condition("start", "시작 시점. end와 함께 준다", "2020", pattern=r"\d{4,8}"),
+            Condition("end", "끝 시점", "2024", pattern=r"\d{4,8}"),
+            Condition("latest", "최근 시점의 수. start, end 대신 준다", 3, number=True),
+            Condition("interval", "시점 사이의 간격", 1, number=True),
+        ),
+        _kosis_statistic,
+    ),
+    Collection(
+        Dataset("kosis_search", kosis.SERVICE, ("ORG_ID", "TBL_ID"), unique=False),
+        "검색으로 찾은 통계표 목록",
+        (
+            Condition("keyword", "검색어", "인구", required=True),
+            Condition("page", "결과의 쪽 번호(기본 1)", 1, number=True),
+            Condition("result_count", "한 쪽의 결과 수(기본 100)", 100, number=True),
+        ),
+        _kosis_search,
+    ),
+    Collection(
+        Dataset("kosis_list", kosis.SERVICE, ("view", "parent"), unique=False),
+        "통계목록의 한 단계",
+        (
+            Condition("vw_cd", "서비스뷰 코드", "MT_ZTITLE", required=True),
+            Condition("parent_list_id", "윗 목록의 ID. 없으면 맨 위", "A"),
+        ),
+        _kosis_list,
+    ),
+)
+
+
+# KRX
+
+
+def _krx(api_id: str, start: str, end: str | None = None) -> list[Piece]:
+    """토·일을 뺀 하루마다 한 조각이다."""
+
+    def piece(day: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = krx.KrxClient(key, transport=send, limiter=limiter)
+            return _with({"date": day}, client.daily(api_id, day))
+
+        return Piece({"date": day}, fetch)
+
+    days = krx.weekdays(start, end or start)
+    if not days:
+        raise ValueError("받을 날이 없습니다. 토요일과 일요일은 받지 않습니다.")
+    return [piece(day) for day in days]
+
+
+_KRX = tuple(
+    Collection(
+        Dataset(f"krx_{api_id.replace('/', '_')}", krx.SERVICE, ("date",), unique=False),
+        title,
+        (
+            Condition("start", "첫날", "20241202", required=True, pattern=_DAY),
+            Condition(
+                "end",
+                f"마지막 날(최대 {krx.MAX_DAYS}일). 없으면 하루",
+                "20241206",
+                pattern=_DAY,
+            ),
+        ),
+        partial(_krx, api_id),
+    )
+    for api_id, title in krx.APIS.items()
+)
+
+
+# 국가법령정보
+
+
+def _law(
+    target: str,
+    query: str | None = None,
+    search_scope: int | None = None,
+    sort: str | None = None,
+    filters: list[str] | None = None,
+    max_rows: int | None = None,
+) -> list[Piece]:
+    extra = dict(_pair(item) for item in filters or [])
+
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = law_go_kr.LawClient(key, transport=send, limiter=limiter)
+        rows = client.search(
+            target,
+            query=query,
+            search_scope=search_scope,
+            sort=sort,
+            max_rows=max_rows,
+            filters=extra,
+        )
+        # `id`는 검색 결과 안의 차례다.
+        return _without(("id",), rows)
+
+    given = {
+        "query": query,
+        "search_scope": search_scope,
+        "sort": sort,
+        "filters": filters,
+        "max_rows": max_rows,
+    }
+    return [Piece({name: value for name, value in given.items() if value is not None}, fetch)]
+
+
+def _pair(item: str) -> tuple[str, str]:
+    """`이름=값`을 나눈다."""
+    name, separator, value = item.partition("=")
+    if not separator:
+        raise ValueError("filters: 이름=값 모양이어야 합니다.")
+    return name.strip(), value
+
+
+#: 대상마다 (목록의 이름, 행 하나를 가리키는 번호의 칸).
+_LAW_TARGETS = {
+    "law": ("법령 목록", "법령일련번호"),
+    "prec": ("판례 목록", "판례일련번호"),
+    "admrul": ("행정규칙 목록", "행정규칙일련번호"),
+    "ordin": ("자치법규 목록", "자치법규일련번호"),
+    "expc": ("법령해석례 목록", "법령해석례일련번호"),
+}
+_LAW = tuple(
+    Collection(
+        Dataset(f"law_{target}", law_go_kr.SERVICE, (number,), unique=False),
+        title,
+        (
+            Condition("query", "검색어", "자동차"),
+            Condition("search_scope", "검색 범위(1 이름, 2 본문)", 1, number=True),
+            Condition("sort", "정렬(ddes 날짜 내림차순 등)", "ddes"),
+            Condition("filters", "대상마다 있는 추가 조건(이름=값)", ("org=1613000",), many=True),
+            _MAX_ROWS,
+        ),
+        partial(_law, target),
+    )
+    for target, (title, number) in _LAW_TARGETS.items()
+)
+
+
+# OpenDART
+
+_CORP_CODE = r"\d{8}"
+
+
+def _dart_corp_code() -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        return [*opendart.OpenDartClient(key, transport=send, limiter=limiter).corp_codes()]
+
+    return [Piece({}, fetch)]
+
+
+def _dart_company(corp_codes: list[str]) -> list[Piece]:
+    """회사마다 한 조각이다."""
+
+    def piece(corp_code: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
+            company = client.company(corp_code)
+            return _with({"corp_code": corp_code}, [company]) if company else []
+
+        return Piece({"corp_code": corp_code}, fetch)
+
+    return [piece(code) for code in _unique(corp_codes)]
+
+
+def _dart_disclosure(
+    corp_code: str | None = None,
+    bgn_de: str | None = None,
+    end_de: str | None = None,
+    pblntf_ty: str | None = None,
+) -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
+        return client.disclosures(
+            corp_code=corp_code, bgn_de=bgn_de, end_de=end_de, pblntf_ty=pblntf_ty
+        )
+
+    given = {"corp_code": corp_code, "bgn_de": bgn_de, "end_de": end_de, "pblntf_ty": pblntf_ty}
+    return [Piece({name: value for name, value in given.items() if value is not None}, fetch)]
+
+
+def _dart_statement(
+    corp_codes: list[str],
+    bsns_years: list[str],
+    reprt_code: str = opendart.DEFAULT_REPORT_CODE,
+    fs_div: str = "CFS",
+) -> list[Piece]:
+    """회사와 사업연도마다 한 조각이다."""
+
+    def piece(corp_code: str, bsns_year: str) -> Piece:
+        added = {
+            "corp_code": corp_code,
+            "bsns_year": bsns_year,
+            "reprt_code": reprt_code,
+            "fs_div": fs_div,
+        }
+
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
+            rows = client.financial_statements(corp_code, bsns_year, reprt_code, fs_div)
+            return _with(added, rows)
+
+        return Piece(added, fetch)
+
+    return [piece(code, year) for code in _unique(corp_codes) for year in _unique(bsns_years)]
+
+
+_CORP_CODES = Condition(
+    "corp_codes",
+    "고유번호 8자리(opendart_corp_code에서 찾음)",
+    ("00126380",),
+    required=True,
+    many=True,
+    pattern=_CORP_CODE,
+)
+
+_OPENDART = (
+    Collection(
+        Dataset("opendart_corp_code", opendart.SERVICE, ("corp_code",)),
+        "회사의 고유번호 목록",
+        (),
+        _dart_corp_code,
+    ),
+    Collection(
+        Dataset("opendart_company", opendart.SERVICE, ("corp_code",)),
+        "기업 개황",
+        (_CORP_CODES,),
+        _dart_company,
+    ),
+    Collection(
+        Dataset("opendart_disclosure", opendart.SERVICE, ("rcept_no", "corp_code")),
+        "공시 목록",
+        (
+            Condition("corp_code", "고유번호 8자리", "00126380", pattern=_CORP_CODE),
+            Condition("bgn_de", "접수 시작일", "20240101", pattern=_DAY),
+            Condition("end_de", "접수 마지막 날", "20241231", pattern=_DAY),
+            Condition("pblntf_ty", "공시 유형(A 정기공시 등)", "A", pattern="[A-J]"),
+        ),
+        _dart_disclosure,
+    ),
+    Collection(
+        Dataset(
+            "opendart_financial_statement",
+            opendart.SERVICE,
+            ("corp_code", "bsns_year", "reprt_code", "fs_div"),
+            unique=False,
+        ),
+        "전체 재무제표",
+        (
+            _CORP_CODES,
+            Condition(
+                "bsns_years",
+                "사업연도",
+                ("2023", "2024"),
+                required=True,
+                many=True,
+                pattern=_YEAR,
+            ),
+            Condition(
+                "reprt_code",
+                "보고서("
+                + ", ".join(f"{code} {title}" for code, title in opendart.REPORT_CODES.items())
+                + "). 기본은 사업보고서",
+                opendart.DEFAULT_REPORT_CODE,
+                choices=tuple(opendart.REPORT_CODES),
+            ),
+            Condition("fs_div", "CFS 연결(기본), OFS 개별", "CFS", choices=opendart.FS_DIVISIONS),
+        ),
+        _dart_statement,
+    ),
+)
+
+
+# 세계은행
+
+
+def _worldbank_data(**given: Any) -> list[Piece]:
+    return [*worldbank_data(**given).pieces]
+
+
+def _worldbank_indicator(source: int | None = None, max_rows: int | None = None) -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, _key: str) -> _Rows:
+        client = worldbank.WorldBankClient(transport=send, limiter=limiter)
+        return client.indicators(source=source, max_rows=max_rows)
+
+    return [Piece({"source": source, "max_rows": max_rows}, fetch)]
+
+
+def _worldbank_country() -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, _key: str) -> _Rows:
+        return worldbank.WorldBankClient(transport=send, limiter=limiter).countries()
+
+    return [Piece({}, fetch)]
+
+
+_WORLDBANK = (
+    Collection(
+        WORLDBANK_DATA,
+        "나라별 지표 값",
+        (
+            Condition(
+                "indicators",
+                "지표 코드(worldbank_indicator에서 찾음)",
+                ("SP.POP.TOTL",),
+                required=True,
+                many=True,
+            ),
+            Condition("countries", "나라 코드. 없으면 모든 나라", ("KOR", "USA"), many=True),
+            Condition("date", "기간(2024, 2015:2024, 2024M01, 2024Q1)", "2015:2024"),
+            Condition("mrv", "최근 시점의 수. date 대신 준다", 5, number=True),
+            Condition("mrnev", "값이 있는 최근 시점의 수. date 대신 준다", 1, number=True),
+            Condition("source", "출처 번호", 2, number=True),
+        ),
+        _worldbank_data,
+    ),
+    Collection(
+        Dataset("worldbank_indicator", worldbank.SERVICE, ("id",)),
+        "지표 목록",
+        (Condition("source", "출처 번호(2는 세계개발지표)", 2, number=True), _MAX_ROWS),
+        _worldbank_indicator,
+    ),
+    Collection(
+        Dataset("worldbank_country", worldbank.SERVICE, ("id",)),
+        "나라와 지역 묶음 목록",
+        (),
+        _worldbank_country,
+    ),
+)
+
+#: 데이터셋 이름으로 찾는 전체 목록.
+CATALOG: Mapping[str, Collection] = {
+    found.dataset.name: found
+    for service in (
+        _DATA_GO_KR,
+        _ECOS,
+        _FINLIFE,
+        _FRED,
+        _KOSIS,
+        _KRX,
+        _LAW,
+        _OPENDART,
+        _WORLDBANK,
+    )
+    for found in service
+}

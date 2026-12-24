@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections import defaultdict
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -32,7 +33,7 @@ _SCHEMA = (
     "conditions TEXT NOT NULL, collected_at TEXT NOT NULL, received INTEGER NOT NULL, "
     "added INTEGER NOT NULL, changed INTEGER NOT NULL, unchanged INTEGER NOT NULL, "
     "PRIMARY KEY (run_id, piece_no))",
-    # 새 값으로 바뀐 행의 옛 값(`row`는 JSON)과, 옛 값과 새 값을 넣은 조각.
+    # 새 값으로 바뀌거나 사라진 행의 옛 값(`row`는 JSON)과, 그 행을 넣은 조각과 바꾼 조각.
     "CREATE TABLE IF NOT EXISTS replaced_rows (dataset TEXT NOT NULL, row TEXT NOT NULL, "
     "run_id TEXT NOT NULL, piece_no INTEGER NOT NULL, "
     "replaced_by_run_id TEXT NOT NULL, replaced_by_piece_no INTEGER NOT NULL)",
@@ -47,12 +48,16 @@ class LoadError(CollectError):
 
 @dataclass(frozen=True)
 class Loaded:
-    """받은 행의 수와, 그 가운데 새로 더한 것, 값을 바꾼 것, 이미 같은 값이 있던 것의 수."""
+    """받은 행의 수와, 그 가운데 새로 더한 것, 값을 바꾼 것, 이미 같은 값이 있던 것의 수.
+
+    `removed`는 묶음을 다시 받았을 때 그 안에서 사라진 행의 수다. 받은 행에는 들지 않는다.
+    """
 
     received: int = 0
     added: int = 0
     changed: int = 0
     unchanged: int = 0
+    removed: int = 0
 
     def __add__(self, other: Loaded) -> Loaded:
         """두 결과의 수를 더한다."""
@@ -61,14 +66,29 @@ class Loaded:
             self.added + other.added,
             self.changed + other.changed,
             self.unchanged + other.unchanged,
+            self.removed + other.removed,
         )
+
+
+@dataclass(frozen=True)
+class RunRecord:
+    """저장소에 남은 수집 하나. `loaded`는 끝난 조각의 합이고, 사라진 행의 수는 담지 않는다."""
+
+    run_id: str
+    dataset: str
+    conditions: dict[str, Any]
+    piece_count: int
+    pieces_done: int
+    started_at: str
+    loaded: Loaded
 
 
 class DataStore:
     """이 PC의 저장소. 데이터셋마다 표가 하나씩 있다.
 
-    값은 모두 글자로 저장하고 없는 값은 `NULL`이다. 열쇠가 같은 행은 한 번만 들어가며, 다시
-    받은 값이 다르면 새 값으로 바꾸고 옛 값은 `replaced_rows` 표에 남긴다.
+    값은 모두 글자로 저장하고 없는 값은 `NULL`이다. 같은 행은 한 번만 들어가며, 다시 받은 값이
+    다르면 새 값으로 바꾸고 옛 값은 `replaced_rows` 표에 남긴다. 무엇이 같은 행인지는
+    데이터셋의 열쇠가 정한다.
     """
 
     def __init__(self, path: Path | None = None) -> None:
@@ -105,7 +125,8 @@ class DataStore:
             loaded = Loaded(len(rows), unchanged=len(rows) - len(cells))
             if cells:
                 columns = _prepare_table(db, dataset, cells)
-                loaded += _upsert(db, dataset, columns, cells, (run_id, piece_no))
+                store = _upsert if dataset.unique else _replace_groups
+                loaded += store(db, dataset, columns, cells, (run_id, piece_no))
             db.execute(
                 "INSERT INTO pieces VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 (
@@ -123,21 +144,46 @@ class DataStore:
 
     def export_csv(self, dataset: Dataset, path: Path) -> Path:
         """저장한 데이터셋을 열쇠 차례로 늘어놓아 CSV로 내보내고 경로를 돌려준다."""
+        return write_rows_csv(self.rows(dataset), path)
+
+    def rows(self, dataset: Dataset, limit: int | None = None) -> list[_Cells]:
+        """저장한 행을 열쇠 차례로 앞에서부터 `limit`개 읽는다. 데이터가 없으면 `LoadError`."""
         with self._errors("저장소를 읽지"):
-            rows = self._read(dataset) if self.path.is_file() else []
+            rows = self._read(dataset, limit) if self.path.is_file() else []
         if not rows:
             raise LoadError(f"저장한 {dataset.name} 데이터가 없습니다.")
-        return write_rows_csv(rows, path)
+        return rows
 
-    def _read(self, dataset: Dataset) -> list[_Cells]:
-        """표의 모든 행을 열쇠 차례로 읽는다. 표가 없으면 빈 목록이다."""
+    def runs(self, limit: int) -> list[RunRecord]:
+        """마지막에 시작한 수집부터 `limit`개를 돌려준다."""
+        if not self.path.is_file():
+            return []
+        query = (
+            "SELECT r.run_id, r.dataset, r.conditions, r.piece_count, COUNT(p.piece_no), "
+            "r.started_at, TOTAL(p.received), TOTAL(p.added), TOTAL(p.changed), "
+            "TOTAL(p.unchanged) FROM runs r LEFT JOIN pieces p ON p.run_id = r.run_id "
+            "GROUP BY r.run_id ORDER BY r.started_at DESC, r.rowid DESC LIMIT ?"
+        )
+        with self._errors("저장소를 읽지"), closing(self._connect()) as db:
+            return [
+                RunRecord(
+                    run_id, name, json.loads(text), count, done, started, Loaded(*map(int, sums))
+                )
+                for run_id, name, text, count, done, started, *sums in db.execute(query, (limit,))
+            ]
+
+    def _read(self, dataset: Dataset, limit: int | None) -> list[_Cells]:
+        """표의 행을 열쇠 차례로 읽는다. 표가 없으면 빈 목록이다."""
         with closing(self._connect()) as db:
             columns = _data_columns(db, dataset)
             if not columns:
                 return []
-            order = _names(dataset.key)
-            query = f"SELECT {_names(columns)} FROM {_name(dataset.name)} ORDER BY {order}"
-            return [dict(zip(columns, row, strict=True)) for row in db.execute(query)]
+            query = (
+                f"SELECT {_names(columns)} FROM {_name(dataset.name)} "
+                f"ORDER BY {_names(dataset.key)}, _rowid_ LIMIT ?"
+            )
+            found = db.execute(query, (-1 if limit is None else limit,))
+            return [dict(zip(columns, row, strict=True)) for row in found]
 
     def _connect(self) -> sqlite3.Connection:
         """저장소 파일을 연다. 트랜잭션은 `_transaction`으로 직접 연다."""
@@ -163,12 +209,14 @@ class DataStore:
 
 
 def _checked_cells(dataset: Dataset, rows: Sequence[Mapping[str, Any]]) -> list[_Cells]:
-    """값을 글자로 바꾸고 열쇠를 확인한다. 똑같이 겹친 행은 하나만 남긴다.
+    """값을 글자로 바꾸고 열쇠를 확인한다.
 
-    열쇠 칸이 비었거나, 열쇠가 같은데 값이 다른 행이 있으면 `LoadError`다. 그대로 넣으면 행이
-    두 번 들어가거나 사라지기 때문이다.
+    열쇠 칸이 비었으면 `LoadError`다. 행마다 열쇠가 다른 데이터셋이면 똑같이 겹친 행은 하나만
+    남기고, 열쇠가 같은데 값이 다른 행이 있으면 `LoadError`다. 그대로 넣으면 행이 두 번
+    들어가거나 사라지기 때문이다. 묶음으로 바꾸는 데이터셋이면 겹친 행도 모두 남긴다.
     """
     found: dict[tuple[str | None, ...], _Cells] = {}
+    every: list[_Cells] = []
     for row in rows:
         cells = {name: _text(value) for name, value in row.items()}
         key = tuple(cells.get(name) for name in dataset.key)
@@ -176,9 +224,11 @@ def _checked_cells(dataset: Dataset, rows: Sequence[Mapping[str, Any]]) -> list[
             raise LoadError(
                 f"{dataset.name}: 받은 행에 열쇠 칸({', '.join(dataset.key)})이 없습니다."
             )
-        if found.setdefault(key, cells) != cells:
+        if not dataset.unique:
+            every.append(cells)
+        elif found.setdefault(key, cells) != cells:
             raise LoadError(f"{dataset.name}: 열쇠가 같은데 값이 다른 행을 받았습니다: {key}")
-    return list(found.values())
+    return list(found.values()) if dataset.unique else every
 
 
 def _prepare_table(db: sqlite3.Connection, dataset: Dataset, rows: Sequence[_Cells]) -> list[str]:
@@ -189,8 +239,12 @@ def _prepare_table(db: sqlite3.Connection, dataset: Dataset, rows: Sequence[_Cel
         parts = [f"{_name(name)} TEXT NOT NULL" for name in dataset.key]
         parts += [f"{_name(name)} TEXT" for name in received if name not in dataset.key]
         parts += [f"{_ORIGIN[0]} TEXT NOT NULL", f"{_ORIGIN[1]} INTEGER NOT NULL"]
-        parts.append(f"PRIMARY KEY ({_names(dataset.key)})")
+        if dataset.unique:
+            parts.append(f"PRIMARY KEY ({_names(dataset.key)})")
         db.execute(f"CREATE TABLE {_name(dataset.name)} ({', '.join(parts)})")
+        if not dataset.unique:
+            index = _name(f"{dataset.name}__key")
+            db.execute(f"CREATE INDEX {index} ON {_name(dataset.name)} ({_names(dataset.key)})")
     else:
         for name in received:
             if name not in columns:
@@ -221,14 +275,72 @@ def _upsert(
             db.execute(insert, (*values, *origin))
             added += 1
         elif saved[: len(columns)] != values:
-            old = dict(zip(columns, saved, strict=False))
-            db.execute(
-                "INSERT INTO replaced_rows VALUES (?, ?, ?, ?, ?, ?)",
-                (dataset.name, _json(old), *saved[len(columns) :], *origin),
-            )
+            _keep_old(db, dataset, columns, saved, origin)
             db.execute(update, (*values, *origin, *key))
             changed += 1
     return Loaded(added=added, changed=changed, unchanged=len(rows) - added - changed)
+
+
+def _replace_groups(
+    db: sqlite3.Connection,
+    dataset: Dataset,
+    columns: Sequence[str],
+    rows: Sequence[_Cells],
+    origin: tuple[str, int],
+) -> Loaded:
+    """열쇠가 같은 행의 묶음마다, 받은 행에 없는 옛 행은 빼고 새 행은 더한다.
+
+    똑같은 행이 여러 개면 개수까지 맞춘다. 묶음 안에서 새 행과 빠진 행이 짝을 이루는 만큼은
+    바뀐 것으로 센다.
+    """
+    table = _name(dataset.name)
+    where = " AND ".join(f"{_name(name)} = ?" for name in dataset.key)
+    every = [*columns, *_ORIGIN]
+    select = f"SELECT {_names(every)}, _rowid_ FROM {table} WHERE {where} ORDER BY _rowid_"
+    insert = f"INSERT INTO {table} ({_names(every)}) VALUES ({', '.join('?' * len(every))})"
+    groups: dict[tuple[str | None, ...], list[tuple[str | None, ...]]] = defaultdict(list)
+    for row in rows:
+        key = tuple(row[name] for name in dataset.key)
+        groups[key].append(tuple(row.get(name) for name in columns))
+    total = Loaded()
+    for key, received in groups.items():
+        saved: dict[tuple[str | None, ...], list[tuple[Any, ...]]] = defaultdict(list)
+        for old in db.execute(select, key).fetchall():
+            saved[old[: len(columns)]].append(old)
+        new = []
+        for values in received:
+            if saved[values]:
+                saved[values].pop()
+            else:
+                new.append(values)
+        gone = [old for left in saved.values() for old in left]
+        for old in gone:
+            _keep_old(db, dataset, columns, old[:-1], origin)
+            db.execute(f"DELETE FROM {table} WHERE _rowid_ = ?", (old[-1],))
+        db.executemany(insert, [(*values, *origin) for values in new])
+        changed = min(len(new), len(gone))
+        total += Loaded(
+            added=len(new) - changed,
+            changed=changed,
+            unchanged=len(received) - len(new),
+            removed=len(gone) - changed,
+        )
+    return total
+
+
+def _keep_old(
+    db: sqlite3.Connection,
+    dataset: Dataset,
+    columns: Sequence[str],
+    saved: Sequence[Any],
+    origin: tuple[str, int],
+) -> None:
+    """바꾸거나 뺄 행(데이터 칸 뒤에 그 행을 넣은 조각이 붙은 것)을 `replaced_rows`에 남긴다."""
+    old = dict(zip(columns, saved, strict=False))
+    db.execute(
+        "INSERT INTO replaced_rows VALUES (?, ?, ?, ?, ?, ?)",
+        (dataset.name, _json(old), *saved[len(columns) :], *origin),
+    )
 
 
 def _data_columns(db: sqlite3.Connection, dataset: Dataset) -> list[str]:

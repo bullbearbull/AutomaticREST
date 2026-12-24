@@ -20,7 +20,7 @@ from typing import Any
 
 import pytest
 
-from automaticrest import audit, outbound
+from automaticrest import files, outbound
 from automaticrest.audit import (
     AuditLog,
     AuditLogError,
@@ -357,7 +357,7 @@ def test_nothing_is_sent_when_the_mark_cannot_be_written(
     mark_path: Path, monkeypatch: pytest.MonkeyPatch, use_opener: Callable[[_Opener], _Opener]
 ) -> None:
     _enable()
-    monkeypatch.setattr(audit, "_REPLACE_DELAYS", ())
+    monkeypatch.setattr(files, "_REPLACE_DELAYS", ())
     mark_path.unlink()
     mark_path.mkdir()
     opener = use_opener(_Opener())
@@ -410,7 +410,7 @@ def test_a_file_that_is_briefly_in_use_is_replaced_later(
             raise failures.pop()
         replace(source, target)
 
-    monkeypatch.setattr(audit, "_REPLACE_DELAYS", (0.0, 0.0, 0.0))
+    monkeypatch.setattr(files, "_REPLACE_DELAYS", (0.0, 0.0, 0.0))
     monkeypatch.setattr(os, "replace", busy)
     _fill(1)
     assert json.loads(mark_path.read_text(encoding="utf-8"))["seq"] == 1
