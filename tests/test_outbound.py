@@ -36,6 +36,7 @@ from automaticrest.collect.presets.kosis import KosisClient
 from automaticrest.collect.presets.krx import KrxClient
 from automaticrest.collect.presets.law_go_kr import LawClient
 from automaticrest.collect.presets.opendart import OpenDartClient
+from automaticrest.collect.presets.sec import SecClient
 from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.limits import LimitStore, RequestLimitReached
@@ -69,6 +70,9 @@ REQUESTS: dict[str, Callable[[Outbound | None, RateLimiter], object]] = {
     "opendart": lambda out, limiter: OpenDartClient(
         TEST_KEY, transport=out, limiter=limiter
     ).company("00126380"),
+    "sec": lambda out, limiter: SecClient(
+        f"{TEST_KEY}@example.com", transport=out, limiter=limiter
+    ).company("320193"),
     "worldbank": lambda out, limiter: WorldBankClient(transport=out, limiter=limiter).countries(),
 }
 

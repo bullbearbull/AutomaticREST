@@ -99,8 +99,9 @@ class KeyStore:
         found = self.find(name)
         if found is None:
             raise MissingApiKeyError(
-                f"{connection.title} API 키가 없습니다. 터미널에서 automaticrest key set {name} "
-                f"명령으로 넣거나 {connection.key_env} 환경 변수를 설정하세요."
+                f"{connection.title} {connection.key_label}가 없습니다. 터미널에서 "
+                f"automaticrest key set {name} 명령으로 넣거나 {connection.key_env} 환경 변수를 "
+                "설정하세요."
             )
         return found.key.secret
 
@@ -134,7 +135,7 @@ class KeyStore:
 def _unreadable(connection: Connection, reason: str) -> KeyStoreError:
     """읽지 못한 키 파일의 오류. 다시 넣는 방법을 알려 준다."""
     return KeyStoreError(
-        f"보관한 {connection.title} API 키를 읽지 못했습니다({reason}). "
+        f"보관한 {connection.title} {connection.key_label}를 읽지 못했습니다({reason}). "
         f"automaticrest key remove {connection.name} 명령으로 지운 뒤 다시 넣어 주세요."
     )
 
@@ -145,7 +146,7 @@ def _checked(connection: Connection, value: str) -> ApiKey:
         raise ValueError(f"{connection.title} 연결에는 API 키가 필요 없습니다.")
     token = value.strip()
     if _KEY.fullmatch(token) is None:
-        raise ValueError("API 키는 빈칸 없는 영문, 숫자, 기호여야 합니다.")
+        raise ValueError(f"{connection.key_label}는 빈칸 없는 영문, 숫자, 기호여야 합니다.")
     connection.client(token)
     return ApiKey(token)
 

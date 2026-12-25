@@ -9,17 +9,18 @@ import datetime
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any
 
 from automaticrest.collect.client import (
     ApiError,
     ApiKey,
+    HeaderTransport,
     RateLimiter,
     decode_json_object,
+    header_transport,
     mask_secret_in_rows,
     masked_errors,
     resolve_api_key,
-    urllib_transport,
     write_rows_csv,
 )
 
@@ -80,19 +81,6 @@ APIS: Mapping[str, str] = {
     "esg/sri_bond_info": "사회책임투자채권 정보",
     "esg/esg_index_info": "ESG 지수",
 }
-
-
-class HeaderTransport(Protocol):
-    """주소·타임아웃·헤더를 받아 (HTTP 상태 코드, 본문)을 돌려주는 함수 꼴."""
-
-    def __call__(self, url: str, timeout: float, headers: Mapping[str, str]) -> tuple[int, bytes]:
-        """요청을 보내고 상태 코드와 본문을 돌려준다."""
-        ...
-
-
-def header_transport(url: str, timeout: float, headers: Mapping[str, str]) -> tuple[int, bytes]:
-    """공통 전송 함수에 요청 헤더를 실어 보낸다."""
-    return urllib_transport(url, timeout, headers=headers)
 
 
 class KrxClient:

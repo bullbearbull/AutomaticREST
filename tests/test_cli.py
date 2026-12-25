@@ -33,6 +33,7 @@ from tests.conftest import FakeTime
 from tests.fake_apis import FakeApis
 
 KEY = "abcdefghij0123456789abcdefghij01"
+CONTACT = "someone@example.com"
 #: 키 없이 모을 수 있는 수집.
 POPULATION = ["collect", "worldbank_data", "--indicators", "SP.POP.TOTL"]
 
@@ -194,7 +195,7 @@ def test_enable_reports_a_log_that_cannot_be_written(
 
 @pytest.fixture
 def apis(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
-    """아홉 서비스의 대역을 출구에 끼우고, 환경 변수의 키를 지운다."""
+    """열 서비스의 대역을 출구에 끼우고, 환경 변수의 키를 지운다."""
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("테스트에서 네트워크를 쓰려 했습니다.")
@@ -256,6 +257,22 @@ def test_the_law_key_is_hidden_completely(
             "masked": "****",
         }
     ]
+
+
+def test_the_sec_contact_is_called_a_contact(
+    apis: FakeApis, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _type_key(monkeypatch, CONTACT)
+    assert main(["key", "set", "sec"]) == 0
+    shown = capsys.readouterr().out
+    assert "이메일을 요청마다 SEC에 보냅니다" in shown
+    assert "미국 SEC EDGAR 연락처를 보관했습니다: ****\n" in shown
+    _type_key(monkeypatch, KEY)
+    assert main(["key", "set", "sec"]) == 2
+    assert "연락처는" in capsys.readouterr().err
+    assert KeyStore().require("sec") == CONTACT
+    assert main(["key", "remove", "sec"]) == 0
+    assert "미국 SEC EDGAR 연락처를 지웠습니다" in capsys.readouterr().out
 
 
 def test_key_set_says_that_the_environment_comes_first(
@@ -333,7 +350,7 @@ def test_the_example_of_a_description_can_be_run(
     assert found["terms"] == connection.terms
     ConnectionStore().enable(connection.name)
     if connection.key_env is not None:
-        KeyStore().save(connection.name, KEY)
+        KeyStore().save(connection.name, CONTACT if connection.name == "sec" else KEY)
     assert main(shlex.split(found["example"])[1:]) == 0
 
 

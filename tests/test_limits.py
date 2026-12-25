@@ -50,6 +50,7 @@ def test_the_limits_of_every_connection() -> None:
         "krx": Limits(second=1, day=10_000, korean_day=True),
         "law": Limits(second=1),
         "opendart": Limits(second=1, minute=1_000, day=20_000),
+        "sec": Limits(second=10),
         "worldbank": Limits(second=1),
     }
 

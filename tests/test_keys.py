@@ -16,6 +16,7 @@ from automaticrest.keys import KeyStore, KeyStoreError
 
 KEY = "abcdefghij0123456789abcdefghij01"
 OTHER = "zyxwvutsrq9876543210zyxwvutsrq98"
+CONTACT = "someone@example.com"
 WITH_KEY = [name for name, found in CONNECTIONS.items() if found.key_env is not None]
 
 
@@ -38,12 +39,13 @@ def test_every_service_but_the_world_bank_needs_a_key() -> None:
 
 @pytest.mark.parametrize("name", WITH_KEY)
 def test_a_saved_key_is_found_by_the_next_run(name: str, fresh_home: Path) -> None:
+    key = CONTACT if name == "sec" else KEY
     assert KeyStore().find(name) is None
-    KeyStore().save(name, f"  {KEY}\n")
+    KeyStore().save(name, f"  {key}\n")
     found = KeyStore().find(name)
     assert found is not None
-    assert (found.key.secret, found.source) == (KEY, "saved")
-    assert KeyStore().require(name) == KEY
+    assert (found.key.secret, found.source) == (key, "saved")
+    assert KeyStore().require(name) == key
     assert [path.name for path in (fresh_home / "config" / "keys").iterdir()] == [f"{name}.key"]
 
 
@@ -78,6 +80,9 @@ def test_a_missing_key_tells_how_to_add_it() -> None:
         KeyStore().require("kosis")
     assert "automaticrest key set kosis" in str(info.value)
     assert "AUTOMATICREST_KOSIS_API_KEY" in str(info.value)
+    with pytest.raises(MissingApiKeyError, match="연락처가 없습니다") as info:
+        KeyStore().require("sec")
+    assert "AUTOMATICREST_SEC_CONTACT" in str(info.value)
 
 
 def test_the_world_bank_needs_no_key(fresh_home: Path) -> None:
@@ -98,6 +103,9 @@ def test_a_wrong_key_does_not_replace_the_saved_one(value: str) -> None:
 def test_the_preset_checks_the_shape_of_the_key() -> None:
     with pytest.raises(ValueError, match="32"):
         KeyStore().save("fred", "short-key")
+    with pytest.raises(ValueError, match="이메일이어야") as info:
+        KeyStore().save("sec", KEY)
+    assert KEY not in str(info.value)
 
 
 def test_setting_and_removing_are_recorded() -> None:

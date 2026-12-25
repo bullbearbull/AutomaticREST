@@ -11,13 +11,14 @@ from typing import Any
 
 import pytest
 
+from automaticrest.collect import client as client_module
 from automaticrest.collect.client import (
     ApiConnectionError,
     ApiError,
+    HeaderTransport,
     MissingApiKeyError,
     RateLimiter,
 )
-from automaticrest.collect.presets import krx as krx_module
 from automaticrest.collect.presets.krx import (
     APIS,
     BASE_URL,
@@ -29,7 +30,6 @@ from automaticrest.collect.presets.krx import (
     ROW_KEY,
     SERVICE,
     UNAUTHORIZED_GUIDANCE,
-    HeaderTransport,
     KrxClient,
     collect_krx,
 )
@@ -154,7 +154,7 @@ def test_default_transport_sends_the_header_through_the_shared_transport(
         recorded["headers"] = kwargs.get("headers")
         return _json({ROW_KEY: []})
 
-    monkeypatch.setattr(krx_module, "urllib_transport", fake_transport)
+    monkeypatch.setattr(client_module, "urllib_transport", fake_transport)
     client = KrxClient(TEST_KEY, limiter=RateLimiter(0.0))
     client.daily(STOCK, "20240102")
     assert recorded["url"] == f"{BASE_URL}/{STOCK}?{DATE_PARAM}=20240102"
