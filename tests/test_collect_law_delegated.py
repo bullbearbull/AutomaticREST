@@ -41,6 +41,7 @@ FIELDS = (
     "위임규정제목",
     "조약일련번호",
     "조약제목",
+    "위임법령후보수",
     "출처",
 )
 
@@ -139,6 +140,22 @@ def test_a_law_and_a_rule_in_one_link_do_not_mix() -> None:
         ("", "가나다규칙"),
         ("가나다령", ""),
     ]
+
+
+def test_an_article_that_may_belong_to_several_laws_names_them_all() -> None:
+    several = {
+        "위임구분": ["시행규칙", "시행규칙"],
+        "위임법령일련번호": ["777", "888"],
+        "위임법령제목": ["가나다규칙", "라마바규칙"],
+        "위임법령조문정보": [{"위임법령조문번호": number} for number in ("5", "6", "7")],
+    }
+    one = {"위임구분": "시행령", "위임법령제목": "가나다령", "위임법령조문정보": {}}
+    rows = _client(FakeTransport(_answer(_unit("1", [several, one])))).links("001234")
+    assert [row["위임법령후보수"] for row in rows] == [2, 2, 2, 1]
+    assert [row["위임법령조문번호"] for row in rows[:3]] == ["5", "6", "7"]
+    assert {row["위임구분"] for row in rows[:3]} == {"시행규칙"}
+    assert {row["위임법령제목"] for row in rows[:3]} == {"가나다규칙 | 라마바규칙"}
+    assert {row["위임법령일련번호"] for row in rows[:3]} == {"777 | 888"}
 
 
 def test_no_links_and_missing_law() -> None:

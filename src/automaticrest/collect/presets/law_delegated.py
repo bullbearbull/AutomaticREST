@@ -58,6 +58,10 @@ LINK_FIELDS = (
     "조약일련번호",
     "조약제목",
 )
+#: 위임법령 칸에 든 법령의 수. 둘 이상이면 그 조문이 어느 법령의 것인지 응답으로는 알 수 없다.
+COUNT_FIELD = "위임법령후보수"
+#: 후보가 여럿일 때 제목과 번호를 잇는 글자. 제목과 번호의 차례는 같다.
+SEPARATOR = " | "
 #: 위임받은 쪽의 조문을 담는 칸의 끝 글자(`위임법령조문정보`, `위임행정규칙조문정보`).
 _PART_SUFFIX = "조문정보"
 _LAW_ID = re.compile(r"[0-9]{6}")
@@ -90,7 +94,11 @@ class LawDelegatedClient:
         return f"LawDelegatedClient(oc={MASK})"
 
     def links(self, law_id: str) -> list[dict[str, Any]]:
-        """법령의 위임 관계를 받은 순서대로 읽는다."""
+        """법령의 위임 관계를 받은 순서대로 읽는다.
+
+        한 조문이 여러 법령을 가리키면 서비스는 법령의 목록과 조문의 목록을 따로 주고 짝은
+        알려 주지 않는다. 그때는 후보 법령을 모두 적고 그 수를 `위임법령후보수`에 남긴다.
+        """
         identifier = _check_law_id(law_id)
         with masked_errors(self._api_key.secret):
             params = {
@@ -129,7 +137,7 @@ def _links_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
         article = {name: _scalar(articles[0].get(name)) for name in ARTICLE_FIELDS}
         for entry in _objects(unit.get("위임정보")):
             for link in _links(entry):
-                blank = dict.fromkeys(LINK_FIELDS, "")
+                blank = {**dict.fromkeys(LINK_FIELDS, ""), COUNT_FIELD: 1}
                 rows.append({**shared, **article, **blank, **link, "출처": SOURCE})
     return rows
 
@@ -142,6 +150,10 @@ def _links(entry: dict[str, Any]) -> list[dict[str, Any]]:
         if name.endswith(_PART_SUFFIX):
             family = name.removesuffix(_PART_SUFFIX)
             parts.extend((family, part) for part in _objects(value))
+        elif isinstance(value, list):
+            texts = [str(_scalar(item)) for item in value]
+            own[name] = texts[0] if len(set(texts)) == 1 else SEPARATOR.join(texts)
+            own[COUNT_FIELD] = max(own.get(COUNT_FIELD, 1), len(texts))
         else:
             own[name] = _scalar(value)
     if not parts:

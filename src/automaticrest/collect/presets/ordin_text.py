@@ -71,6 +71,7 @@ PART_SOURCES = frozenset(
     ]
 )
 SOURCE = "법제처 국가법령정보센터"
+_PART_ORDER = {"부칙": 1, "별표": 2}
 _NUMBER = re.compile(r"[0-9]+\Z", re.ASCII)
 
 
@@ -94,7 +95,7 @@ class OrdinTextClient:
     def text(
         self, *, mst: str | int | None = None, id: str | int | None = None
     ) -> list[dict[str, Any]]:
-        """자치법규 하나의 글 부분을 순서대로 돌려준다. 개정문과 이유는 넣지 않는다."""
+        """자치법규 하나의 글을 조, 부칙, 별표의 차례로 돌려준다. 개정문과 이유는 넣지 않는다."""
         if (mst is None) == (id is None):
             raise ValueError("MST와 ID 중 하나만 주어야 합니다.")
         param, value = ("MST", mst) if mst is not None else ("ID", id)
@@ -171,7 +172,7 @@ def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
         raise ApiError(SERVICE, INVALID_RESPONSE, "응답에 자치법규 필드가 없습니다.", status=status)
     ordinance = next((item for item in objects if set(ORDINANCE_FIELDS).intersection(item)), {})
     base = _ordinance_row(ordinance)
-    rows: list[dict[str, Any]] = []
+    parts: list[dict[str, Any]] = []
     for item in objects:
         if ARTICLE_FIELDS.intersection(item):
             part = _article_row(item)
@@ -196,8 +197,10 @@ def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
         for name, value in item.items():
             if name not in base and name not in part and name not in PART_SOURCES | OMIT_FIELDS:
                 part[name] = _cell(value)
-        rows.append({**base, "순서": len(rows) + 1, **part, "출처": SOURCE})
-    return rows
+        parts.append(part)
+    # 부칙이 조보다 먼저 온다.
+    parts.sort(key=lambda part: _PART_ORDER.get(part["구분"], 0))
+    return [{**base, "순서": order, **part, "출처": SOURCE} for order, part in enumerate(parts, 1)]
 
 
 def _ordinance_row(ordinance: dict[str, Any]) -> dict[str, Any]:
@@ -217,11 +220,18 @@ def _article_row(item: dict[str, Any]) -> dict[str, Any]:
     """조문 또는 조 제목을 한 행으로 만든다."""
     return {
         "구분": "제목" if item.get("조문여부") == "N" else "조",
-        "번호": _cell(item.get("조문번호")),
+        "번호": _article_number(item.get("조문번호")),
         "가지번호": "",
         "제목": _text(item.get("조제목")),
         "내용": _text(item.get("조내용")),
     }
+
+
+def _article_number(value: object) -> object:
+    """조문번호를 읽는다. 같은 번호가 두 번 든 목록으로 오면 하나만 남긴다."""
+    if isinstance(value, list) and value and all(item == value[0] for item in value):
+        return _cell(value[0])
+    return _cell(value)
 
 
 def _cell(value: object) -> object:

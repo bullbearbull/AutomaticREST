@@ -106,6 +106,24 @@ def test_single_objects_replace_each_list() -> None:
     assert [row["하위구분"] for row in rows] == ["시행령", "시행규칙"]
 
 
+def test_a_rule_can_stand_right_beside_the_decree() -> None:
+    laws = [
+        _article("1", 시행령조문=_article("2", 법령명="가상법 시행령")),
+        _article("1", 시행규칙조문=_article("3", 법령명="가상법 시행규칙")),
+        _article("4", 시행령조문=_article("5"), 시행규칙조문=_article("6")),
+    ]
+    payload = {"LspttnThdCmpLawXService": _payload(laws)}
+    rows = _client(FakeTransport((200, _json(payload)))).links("001234")
+    assert [(row["법률조번호"], row["하위구분"], row["하위조번호"]) for row in rows] == [
+        ("1", "시행령", "2"),
+        ("1", "시행규칙", "3"),
+        ("4", "시행령", "5"),
+        ("4", "시행규칙", "6"),
+    ]
+    assert rows[1]["하위법령명"] == "가상법 시행규칙"
+    assert rows[3]["상위시행령조번호"] == ""
+
+
 def test_unknown_article_shape_is_invalid_response() -> None:
     with pytest.raises(ApiError) as exc:
         _client(FakeTransport((200, _json(_payload([{"unknown": "value"}]))))).links("001234")
@@ -148,7 +166,6 @@ def test_wrong_ids_stop_before_request(ids: Any, tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "law",
     [
-        _article("1", 시행규칙조문=_article("2")),
         _article("1", 시행령조문목록={"시행령조문": _article("2")}),
         _article("1", 시행령조문=_article("2", 시행규칙조문=_article("3"))),
     ],

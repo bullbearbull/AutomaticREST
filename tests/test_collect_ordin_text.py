@@ -101,6 +101,20 @@ def test_rows_keep_order_columns_and_original_numbers() -> None:
     }
 
 
+def test_articles_come_before_the_addenda_and_keep_one_number() -> None:
+    parts = [
+        {"부칙공포일자": "20260101", "부칙공포번호": "00031", "부칙내용": "부칙"},
+        {"조문번호": ["000100", "000100"], "조문여부": "Y", "조제목": "목적", "조내용": "본문"},
+        {"조문번호": ["000200", "000200"], "조문여부": "Y", "조제목": "정의", "조내용": "본문"},
+    ]
+    rows = _client(FakeTransport(_json(_payload(parts)))).text(id=1)
+    assert [(row["순서"], row["구분"], row["번호"]) for row in rows] == [
+        (1, "조", "000100"),
+        (2, "조", "000200"),
+        (3, "부칙", "00031"),
+    ]
+
+
 def test_id_works_and_a_single_object_is_one_part() -> None:
     transport = FakeTransport(
         _json(_payload({"조문번호": "1", "조문여부": "Y", "조내용": "본문"}, 자치법규종류="C9999"))

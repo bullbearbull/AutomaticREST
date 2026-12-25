@@ -182,9 +182,13 @@ def _rules(container: object) -> list[dict[str, Any]]:
 def _rows(basic: dict[str, Any], values: list[object]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
     for value in values:
-        law = _article(value, ("시행령조문", "시행규칙조문목록"))
+        law = _article(value, ("시행령조문", "시행규칙조문목록", "시행규칙조문"))
         decrees = [_article(item, ("시행규칙조문목록",)) for item in _items(law.get("시행령조문"))]
-        direct_rules = _rules(law.get("시행규칙조문목록"))
+        # 시행규칙 조문은 목록에 싸여 오기도 하고 법률 조문에 바로 붙어 오기도 한다.
+        direct_rules = [
+            *_rules(law.get("시행규칙조문목록")),
+            *(_article(item) for item in _items(law.get("시행규칙조문"))),
+        ]
         emitted = False
         for decree in decrees:
             rows.append(_row(basic, law, "시행령", decree))

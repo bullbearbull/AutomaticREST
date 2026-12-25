@@ -211,5 +211,5 @@ def test_the_text_and_the_fields_in_their_own_sections_are_one_row() -> None:
     row = _client(FakeTransport([_json(payload)])).text(1)
     assert (row["조약내용"], row["본문상태"]) == ("제1조 전문", "있음")
     assert (row["조약명_한글"], row["체결대상국가한글"]) == ("가상 조약", "가상국")
-    assert (row["국가코드"], row["추가정보"], row["남는필드"]) == ("", "", "값")
-    assert "조약기본정보" not in row
+    assert (row["국가코드"], row["남는필드"]) == ("", "값")
+    assert "조약기본정보" not in row and "추가정보" not in row
