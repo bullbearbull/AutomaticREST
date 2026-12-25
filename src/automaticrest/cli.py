@@ -392,18 +392,20 @@ def _key_set(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     if connection.key_env is None:
         raise ValueError(f"{connection.title} 연결에는 API 키가 필요 없습니다.")
     _need_terminal(
-        f"API 키는 터미널에서 직접 넣어야 합니다. {connection.key_env} 환경 변수로도 줄 수 "
-        "있습니다."
+        f"{connection.key_label}는 터미널에서 직접 넣어야 합니다. "
+        f"{connection.key_env} 환경 변수로도 줄 수 있습니다."
     )
     if connection.terms:
         out.guide(f"이용 조건: {connection.terms}")
-    value = _ask_key(f"{connection.title} API 키(입력해도 화면에 보이지 않습니다): ")
+    value = _ask_key(
+        f"{connection.title} {connection.key_label}(입력해도 화면에 보이지 않습니다): "
+    )
     if not value.strip():
-        out.declined("키를 넣지 않았습니다.")
+        out.declined(f"{connection.key_label}를 넣지 않았습니다.")
         return EXIT_FAILED
     store = KeyStore(audit=audit)
     shown = connection.masked(store.save(connection.name, value))
-    out.line(f"{connection.title} API 키를 보관했습니다: {shown}")
+    out.line(f"{connection.title} {connection.key_label}를 보관했습니다: {shown}")
     _note_environment(connection, store, out)
     out.result({"connection": connection.name, "masked": shown})
     return EXIT_OK
@@ -427,7 +429,7 @@ def _note_environment(connection: Connection, store: KeyStore, out: Output) -> N
     """환경 변수의 키를 먼저 쓴다는 것을 알린다."""
     found = store.find(connection.name)
     if found is not None and found.source == "environment":
-        out.note(f"{connection.key_env} 환경 변수가 있어서 그 키를 먼저 씁니다.")
+        out.note(f"{connection.key_env} 환경 변수가 있어서 그 값을 먼저 씁니다.")
 
 
 def _key_status(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
@@ -477,10 +479,10 @@ def _key_remove(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         removed = store.remove(connection.name)
     except AuditLogError as exc:
         raise CommandError(
-            type(exc).__name__, f"{connection.title} API 키는 지웠습니다. {exc}"
+            type(exc).__name__, f"{connection.title} {connection.key_label}는 지웠습니다. {exc}"
         ) from None
     text = "를 지웠습니다." if removed else "는 보관하고 있지 않습니다."
-    out.line(f"{connection.title} API 키{text}")
+    out.line(f"{connection.title} {connection.key_label}{text}")
     _note_environment(connection, store, out)
     out.result({"connection": connection.name, "removed": removed})
     return EXIT_OK

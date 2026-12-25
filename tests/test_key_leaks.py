@@ -39,8 +39,10 @@ PLAIN_KEY = "zq7xk2wv9mj4ht6rp3ny8gs5lu0ozqxw"
 SYMBOL_KEY = "zq7xk2wv9mj4ht+6rp3ny8/gs5lu0ozqxw=="
 #: `OC`처럼 짧은 값.
 SHORT_KEY = "zqxwvkj"
+#: 키 대신 받는 이메일.
+CONTACT = "zq7xk2wv9mj4ht@6rp3ny8gs5lu0.ozqxw"
 KEYS = {name: SYMBOL_KEY for name, found in CONNECTIONS.items() if found.key_env is not None}
-KEYS |= {"fred": PLAIN_KEY, "krx": PLAIN_KEY, "law": SHORT_KEY}
+KEYS |= {"fred": PLAIN_KEY, "krx": PLAIN_KEY, "law": SHORT_KEY, "sec": CONTACT}
 PIECE = 5
 
 #: 연결하지 못하는 여러 모양. 오류의 글에는 주소와 키가 들어 있다.
@@ -83,7 +85,7 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def apis(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
-    """아홉 서비스의 대역을 출구에 끼운다."""
+    """열 서비스의 대역을 출구에 끼운다."""
     fake = FakeApis()
     monkeypatch.setattr(outbound, "_OPENER", fake)
     return fake
@@ -164,7 +166,7 @@ def test_only_the_key_commands_show_the_last_four(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     key = KEYS[name]
-    shown = "****" if name == "law" else f"****{key[-4:]}"
+    shown = "****" if name in ("law", "sec") else f"****{key[-4:]}"
     monkeypatch.setattr("sys.stdin", _Terminal())
     monkeypatch.setattr("getpass.getpass", lambda *_args, **_kwargs: key)
     for action in ("set", "set", "status", "remove"):

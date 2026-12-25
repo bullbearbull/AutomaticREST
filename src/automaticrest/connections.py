@@ -18,6 +18,7 @@ from automaticrest.collect.presets import (
     krx,
     law_go_kr,
     opendart,
+    sec,
     worldbank,
 )
 from automaticrest.settings import config_dir
@@ -50,7 +51,8 @@ class Connection:
 
     `key_env`는 키를 읽는 환경 변수이고, 없으면 키가 필요 없는 서비스다. `client`는 키를 받아
     프리셋의 클라이언트를 만들며, 키의 모양이 틀리면 `ValueError`를 낸다. `key_hidden`이 참이면
-    키의 끝 4자리도 보여 주지 않는다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
+    키의 끝 4자리도 보여 주지 않는다. 키 대신 연락처를 받는 서비스면 `key_label`에 그 이름을
+    적고, 키와 똑같이 보관하고 가린다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
 
     `limits`는 서비스가 정한 요청 한도다. 한도를 API마다 따로 세는 서비스면 `api_segments`가
     API 하나를 가리키는 경로 조각의 수이고, 0이면 연결 전체를 함께 센다.
@@ -64,6 +66,7 @@ class Connection:
     key_env: str | None = None
     client: Callable[[str], object] | None = None
     key_hidden: bool = False
+    key_label: str = "API 키"
     terms: str = ""
     limits: Limits = Limits(second=_PER_SECOND)
     api_segments: int = 0
@@ -87,6 +90,7 @@ def _connection(
     key_env: str | None = None,
     client: Callable[[str], object] | None = None,
     key_hidden: bool = False,
+    key_label: str = "API 키",
     terms: str = "",
     limits: Limits = Limits(second=_PER_SECOND),
     api_segments: int = 0,
@@ -101,6 +105,7 @@ def _connection(
         key_env,
         client,
         key_hidden,
+        key_label,
         terms,
         limits,
         api_segments,
@@ -197,6 +202,19 @@ CONNECTIONS: Mapping[str, Connection] = {
             client=opendart.OpenDartClient,
             # 분당 1,000회 이상이면 IP를 한 시간 막는다.
             limits=Limits(second=_PER_SECOND, minute=1_000, day=20_000),
+        ),
+        # 키가 없는 서비스다. 연락처를 User-Agent에 실으므로 주소에는 자리가 없다.
+        _connection(
+            sec.SERVICE,
+            "미국 SEC EDGAR",
+            sec.BASE_URL,
+            key_env=sec.CONTACT_ENV_VAR,
+            client=sec.SecClient,
+            key_hidden=True,
+            key_label=sec.CONTACT_LABEL,
+            terms="자동으로 보내는 요청에는 연락처를 밝혀야 해서, 넣은 이메일을 요청마다 SEC에 "
+            "보냅니다. 받은 정보는 허락 없이 복제하고 나눠 줄 수 있고, 출처는 SEC로 적습니다.",
+            limits=Limits(second=10),
         ),
         _connection(
             worldbank.SERVICE,

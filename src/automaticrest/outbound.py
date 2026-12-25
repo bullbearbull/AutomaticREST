@@ -13,13 +13,13 @@ from email.utils import parsedate_to_datetime
 from http.client import BadStatusLine, HTTPMessage, IncompleteRead
 from typing import IO, NamedTuple
 
-from automaticrest import __version__
 from automaticrest.audit import AuditLog, AuditLogError, PieceRef, request_content
 from automaticrest.collect.client import (
     DEFAULT_TIMEOUT,
     MAX_ERROR_BODY_BYTES,
     MAX_RESPONSE_BYTES,
     SECRET_PARAM_NAMES,
+    USER_AGENT,
     ApiCertificateError,
     ApiConnectionError,
     ApiLimitExceeded,
@@ -35,7 +35,6 @@ from automaticrest.limits import MAX_WAIT, LimitStore, RequestCounter, moment, r
 #: 다시 보내기 전에 기다리는 시간(초). 이 수만큼만 다시 보낸다.
 RETRY_DELAYS = (2.0, 5.0, 15.0)
 
-_USER_AGENT = f"automaticrest/{__version__}"
 #: 요청 한도를 넘었다는 HTTP 상태.
 _LIMIT_STATUS = 429
 #: 잠깐 뒤에 다시 보내면 될 수 있는 HTTP 상태.
@@ -201,7 +200,7 @@ def _build_request(
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme != "https":
         raise ValueError(f"https 주소만 보낼 수 있습니다(받은 스킴: {scheme or '없음'}).")
-    request_headers = {"User-Agent": _USER_AGENT}
+    request_headers = {"User-Agent": USER_AGENT}
     if headers is not None:
         request_headers.update(headers)
     request = urllib.request.Request(url, headers=request_headers)

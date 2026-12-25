@@ -18,9 +18,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import IO, Any, Protocol, TypeVar
 
+from automaticrest import __version__
 from automaticrest.collect.spreadsheet import spreadsheet_safe_cell
 
 DEFAULT_TIMEOUT = 30.0
+#: 요청마다 보내는 User-Agent.
+USER_AGENT = f"automaticrest/{__version__}"
 #: 한 응답 본문으로 받아들이는 기본 상한. 넘으면 오류를 낸다.
 MAX_RESPONSE_BYTES = 200 * 1024 * 1024
 #: HTTP 오류 응답에서 오류 글을 읽는 본문 상한. 넘는 부분은 조용히 버린다.
@@ -203,6 +206,14 @@ class Transport(Protocol):
         ...
 
 
+class HeaderTransport(Protocol):
+    """주소·타임아웃·헤더를 받아 (HTTP 상태 코드, 본문)을 돌려주는 함수 꼴."""
+
+    def __call__(self, url: str, timeout: float, headers: Mapping[str, str]) -> tuple[int, bytes]:
+        """요청을 보내고 상태 코드와 본문을 돌려준다."""
+        ...
+
+
 class Readable(Protocol):
     """바이트를 읽는 스트림의 최소 꼴(응답·압축 해제 스트림 모두 해당)."""
 
@@ -211,13 +222,16 @@ class Readable(Protocol):
         ...
 
 
-def resolve_api_key(explicit: str | None, env_var: str) -> ApiKey:
-    """직접 준 키를 먼저 쓰고, 없거나 공백뿐이면 `env_var` 환경 변수에서 읽는다."""
+def resolve_api_key(explicit: str | None, env_var: str, label: str = "API 키") -> ApiKey:
+    """직접 준 키를 먼저 쓰고, 없거나 공백뿐이면 `env_var` 환경 변수에서 읽는다.
+
+    `label`은 오류의 글에서 키를 부르는 이름이다.
+    """
     token = "" if explicit is None else explicit.strip()
     if not token:
         token = (os.environ.get(env_var) or "").strip()
     if not token:
-        raise MissingApiKeyError(f"API 키가 없습니다. {env_var} 환경 변수를 설정하세요.")
+        raise MissingApiKeyError(f"{label}가 없습니다. {env_var} 환경 변수를 설정하세요.")
     return ApiKey(token)
 
 
@@ -438,6 +452,11 @@ def urllib_transport(
         "출구를 받지 않아 요청을 보내지 않았습니다. "
         "transport에 automaticrest.outbound.Outbound(연결 이름)를 넘겨 주세요."
     )
+
+
+def header_transport(url: str, timeout: float, headers: Mapping[str, str]) -> tuple[int, bytes]:
+    """공통 전송 함수에 요청 헤더를 실어 보낸다."""
+    return urllib_transport(url, timeout, headers=headers)
 
 
 class RateLimiter:

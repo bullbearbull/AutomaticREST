@@ -18,6 +18,7 @@ from automaticrest.runner import collect
 from tests.fake_apis import FakeApis
 
 KEY = "abcdefghij0123456789abcdefghij01"
+CONTACT = "someone@example.com"
 
 #: 함께 줘야 하는 조건.
 TOGETHER = {
@@ -45,7 +46,7 @@ KOSIS_TABLE: dict[str, object] = {
 
 @pytest.fixture(autouse=True)
 def fake_services(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
-    """아홉 서비스의 대역을 끼우고, 키를 환경 변수로 준다. 연결은 `_enable`로 켠다."""
+    """열 서비스의 대역을 끼우고, 키를 환경 변수로 준다. 연결은 `_enable`로 켠다."""
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("테스트에서 네트워크를 쓰려 했습니다.")
@@ -55,7 +56,8 @@ def fake_services(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
     monkeypatch.setattr(outbound, "_OPENER", fake)
     for connection in CONNECTIONS.values():
         if connection.key_env is not None:
-            monkeypatch.setenv(connection.key_env, KEY)
+            key = CONTACT if connection.name == "sec" else KEY
+            monkeypatch.setenv(connection.key_env, key)
     return fake
 
 
@@ -87,6 +89,7 @@ def test_the_catalog_covers_every_preset() -> None:
         "krx": len(krx.APIS),
         "law": 5,
         "opendart": 4,
+        "sec": 4,
         "worldbank": 3,
     }
     # SQLite는 표 이름의 대소문자를 가리지 않는다.
@@ -167,6 +170,13 @@ def test_missing_and_unknown_conditions_are_refused(dataset: str) -> None:
         ("law_law", {"filters": ["OC=me"]}),
         ("law_law", {"search_scope": 3}),
         ("opendart_company", {"corp_codes": ["126380"]}),
+        ("sec_company", {"ciks": ["AAPL"]}),
+        ("sec_filing", {"ciks": ["320193"], "start": "2024-13-01"}),
+        ("sec_filing", {"ciks": ["320193"], "start": "2024-12-31", "end": "2024-01-01"}),
+        ("sec_filing", {"ciks": ["320193"], "forms": [" "]}),
+        ("sec_fact", {"ciks": ["320193"], "concepts": ["Assets"]}),
+        ("sec_frame", {"concepts": ["us-gaap/Assets"], "periods": ["2023"]}),
+        ("sec_frame", {"concepts": ["us-gaap/Assets"], "periods": ["CY2023"], "unit": "../x"}),
         ("worldbank_data", {"indicators": ["SP.POP.TOTL"], "date": "2024", "mrv": 1}),
     ],
 )
@@ -203,6 +213,21 @@ def test_each_region_and_month_is_a_piece() -> None:
         ("11140", "202411"),
         ("11140", "202412"),
     ]
+
+
+def test_each_company_and_concept_is_a_piece() -> None:
+    concepts = ["us-gaap/Assets", "us-gaap/Liabilities"]
+    given = {"ciks": ["320193", "0000320193", "19617"], "concepts": concepts}
+    assert [piece.conditions for piece in CATALOG["sec_fact"].plan(given).pieces] == [
+        {"cik": cik, "concept": name} for cik in ("0000320193", "0000019617") for name in concepts
+    ]
+
+
+def test_one_concept_replaces_the_rows_of_that_concept() -> None:
+    assert _collect("sec_fact", {"ciks": ["320193"]}) == Loaded(2, added=2)
+    given: dict[str, object] = {"ciks": ["320193"], "concepts": ["us-gaap/Assets"]}
+    assert _collect("sec_fact", given).added == 0
+    assert len(_rows("sec_fact")) == 2
 
 
 def test_equal_trades_are_all_kept() -> None:

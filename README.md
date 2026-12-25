@@ -32,6 +32,7 @@ automaticrest collect ecos_key_statistic
 | [KRX](https://openapi.krx.co.kr) | `krx` | 한국거래소 시세와 지수 등 31종 | `AUTOMATICREST_KRX_AUTH_KEY` |
 | [국가법령정보](https://open.law.go.kr) | `law` | 법령, 판례, 행정규칙, 자치법규, 법령해석례 목록 | `AUTOMATICREST_LAW_OC` |
 | [OpenDART](https://opendart.fss.or.kr) | `opendart` | 기업 개황, 공시 목록, 재무제표 | `AUTOMATICREST_OPENDART_API_KEY` |
+| [미국 SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | `sec` | 미국 회사 정보, 공시 목록, 재무제표의 값(XBRL) | `AUTOMATICREST_SEC_CONTACT`([연락처](#sec에-알리는-연락처)) |
 | [세계은행](https://data.worldbank.org) | `worldbank` | 나라별 지표 | 필요 없음 |
 
 ### 이용 조건
@@ -45,6 +46,7 @@ automaticrest collect ecos_key_statistic
 * [한국은행 ECOS](https://ecos.bok.or.kr) (첫 화면 아래의 통계정보이용지침): 출처를 표시해야 합니다. 한국은행이 아닌 기관이 만든 통계는 상업적으로 쓰려면 그 기관의 승인을 받아야 합니다.
 * [국가법령정보](https://open.law.go.kr/LSO/information/guide.do): 출처를 표시해야 합니다. 요청을 보내는 IP나 도메인을 등록해야 합니다.
 * 공공데이터포털: 데이터마다 이용허락범위가 다릅니다. [기상청 단기예보](https://www.data.go.kr/data/15084084/openapi.do)는 출처를 표시해야 합니다.
+* [미국 SEC EDGAR](https://www.sec.gov/privacy): 허락 없이 복제하고 나눠 줄 수 있고, 출처를 SEC로 적어 달라고 합니다.
 * [세계은행](https://datacatalog.worldbank.org/public-licenses): 기본 이용허락은 CC BY 4.0이고, 출처를 표시해야 합니다.
 
 ## API 키
@@ -59,9 +61,17 @@ automaticrest key remove ecos
 
 * `key set`은 터미널에서 키를 물어봅니다. 입력하는 키는 화면에 나오지 않고, 명령의 인자로는 받지 않습니다.
 * 위 표의 환경 변수로도 줄 수 있습니다. 둘 다 있으면 환경 변수를 먼저 씁니다.
-* 화면에는 끝 4자리만 보여 줍니다. 국가법령정보의 `OC`는 모두 가립니다.
+* 화면에는 끝 4자리만 보여 줍니다. 국가법령정보의 `OC`와 SEC의 연락처는 모두 가립니다.
 * 키는 [설정 폴더](#설정-폴더)의 `config/keys`에 연결마다 파일 하나로 저장합니다. macOS와 Linux에서는 내 계정만 읽을 수 있는 권한으로 만듭니다. 이 폴더는 다른 사람에게 보내거나 인터넷에 올리지 마세요.
 * 오류 글이나 받은 데이터에 키가 들어 있으면 그 자리를 `****`로 가립니다. 받은 링크에 키가 들어 있을 때도 같으므로, 그 링크를 열 때는 키를 다시 넣어야 합니다.
+
+### SEC에 알리는 연락처
+
+SEC의 API에는 키가 없습니다. 대신 SEC는 자동으로 보내는 요청의 `User-Agent`에 [연락처를 밝히라고](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) 합니다. 키 자리에 내 이메일을 넣으면 요청마다 SEC에 보냅니다. 다른 서비스에는 보내지 않습니다.
+
+```bash
+automaticrest key set sec
+```
 
 ## 요청 한도
 
@@ -75,9 +85,10 @@ automaticrest key remove ecos
 | `kosis` | 1분 200건 | [개발 가이드](https://kosis.kr/openapi/file/openApi_manual_v1.0.pdf) 1.4.2 |
 | `krx` | 하루 10,000건(한국 시간 0시~24시) | [이용약관](https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO002.jsp) 제8조 |
 | `opendart` | 1분 1,000건, 하루 20,000건 | [자주 묻는 질문](https://opendart.fss.or.kr/cop/bbs/selectArticleList.do?bbsId=B0000000000000000002) |
+| `sec` | 1초 10건(여러 컴퓨터에서 보내도 합쳐서 셈) | [개발자 안내](https://www.sec.gov/about/developer-resources) |
 | `ecos`, `law`, `worldbank` | 알리는 숫자를 찾지 못함 | |
 
-* 여기서 쓰는 API 가운데 초당 한도의 숫자를 알리는 곳이 없어, 모든 연결에서 1초에 1건까지만 보냅니다. 이 숫자는 AutomaticREST가 정한 것입니다.
+* 초당 한도의 숫자를 알리는 곳은 `sec`뿐이라, 다른 연결에서는 1초에 1건까지만 보냅니다. 이 숫자는 AutomaticREST가 정한 것입니다.
 * 한도의 90%까지만 씁니다. 하루에 10,000건이면 9,000건까지입니다. 하루는 지난 24시간으로 세고, KRX는 한국 시간 0시에 새로 셉니다.
 * 1분까지는 기다렸다 보냅니다. 더 기다려야 하면 보내지 않고 멈추며, 다시 할 수 있는 시각을 알려 줍니다. 그 뒤에 [남은 조각부터 이어받을](#끊긴-수집-이어받기) 수 있습니다.
 * 보낸 횟수는 [설정 폴더](#설정-폴더)의 `config`에 적습니다. 프로그램을 다시 켜거나, 둘을 함께 실행하거나, 키를 바꿔도 이어서 셉니다. 다른 프로그램에서 같은 키로 보낸 요청은 세지 못합니다.
@@ -111,10 +122,13 @@ automaticrest dataset describe apt_trade
 automaticrest collect apt_trade --lawd-cds 11110 11140 --deal-ymds 202411 202412
 automaticrest collect ecos_statistic --stat-code 722Y001 --cycle M --start 202401 --end 202412
 automaticrest collect opendart_financial_statement --corp-codes 00126380 --bsns-years 2023 2024
+automaticrest collect sec_filing --ciks 320193 --forms 10-K 10-Q --start 2024-01-01
+automaticrest collect sec_fact --ciks 320193 --concepts us-gaap/Assets us-gaap/NetIncomeLoss
 ```
 
 * 수집은 조각으로 나누어 받습니다. 지역과 달, 회사와 사업연도, 날짜 같은 것 하나가 조각 하나이고, 조각마다 한 번에 저장합니다. 도중에 끊기면 그 전에 끝난 조각만 남습니다.
 * 조건이 틀리면 요청을 보내지 않고 알려 줍니다.
+* SEC의 회사는 CIK 번호로 찾습니다. 번호는 [EDGAR의 회사 검색](https://www.sec.gov/search-filings)에서 이름이나 종목 기호로 찾습니다. 공시 본문의 낱말로는 찾을 수 없습니다.
 
 ### 끊긴 수집 이어받기
 

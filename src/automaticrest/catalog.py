@@ -19,6 +19,7 @@ from automaticrest.collect.presets import (
     krx,
     law_go_kr,
     opendart,
+    sec,
     worldbank,
 )
 from automaticrest.collect.presets.apt_trade import apt_trades
@@ -38,6 +39,11 @@ _YEAR = r"\d{4}"
 _MONTH = r"\d{6}"
 _DAY = r"\d{8}"
 _DASHED_DAY = r"\d{4}-\d{2}-\d{2}"
+
+#: 조건을 확인할 때 키 대신 넘기는 글자. 프리셋이 키의 모양을 보므로 모든 서비스가 받는 모양이다.
+_SAMPLE_KEY = "0" * 32
+#: 키 대신 이메일을 받는 서비스에 넘기는 글자.
+_SAMPLE_CONTACT = "me@example.com"
 
 
 @dataclass(frozen=True)
@@ -127,7 +133,7 @@ class Collection:
                 raise ValueError(f"{self.dataset.name}에는 {condition.name} 조건이 필요합니다.")
         pieces = self.split(**values)
         for piece in pieces:
-            _check(piece)
+            _check(piece, self.dataset.connection)
         return Plan(self.dataset, values, pieces)
 
 
@@ -140,11 +146,11 @@ def _stop(url: str, timeout: float, headers: Mapping[str, str] | None = None) ->
     raise _NotSent
 
 
-def _check(piece: Piece) -> None:
+def _check(piece: Piece, connection: str) -> None:
     """프리셋이 요청을 보내기 직전까지 가 보고, 조건이 틀리면 `ValueError`를 낸다."""
+    key = _SAMPLE_CONTACT if connection == sec.SERVICE else _SAMPLE_KEY
     with suppress(_NotSent):
-        # 프리셋이 키의 모양을 보므로 모든 서비스가 받는 모양의 글자를 넘긴다.
-        piece.fetch(_stop, RateLimiter(0.0), "0" * 32)
+        piece.fetch(_stop, RateLimiter(0.0), key)
 
 
 def _unique(values: Iterable[str]) -> list[str]:
@@ -846,6 +852,131 @@ _OPENDART = (
 )
 
 
+# 미국 SEC
+
+
+def _sec_company(ciks: list[str]) -> list[Piece]:
+    """회사마다 한 조각이다."""
+
+    def piece(cik: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            company = sec.SecClient(key, transport=send, limiter=limiter).company(cik)
+            return [company] if company else []
+
+        return Piece({"cik": cik}, fetch)
+
+    return [piece(cik) for cik in _unique(map(sec.cik_code, ciks))]
+
+
+def _sec_filing(
+    ciks: list[str],
+    forms: list[str] | None = None,
+    start: str | None = None,
+    end: str | None = None,
+) -> list[Piece]:
+    """회사마다 한 조각이다."""
+    options = {"forms": forms, "start": start, "end": end}
+    given = {name: value for name, value in options.items() if value is not None}
+
+    def piece(cik: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = sec.SecClient(key, transport=send, limiter=limiter)
+            return client.filings(cik, forms=forms, start=start, end=end)
+
+        return Piece({"cik": cik, **given}, fetch)
+
+    return [piece(cik) for cik in _unique(map(sec.cik_code, ciks))]
+
+
+def _sec_fact(ciks: list[str], concepts: list[str] | None = None) -> list[Piece]:
+    """회사마다 한 조각이다. 항목을 주면 회사와 항목마다 한 조각이다."""
+
+    def piece(cik: str, concept: str | None) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            return sec.SecClient(key, transport=send, limiter=limiter).facts(cik, concept)
+
+        given = {} if concept is None else {"concept": concept}
+        return Piece({"cik": cik, **given}, fetch)
+
+    wanted: list[str | None] = [None] if concepts is None else [*_unique(concepts)]
+    return [piece(cik, name) for cik in _unique(map(sec.cik_code, ciks)) for name in wanted]
+
+
+def _sec_frame(concepts: list[str], periods: list[str], unit: str = "USD") -> list[Piece]:
+    """항목과 기간마다 한 조각이다."""
+
+    def piece(concept: str, period: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = sec.SecClient(key, transport=send, limiter=limiter)
+            return client.frame(concept, period, unit)
+
+        return Piece({"concept": concept, "period": period, "unit": unit}, fetch)
+
+    return [piece(concept, period) for concept in _unique(concepts) for period in _unique(periods)]
+
+
+_CIKS = Condition(
+    "ciks",
+    "CIK(SEC가 회사에 붙이는 번호. www.sec.gov/search-filings에서 회사 이름으로 찾음)",
+    ("320193",),
+    required=True,
+    many=True,
+    pattern=r"\d{1,10}",
+)
+_CONCEPT_TEXT = "항목(분류 체계/이름)"
+_CONCEPT_EXAMPLE = ("us-gaap/Assets",)
+
+_SEC = (
+    Collection(
+        Dataset("sec_company", sec.SERVICE, ("cik",)),
+        "미국 상장사와 공시를 낸 사람의 정보",
+        (_CIKS,),
+        _sec_company,
+    ),
+    Collection(
+        Dataset("sec_filing", sec.SERVICE, ("cik", "accessionNumber")),
+        "미국 공시 목록",
+        (
+            _CIKS,
+            Condition(
+                "forms", "서식(10-K 연간, 10-Q 분기, 8-K 수시 등)", ("10-K", "10-Q"), many=True
+            ),
+            Condition("start", "제출한 첫날. 없으면 처음부터", "2024-01-01", pattern=_DASHED_DAY),
+            Condition("end", "제출한 마지막 날", "2024-12-31", pattern=_DASHED_DAY),
+        ),
+        _sec_filing,
+    ),
+    Collection(
+        # 행마다의 번호가 없고 기간의 첫날도 빌 수 있어, 회사의 항목 하나를 묶음으로 바꾼다.
+        Dataset("sec_fact", sec.SERVICE, ("cik", "taxonomy", "tag"), unique=False),
+        "미국 회사가 재무제표에 적은 값(XBRL)",
+        (
+            _CIKS,
+            Condition(
+                "concepts", f"{_CONCEPT_TEXT}. 없으면 모든 항목", _CONCEPT_EXAMPLE, many=True
+            ),
+        ),
+        _sec_fact,
+    ),
+    Collection(
+        Dataset("sec_frame", sec.SERVICE, ("taxonomy", "tag", "unit", "frame"), unique=False),
+        "한 항목의 한 기간 값을 미국 회사마다 하나씩",
+        (
+            Condition("concepts", _CONCEPT_TEXT, _CONCEPT_EXAMPLE, required=True, many=True),
+            Condition(
+                "periods",
+                "기간(CY2023 한 해, CY2023Q4 한 분기, CY2023Q4I 분기 끝의 잔액)",
+                ("CY2023Q4I",),
+                required=True,
+                many=True,
+            ),
+            Condition("unit", "단위(기본 USD. 주당 금액은 USD/shares)", "USD"),
+        ),
+        _sec_frame,
+    ),
+)
+
+
 # 세계은행
 
 
@@ -921,6 +1052,7 @@ CATALOG: Mapping[str, Collection] = {
         _KRX,
         _LAW,
         _OPENDART,
+        _SEC,
         _WORLDBANK,
     )
     for found in service

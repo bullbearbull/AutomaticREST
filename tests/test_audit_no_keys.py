@@ -33,6 +33,7 @@ from automaticrest.collect.presets.kosis import KosisClient
 from automaticrest.collect.presets.krx import KrxClient
 from automaticrest.collect.presets.law_go_kr import LawClient
 from automaticrest.collect.presets.opendart import OpenDartClient
+from automaticrest.collect.presets.sec import SecClient
 from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.outbound import Outbound
@@ -44,6 +45,8 @@ KEY_TAIL = "fakekey2fakekey3"
 PLAIN_KEY = KEY_HEAD + KEY_TAIL
 #: 주소에 실을 때 인코딩되는 기호가 든 키.
 SYMBOL_KEY = f"{KEY_HEAD}+/{KEY_TAIL}=="
+#: 키 대신 받는 이메일.
+CONTACT = f"{KEY_HEAD}@{KEY_TAIL}.example"
 #: 조회 조건에 넣는 낱말 — 기록에 그대로 남으면 안 된다.
 WORD = "zebra777"
 
@@ -91,6 +94,12 @@ REQUESTS: dict[str, tuple[str, Callable[[Outbound], object]]] = {
         SYMBOL_KEY,
         lambda out: OpenDartClient(SYMBOL_KEY, transport=out, limiter=RateLimiter(0.0)).company(
             "00126380"
+        ),
+    ),
+    "sec": (
+        CONTACT,
+        lambda out: SecClient(CONTACT, transport=out, limiter=RateLimiter(0.0)).facts(
+            "320193", f"us-gaap/{WORD}"
         ),
     ),
     "worldbank": (

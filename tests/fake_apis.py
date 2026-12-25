@@ -1,4 +1,4 @@
-"""아홉 서비스의 대역 — 요청에 맞는 모양의 응답을 돌려주고, 받은 키를 되돌려준다.
+"""열 서비스의 대역 — 요청에 맞는 모양의 응답을 돌려주고, 받은 키를 되돌려준다.
 
 네트워크와 실제 키는 쓰지 않는다. 테스트가 `automaticrest.outbound._OPENER`에 끼운다.
 """
@@ -66,6 +66,8 @@ def _sent_key(request: urllib.request.Request, path: str, query: Query) -> str:
     header = request.get_header(krx.KEY_HEADER.capitalize())
     if header is not None:
         return str(header)
+    if request.host == "data.sec.gov":
+        return str(request.get_header("User-agent")).split(" ")[1]
     if request.host == "ecos.bok.or.kr":
         return urllib.parse.unquote(path.split("/")[3])
     names = ("serviceKey", "auth", "api_key", "apiKey", "OC", "crtfc_key")
@@ -196,6 +198,29 @@ def _opendart(path: str, query: Query, note: str) -> bytes:
     return _json({**ok, "list": [{**base, "account_nm": name, "note": note} for name in names]})
 
 
+def _sec(path: str, _query: Query, note: str) -> bytes:
+    if path.startswith("/submissions/"):
+        filing = {
+            "accessionNumber": ["0000320193-24-000123", "0000320193-24-000081"],
+            "filingDate": ["2024-11-01", "2024-08-02"],
+            "form": ["10-K", "10-Q"],
+            "primaryDocDescription": [note, note],
+        }
+        listed = {"recent": filing, "files": []}
+        return _json({"cik": "0000320193", "name": note, "tickers": ["AAPL"], "filings": listed})
+    value: dict[str, Any] = {"end": "2024-09-28", "val": 364980000000, "accn": "0000320193-24"}
+    if "/frames/" in path:
+        taxonomy, tag, unit, period = path.removesuffix(".json").split("/")[-4:]
+        head = {"taxonomy": taxonomy, "tag": tag, "ccp": period, "uom": unit, "label": note}
+        rows = [{**value, "cik": cik, "entityName": note} for cik in (320193, 1046179)]
+        return _json({**head, "data": rows})
+    concept = {"label": note, "units": {"USD": [value, {**value, "frame": "CY2024Q3I"}]}}
+    if "/companyconcept/" in path:
+        taxonomy, tag = path.removesuffix(".json").split("/")[-2:]
+        return _json({"entityName": note, "taxonomy": taxonomy, "tag": tag, **concept})
+    return _json({"entityName": note, "facts": {"us-gaap": {"Assets": concept}}})
+
+
 def _worldbank(path: str, query: Query, note: str) -> bytes:
     meta = {"page": 1, "pages": 1, "total": 1}
     if path.endswith("/country"):
@@ -247,6 +272,7 @@ _ROWS: dict[str, Callable[[str, Query, str], bytes]] = {
     "data-dbg.krx.co.kr": _krx,
     "www.law.go.kr": _law,
     "opendart.fss.or.kr": _opendart,
+    "data.sec.gov": _sec,
     "api.worldbank.org": _worldbank,
 }
 
@@ -259,5 +285,6 @@ _ERRORS: dict[str, Callable[[str, Query, str], bytes]] = {
     "data-dbg.krx.co.kr": lambda _p, _q, note: _json({"respCode": "401", "respMsg": note}),
     "www.law.go.kr": lambda _p, _q, note: _json({"result": note, "msg": note}),
     "opendart.fss.or.kr": lambda _p, _q, note: _json({"status": "010", "message": note}),
+    "data.sec.gov": lambda _p, _q, note: f"<html>{escape(note)}</html>".encode(),
     "api.worldbank.org": lambda _p, _q, note: _json([{"message": [{"id": "120", "value": note}]}]),
 }
