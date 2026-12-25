@@ -2,6 +2,58 @@
 
 외부 API에서 데이터를 가져와 저장하는 파이썬 패키지입니다. 명령으로도, 파이썬에서도 쓸 수 있습니다. 지금은 개발 초기이고, 아직 배포한 버전이 없습니다.
 
+## 설치
+
+Python 3.10 이상이 필요합니다. 아직 배포한 버전이 없으므로 GitHub `main` 브랜치에 있는 지금 코드를 설치합니다. 함께 설치되는 다른 패키지는 없습니다.
+
+명령만 쓰려면 [uv](https://docs.astral.sh/uv/)로 설치합니다.
+
+```bash
+uv tool install https://github.com/bullbearbull/AutomaticREST/archive/refs/heads/main.tar.gz
+```
+
+`automaticrest` 명령을 찾을 수 없다고 나오면 `uv tool update-shell`을 실행하고 터미널을 새로 엽니다.
+
+uv가 없거나 파이썬 코드에서도 쓰려면 가상 환경에 pip으로 설치합니다. 명령은 가상 환경을 켠 터미널에서만 됩니다.
+
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install https://github.com/bullbearbull/AutomaticREST/archive/refs/heads/main.tar.gz
+```
+
+Windows에서는 앞의 두 줄을 `py -m venv .venv`와 `.venv\Scripts\activate`로 바꿉니다.
+
+설치한 뒤 `automaticrest dataset list`를 실행하면 모을 수 있는 데이터셋이 나옵니다. 이 명령은 외부로 요청을 보내지 않습니다.
+
+### 새 코드로 바꾸기
+
+같은 명령을 다시 실행하면 이미 설치되어 있다고 보고 바꾸지 않습니다. 설치한 방법에 맞춰 옵션을 더합니다. 모은 데이터와 키는 [설정 폴더](#설정-폴더)에 따로 있어서 그대로 남습니다.
+
+```bash
+uv tool install --reinstall https://github.com/bullbearbull/AutomaticREST/archive/refs/heads/main.tar.gz
+python -m pip install --force-reinstall https://github.com/bullbearbull/AutomaticREST/archive/refs/heads/main.tar.gz
+```
+
+### 인터넷이 막힌 PC에 설치하기
+
+인터넷이 되는 PC에서 설치 파일을 하나 만들어 옮깁니다. 두 PC의 운영체제가 달라도 됩니다.
+
+1. 인터넷이 되는 PC에서 설치 파일을 만듭니다. 지금 폴더에 `automaticrest-0.1.0.dev0-py3-none-any.whl`(약 150KB)이 생깁니다. pip이 없고 uv만 있으면 `python3 -m pip` 대신 `uvx pip`을 씁니다.
+
+   ```bash
+   python3 -m pip wheel https://github.com/bullbearbull/AutomaticREST/archive/refs/heads/main.tar.gz
+   ```
+
+2. 그 파일을 막힌 PC로 옮기고, 파일이 있는 폴더에서 설치합니다. 이 PC에도 Python 3.10 이상이 있어야 합니다. uv를 쓰면 첫 줄, 위와 같은 가상 환경에서 pip을 쓰면 둘째 줄입니다.
+
+   ```bash
+   uv tool install ./automaticrest-0.1.0.dev0-py3-none-any.whl
+   python -m pip install ./automaticrest-0.1.0.dev0-py3-none-any.whl
+   ```
+
+GitHub에서 받은 소스 압축 파일을 그대로 옮기면 설치되지 않습니다. 설치하는 도중에 인터넷에서 빌드 도구를 받기 때문입니다. 설치한 뒤에 데이터를 모으려면 그 서비스에 연결할 수 있어야 합니다.
+
 ## 시작하기
 
 세계은행은 API 키 없이 쓸 수 있습니다. 인구를 모아 CSV로 내보내면 이렇습니다.
