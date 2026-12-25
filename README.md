@@ -45,12 +45,16 @@ python -m pip install --force-reinstall https://github.com/bullbearbull/Automati
    python3 -m pip wheel https://github.com/bullbearbull/AutomaticREST/archive/refs/heads/main.tar.gz
    ```
 
+   Windows에서는 `python3`이 없는 일이 많으므로 같은 명령을 `py -m pip wheel`로 실행합니다.
+
 2. 그 파일을 막힌 PC로 옮기고, 파일이 있는 폴더에서 설치합니다. 이 PC에도 Python 3.10 이상이 있어야 합니다. uv를 쓰면 첫 줄, 위와 같은 가상 환경에서 pip을 쓰면 둘째 줄입니다.
 
    ```bash
    uv tool install ./automaticrest-0.1.0.dev0-py3-none-any.whl
    python -m pip install ./automaticrest-0.1.0.dev0-py3-none-any.whl
    ```
+
+   버전 번호가 같은 파일로 바꿀 때 pip은 `--force-reinstall`을 더해야 설치가 진행됩니다. uv는 첫 줄을 다시 실행하면 바뀝니다.
 
 GitHub에서 받은 소스 압축 파일을 그대로 옮기면 설치되지 않습니다. 설치하는 도중에 인터넷에서 빌드 도구를 받기 때문입니다. 설치한 뒤에 데이터를 모으려면 그 서비스에 연결할 수 있어야 합니다.
 
@@ -104,7 +108,7 @@ automaticrest collect ecos_key_statistic
 * 공공데이터포털: 데이터마다 이용허락범위가 다릅니다. [기상청 단기예보](https://www.data.go.kr/data/15084084/openapi.do)는 출처를 표시해야 합니다.
 * [일본 EDINET](https://disclosure2dl.edinet-fsa.go.jp/guide/static/disclosure/WZEK0030.html): 상업적으로도 쓸 수 있습니다. 출처(EDINET 사이트의 주소와 PDL1.0)를 표시해야 하고, 고치거나 가공해서 쓰면 그 사실도 적어야 합니다. 짧은 시간에 많이 접속하는 것은 금지합니다.
 * [미국 SEC EDGAR](https://www.sec.gov/privacy): 허락 없이 복제하고 나눠 줄 수 있고, 출처를 SEC로 적어 달라고 합니다.
-* [대만 증권거래소](https://openapi.twse.com.tw): [정부자료개방 이용허락 1.0](https://data.gov.tw/license)을 따릅니다. 상업적으로도 쓸 수 있고, 출처를 표시해야 합니다.
+* [대만 증권거래소](https://openapi.twse.com.tw): [정부자료개방 이용허락 1.0](https://data.gov.tw/license)을 따릅니다. 상업적으로도 쓸 수 있고, 출처를 표시해야 합니다. 프로그램은 OpenAPI 주소만 씁니다. 거래소 웹사이트에는 [별도 이용 조건](https://www.twse.com.tw/zh/terms/use.html)이 있어, 거래소의 승낙 없이는 자동으로 내려받을 수 없습니다.
 * [세계은행](https://datacatalog.worldbank.org/public-licenses): 기본 이용허락은 CC BY 4.0이고, 출처를 표시해야 합니다.
 
 ## API 키
@@ -148,7 +152,7 @@ automaticrest key set sec
 | `sec`, `sec_www` | 둘을 합쳐 1초 10건(여러 컴퓨터에서 보내도 합쳐서 셈) | [개발자 안내](https://www.sec.gov/about/developer-resources) |
 | `ecos`, `edinet`, `edinet_dl`, `law`, `twse`, `worldbank` | 알리는 숫자를 찾지 못함 | |
 
-* 초당 한도의 숫자를 알리는 곳은 SEC뿐이라, 다른 연결에서는 1초에 1건까지만 보냅니다. 이 숫자는 AutomaticREST가 정한 것입니다. SEC에는 `sec`으로 9건, `sec_www`로 1건까지 보내 합이 10건을 넘지 않습니다.
+* 초당 한도의 숫자를 알리는 곳은 SEC뿐이라, 다른 연결에서는 1초에 1건까지만 보냅니다. 이 숫자는 AutomaticREST가 정한 것입니다. SEC의 두 연결은 합쳐서 세고, 1초에 8건까지만 보냅니다(한도를 9건으로 두고 그 90%만 씁니다).
 * 한도의 90%까지만 씁니다. 하루에 10,000건이면 9,000건까지입니다. 하루는 지난 24시간으로 세고, KRX는 한국 시간 0시에 새로 셉니다.
 * 1분까지는 기다렸다 보냅니다. 더 기다려야 하면 보내지 않고 멈추며, 다시 할 수 있는 시각을 알려 줍니다. 그 뒤에 [남은 조각부터 이어받을](#끊긴-수집-이어받기) 수 있습니다.
 * 보낸 횟수는 [설정 폴더](#설정-폴더)의 `config`에 적습니다. 프로그램을 다시 켜거나, 둘을 함께 실행하거나, 키를 바꿔도 이어서 셉니다. 다른 프로그램에서 같은 키로 보낸 요청은 세지 못합니다.
@@ -231,6 +235,7 @@ automaticrest collect edinet_value --doc-ids S100TR7I
 ```
 
 * `edinet_code`에는 상장하지 않은 회사와 주식을 많이 가진 개인도 들어 있습니다. 상장사는 `listed`가 `上場`입니다. `secCode`는 종목 코드 뒤에 0을 붙인 5자리입니다.
+* `edinet_code`를 다시 모으면 바뀐 이름과 코드를 새것으로 바꿉니다. EDINET의 목록에서 빠진 회사는 지우지 않고 남겨 둡니다.
 * `edinet_document`는 회사가 아니라 날짜로 받습니다. 하루에 요청 하나이고, 한 번에 366일까지, 10년이 지나지 않은 날만 됩니다. 회사(`--edinet-codes`)와 서류 종류(`--doc-types`)는 받은 목록에서 고르는 것이라 요청 수를 줄이지 않습니다.
 * 서류 종류는 120 유가증권보고서(1년에 한 번 내는 사업보고서), 140 분기보고서, 160 반기보고서, 180 임시보고서, 350 대량보유보고서 등입니다.
 * 취하됐거나 열람 기간이 끝난 서류는 번호만 남고 다른 칸이 비어 있습니다. 회사나 서류 종류를 고르면 이런 서류는 나오지 않습니다.
@@ -252,6 +257,7 @@ automaticrest collect twse_announcement
 
 * **거래소는 가장 최근 것만 줍니다.** 재무제표는 최근 분기, 월 매출은 최근 달, 중대 공시는 최근 하루입니다. 지난 기간은 받을 수 없으므로, 새로 나올 때마다 모아야 쌓입니다. 이미 모은 기간은 지우지 않고 남겨 둡니다.
 * 증권거래소에 상장한 회사만 있습니다. 장외시장(TPEx)의 회사는 없습니다.
+* `twse_company`를 다시 모으면 바뀐 이름을 새것으로 바꿉니다. 거래소를 떠난 회사가 목록에서 사라져도 저장해 둔 행은 남습니다.
 * 칸 이름은 거래소가 쓰는 중국어 그대로입니다. `公司代號`가 종목 코드이고, 재무제표의 칸은 업종마다 다릅니다.
 * 연도(`年度`)와 날짜는 민국년입니다. 1911을 더하면 서기입니다. `115`는 2026년, `11511`은 2026년 11월입니다.
 * 재무제표와 월 매출의 금액은 1,000 대만 달러 단위이고, 주당 금액만 대만 달러입니다. 손익계산서의 값은 1월부터 그 분기까지의 합입니다.
@@ -269,6 +275,50 @@ automaticrest run resume run_…
 * 지금 다른 곳에서 돌고 있는 수집은 이어받지 않습니다. 번호를 주면 돌고 있다고 알려 줍니다.
 * 저장을 마친 조각은 다시 받지 않습니다. 받다가 끊긴 조각은 처음부터 받습니다.
 * `collect`로 같은 수집을 다시 실행하면 이어받지 않고 처음부터 새로 받습니다. 같은 행이 두 번 들어가지는 않습니다.
+
+### 매일 모으기
+
+AutomaticREST에는 예약 실행 기능이 없습니다. 운영체제에 있는 도구로 수집 명령을 매일 돌리면 됩니다. 예약할 때는 프로그램의 전체 경로를 적어야 합니다. 터미널에서 `command -v automaticrest`(Windows에서는 `where automaticrest`)로 찾고, 가상 환경에 설치했다면 `.venv/bin/automaticrest`(Windows에서는 `.venv\Scripts\automaticrest.exe`)에 있습니다. 같은 명령을 다시 실행하면 새 행과 값이 바뀐 행만 들어갑니다.
+
+아래는 세계은행 인구를 매일 오전 3시에 모으는 예입니다. `계정`은 자기 계정 이름으로 바꿉니다.
+
+* macOS: 로그인한 계정의 LaunchAgent를 `~/Library/LaunchAgents/com.automaticrest.worldbank.plist`로 만들고, `launchctl load ~/Library/LaunchAgents/com.automaticrest.worldbank.plist`로 켭니다.
+
+  ```xml
+  <?xml version="1.0" encoding="UTF-8"?>
+  <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+  <plist version="1.0">
+  <dict>
+    <key>Label</key><string>com.automaticrest.worldbank</string>
+    <key>ProgramArguments</key>
+    <array>
+      <string>/Users/계정/.local/bin/automaticrest</string>
+      <string>collect</string>
+      <string>worldbank_data</string>
+      <string>--indicators</string><string>SP.POP.TOTL</string>
+      <string>--countries</string><string>KOR</string>
+      <string>--date</string><string>2015:2024</string>
+    </array>
+    <key>StartCalendarInterval</key>
+    <dict><key>Hour</key><integer>3</integer><key>Minute</key><integer>0</integer></dict>
+  </dict>
+  </plist>
+  ```
+
+* Windows: 이 명령으로 작업 스케줄러에 매일 도는 작업을 만듭니다.
+
+  ```bat
+  schtasks /Create /SC DAILY /ST 03:00 /TN automaticrest /TR "C:\Users\계정\.local\bin\automaticrest.exe collect worldbank_data --indicators SP.POP.TOTL --countries KOR --date 2015:2024"
+  ```
+
+* Linux: `crontab -e`를 열어 한 줄을 더합니다.
+
+  ```cron
+  0 3 * * * /home/계정/.local/bin/automaticrest collect worldbank_data --indicators SP.POP.TOTL --countries KOR --date 2015:2024
+  ```
+
+* 연결은 미리 켜 두어야 합니다. 꺼져 있으면 요청을 보내지 않고 종료 코드 3으로 끝납니다.
+* 컴퓨터가 꺼져 있으면 그날은 건너뜁니다. `automaticrest run show`로 마지막 수집을 확인하고, 빠졌으면 명령을 직접 실행합니다.
 
 ## 모은 데이터
 
