@@ -420,3 +420,132 @@ def test_collect_sec_writes_three_files(tmp_path: Path) -> None:
     assert counts == [1, 4, 3]
     with pytest.raises(ValueError, match="비어 있습니다"):
         collect_sec(tmp_path, [], contact=CONTACT, transport=server)
+
+
+ACCESSION = "0000320193-23-000106"
+XBRL_FOLDER = f"{WWW_URL}/Archives/edgar/data/320193/000032019323000106"
+XBRL_INDEX = f"{XBRL_FOLDER}/index.json"
+XBRL_VALUES = "example-20230930_htm.xml"
+XBRL_LABELS = "example-20230930_lab.xml"
+XBRL_SCHEMA = "example-20230930.xsd"
+
+
+def _xbrl_index(*names: str) -> dict[str, object]:
+    return {"directory": {"item": [{"name": name} for name in names]}}
+
+
+def test_xbrl_files_are_values_first_and_keep_the_original_bytes() -> None:
+    values = b"<values>" + CONTACT.encode() + b"\x00"
+    labels = b"<labels>" + CONTACT.encode() + b"\xff"
+    server = _Server(
+        {
+            XBRL_INDEX: _xbrl_index(XBRL_VALUES, XBRL_LABELS),
+            f"{XBRL_FOLDER}/{XBRL_VALUES}": values,
+            f"{XBRL_FOLDER}/{XBRL_LABELS}": labels,
+        }
+    )
+    found = _client(server).xbrl_files("320193", ACCESSION)
+    assert list(found.items()) == [(XBRL_VALUES, values), (XBRL_LABELS, labels)]
+    assert server.paths == [
+        XBRL_INDEX,
+        f"{XBRL_FOLDER}/{XBRL_VALUES}",
+        f"{XBRL_FOLDER}/{XBRL_LABELS}",
+    ]
+    assert server.headers == [{"User-Agent": f"{USER_AGENT} {CONTACT}"}] * 3
+
+
+def test_xbrl_files_use_the_schema_when_there_is_no_label_file() -> None:
+    server = _Server(
+        {
+            XBRL_INDEX: _xbrl_index(XBRL_VALUES, XBRL_SCHEMA),
+            f"{XBRL_FOLDER}/{XBRL_VALUES}": b"values",
+            f"{XBRL_FOLDER}/{XBRL_SCHEMA}": b"schema",
+        }
+    )
+    assert _client(server).xbrl_files(CIK, ACCESSION) == {
+        XBRL_VALUES: b"values",
+        XBRL_SCHEMA: b"schema",
+    }
+    assert server.paths == [
+        XBRL_INDEX,
+        f"{XBRL_FOLDER}/{XBRL_VALUES}",
+        f"{XBRL_FOLDER}/{XBRL_SCHEMA}",
+    ]
+
+
+def test_a_filing_without_values_is_empty() -> None:
+    server = _Server({XBRL_INDEX: _xbrl_index(XBRL_LABELS, XBRL_SCHEMA)})
+    assert _client(server).xbrl_files(CIK, ACCESSION) == {}
+    assert server.paths == [XBRL_INDEX]
+
+
+@pytest.mark.parametrize("names", [[XBRL_VALUES, "other_htm.xml"], [XBRL_VALUES]])
+def test_an_ambiguous_or_incomplete_xbrl_index_is_an_error(names: list[str]) -> None:
+    server = _Server({XBRL_INDEX: _xbrl_index(*names)})
+    with pytest.raises(ApiError):
+        _client(server).xbrl_files(CIK, ACCESSION)
+    assert server.paths == [XBRL_INDEX]
+
+
+def test_a_named_file_that_is_missing_is_an_error() -> None:
+    server = _Server({XBRL_INDEX: _xbrl_index(XBRL_VALUES, XBRL_LABELS)})
+    with pytest.raises(ApiError, match="목록에 있는 파일이 없습니다"):
+        _client(server).xbrl_files(CIK, ACCESSION)
+    assert server.paths == [XBRL_INDEX, f"{XBRL_FOLDER}/{XBRL_VALUES}"]
+
+
+def test_unsafe_names_in_the_index_are_skipped() -> None:
+    server = _Server(
+        {
+            XBRL_INDEX: _xbrl_index(
+                "../x_htm.xml",
+                ".hidden_htm.xml",
+                "한_htm.xml",
+                "bad name_htm.xml",
+                XBRL_VALUES,
+                XBRL_LABELS,
+            ),
+            f"{XBRL_FOLDER}/{XBRL_VALUES}": b"values",
+            f"{XBRL_FOLDER}/{XBRL_LABELS}": b"labels",
+        }
+    )
+    assert _client(server).xbrl_files(CIK, ACCESSION) == {
+        XBRL_VALUES: b"values",
+        XBRL_LABELS: b"labels",
+    }
+    assert server.paths == [
+        XBRL_INDEX,
+        f"{XBRL_FOLDER}/{XBRL_VALUES}",
+        f"{XBRL_FOLDER}/{XBRL_LABELS}",
+    ]
+    assert all(".." not in path for path in server.paths)
+
+
+def test_amendments_are_opt_in_for_each_form() -> None:
+    recent = _filings(
+        ("a-4", "2024-11-01", "10-K"),
+        ("a-5", "2024-10-01", "10-K/A"),
+        ("a-3", "2024-08-02", "10-Q"),
+        ("a-2", "2024-05-01", "10-Q/A"),
+    )
+    server = _Server({SUBMISSIONS: _company(recent)})
+    client = _client(server)
+    assert _numbers(client.filings(CIK, forms=["10-K"])) == ["a-4"]
+    assert _numbers(client.filings(CIK, forms=["10-K"], amendments=True)) == ["a-4", "a-5"]
+    assert _numbers(client.filings(CIK, forms=["10-Q"], amendments=True)) == ["a-3", "a-2"]
+
+
+def test_a_wrong_accession_is_refused_before_a_request() -> None:
+    server = _Server({})
+    with pytest.raises(ValueError):
+        _client(server).xbrl_files(CIK, "../000032019323000106")
+    assert server.paths == []
+
+
+def test_the_contact_is_hidden_in_xbrl_errors() -> None:
+    page = f"<html>{CONTACT} Undeclared Automated Tool</html>".encode()
+    with pytest.raises(ApiError) as info:
+        _client(_Server({XBRL_INDEX: page}, status=403)).xbrl_files(CIK, ACCESSION)
+    shown = "".join(traceback.format_exception(info.type, info.value, info.tb))
+    assert CONTACT not in shown
+    assert "Undeclared" not in shown
