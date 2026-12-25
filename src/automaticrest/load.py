@@ -17,6 +17,7 @@ from typing import Any
 
 from automaticrest.collect.client import CollectError, replace_lone_surrogates, write_rows_csv
 from automaticrest.datasets import Dataset
+from automaticrest.files import lock_file
 from automaticrest.settings import data_dir
 
 #: 다른 프로세스가 저장하는 동안 기다리는 시간(초).
@@ -119,7 +120,7 @@ class DataStore:
             path.parent.mkdir(parents=True, exist_ok=True)
             if not path.exists():
                 path.touch(mode=0o600)
-            lock = _lock(path, _RUN_LOCK_TIMEOUT)
+            lock = lock_file(path, _RUN_LOCK_TIMEOUT)
         if lock is None:
             raise RunInUseError(
                 f"지금 다른 곳에서 돌고 있는 수집입니다: {run_id}. "
@@ -225,7 +226,7 @@ class DataStore:
         if not path.is_file():
             return False
         with self._errors("저장소를 읽지"):
-            lock = _lock(path, 0.0)
+            lock = lock_file(path, 0.0)
         if lock is None:
             return True
         lock.close()
@@ -291,21 +292,6 @@ class DataStore:
             raise LoadError(
                 f"{action} 못했습니다({type(exc).__name__}): {exc} [{self.path}]"
             ) from exc
-
-
-def _lock(path: Path, timeout: float) -> sqlite3.Connection | None:
-    """빈 SQLite 파일을 잠근다. 돌려준 연결을 닫으면 풀린다. 이미 잠겨 있으면 `None`이다."""
-    db = sqlite3.connect(path, timeout=timeout, isolation_level=None)
-    try:
-        # 아무것도 적지 않으므로 되돌리는 데 쓰는 파일도 만들지 않는다.
-        db.execute("PRAGMA journal_mode = OFF")
-        db.execute("BEGIN IMMEDIATE")
-    except sqlite3.Error as exc:
-        db.close()
-        if "locked" in str(exc):
-            return None
-        raise
-    return db
 
 
 def _checked_cells(dataset: Dataset, rows: Sequence[Mapping[str, Any]]) -> list[_Cells]:

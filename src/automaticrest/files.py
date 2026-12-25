@@ -1,8 +1,9 @@
-"""내 계정만 읽고 쓰는 파일을 한 번에 바꿔 넣는 함수."""
+"""내 계정만 읽고 쓰는 파일을 한 번에 바꿔 넣고, 여러 프로세스가 함께 쓰는 것을 막는 함수."""
 
 from __future__ import annotations
 
 import os
+import sqlite3
 import tempfile
 import time
 from pathlib import Path
@@ -36,3 +37,18 @@ def _replace(source: Path, target: Path) -> None:
         else:
             return
     os.replace(source, target)
+
+
+def lock_file(path: Path, timeout: float) -> sqlite3.Connection | None:
+    """빈 SQLite 파일을 잠근다. 돌려준 연결을 닫으면 풀린다. 이미 잠겨 있으면 `None`이다."""
+    db = sqlite3.connect(path, timeout=timeout, isolation_level=None)
+    try:
+        # 아무것도 적지 않으므로 되돌리는 데 쓰는 파일도 만들지 않는다.
+        db.execute("PRAGMA journal_mode = OFF")
+        db.execute("BEGIN IMMEDIATE")
+    except sqlite3.Error as exc:
+        db.close()
+        if "locked" in str(exc):
+            return None
+        raise
+    return db
