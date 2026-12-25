@@ -66,7 +66,8 @@ class Connection:
     이름이고, 키는 그쪽에 하나만 보관한다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
 
     `limits`는 서비스가 정한 요청 한도다. 한도를 API마다 따로 세는 서비스면 `api_segments`가
-    API 하나를 가리키는 경로 조각의 수이고, 0이면 연결 전체를 함께 센다.
+    API 하나를 가리키는 경로 조각의 수이고, 0이면 연결 전체를 함께 센다. 같은 서비스가 받는 요청을
+    한도로 합쳐 세는 연결이면 `counted_with`가 그 연결의 이름이고, 횟수는 그쪽으로 모아서 센다.
     """
 
     name: str
@@ -82,13 +83,20 @@ class Connection:
     terms: str = ""
     limits: Limits = Limits(second=_PER_SECOND)
     api_segments: int = 0
+    counted_with: str | None = None
 
     def masked(self, key: ApiKey) -> str:
         """키를 화면에 보여 줄 모양 — 끝 4자리나 `****`."""
         return MASK if self.key_hidden else key.masked()
 
     def counted_as(self, path: str) -> str:
-        """요청 횟수를 함께 셀 이름. API마다 따로 세는 서비스면 경로의 앞부분을 붙인다."""
+        """요청 횟수를 함께 셀 이름.
+
+        다른 연결과 합쳐 세는 연결이면 그 이름을 돌려준다. API마다 따로 세는 서비스면
+        경로의 앞부분을 붙인다.
+        """
+        if self.counted_with is not None:
+            return self.counted_with
         return "/".join([self.name, *path.split("/")[1 : self.api_segments + 1]])
 
 
@@ -107,6 +115,7 @@ def _connection(
     terms: str = "",
     limits: Limits = Limits(second=_PER_SECOND),
     api_segments: int = 0,
+    counted_with: str | None = None,
 ) -> Connection:
     """프리셋의 기본 주소에서 호스트를 꺼내 연결을 만든다."""
     return Connection(
@@ -123,6 +132,7 @@ def _connection(
         terms,
         limits,
         api_segments,
+        counted_with,
     )
 
 
@@ -243,9 +253,9 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_hidden=True,
             key_label=sec.CONTACT_LABEL,
             terms=_SEC_TERMS,
-            limits=Limits(second=10),
+            limits=Limits(second=9),
         ),
-        # SEC는 두 호스트에 보낸 요청을 합쳐서 센다. 여기서 1건, 위에서 9건(90%)이면 모두 10건이다.
+        # SEC는 두 주소에 보낸 요청을 합쳐서 센다. `sec`과 함께 세니 초당 9건의 90%만 모두 나간다.
         _connection(
             sec.WWW_SERVICE,
             "미국 SEC 기업 목록",
@@ -256,7 +266,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_label=sec.CONTACT_LABEL,
             key_from=sec.SERVICE,
             terms=_SEC_TERMS,
-            limits=Limits(second=1),
+            limits=Limits(second=9),
+            counted_with=sec.SERVICE,
         ),
         _connection(
             twse.SERVICE,

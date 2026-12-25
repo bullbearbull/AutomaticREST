@@ -33,6 +33,12 @@ def _take(limits: Limits, count: int = 1, scope: str = "sample") -> None:
         RequestCounter().take(scope, limits, "보기")
 
 
+def _send(name: str) -> None:
+    """연결 하나에 요청을 보내는 것처럼 그 이름과 한도로 센다."""
+    connection = CONNECTIONS[name]
+    RequestCounter().take(connection.counted_as("/"), connection.limits, connection.title)
+
+
 def _stopped(limits: Limits, scope: str = "sample") -> RequestLimitReached:
     """한도에 닿아 멈춘 오류."""
     with pytest.raises(RequestLimitReached) as info:
@@ -52,22 +58,30 @@ def test_the_limits_of_every_connection() -> None:
         "krx": Limits(second=1, day=10_000, korean_day=True),
         "law": Limits(second=1),
         "opendart": Limits(second=1, minute=1_000, day=20_000),
-        "sec": Limits(second=10),
-        "sec_www": Limits(second=1),
+        "sec": Limits(second=9),
+        "sec_www": Limits(second=9),
         "twse": Limits(second=1),
         "worldbank": Limits(second=1),
     }
 
 
-def test_both_sec_hosts_together_stay_within_ten_a_second() -> None:
-    seconds = [CONNECTIONS[name].limits.second for name in ("sec", "sec_www")]
-    assert sum(usable(limit) for limit in seconds if limit is not None) == 10
+def test_both_sec_hosts_together_stay_within_eight_a_second(fake_time: FakeTime) -> None:
+    started = fake_time.now = float(int(fake_time.now))
+    sent = []
+    for name in ("sec", "sec_www") * 6:
+        _send(name)
+        sent.append(fake_time.now - started)
+    # 초당 9건의 90%를 둘이 함께 쓴다. 아홉 번째는 1초 뒤에 나간다.
+    assert sent[:8] == [0.0] * 8
+    assert sent[8:] == pytest.approx([1.0] * 4)
 
 
 def test_only_the_portal_counts_each_api_apart() -> None:
     path = "/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev"
     counted = {name: connection.counted_as(path) for name, connection in CONNECTIONS.items()}
     assert counted.pop("data.go.kr") == "data.go.kr/1613000/RTMSDataSvcAptTradeDev"
+    # SEC의 두 연결은 합쳐서 셀 이름으로 돌아온다.
+    assert counted.pop("sec_www") == counted.pop("sec") == "sec"
     assert counted == {name: name for name in counted}
 
 
@@ -186,6 +200,24 @@ def test_a_long_pause_ends_within_a_day(fake_time: FakeTime) -> None:
     assert RequestCounter().pause("sample", 10 * DAY) == fake_time.now + DAY
 
 
+def test_a_pause_on_one_sec_host_stops_the_other(fake_time: FakeTime) -> None:
+    """두 주소를 합쳐 세므로, 한쪽에서 멈춘 시간은 다른쪽에도 걸린다."""
+    fake_time.now = float(int(fake_time.now))
+    started = fake_time.now
+    assert RequestCounter().pause(CONNECTIONS["sec"].counted_as("/"), 600) == started + 600
+    error = _stopped(CONNECTIONS["sec_www"].limits, scope=CONNECTIONS["sec_www"].counted_as("/"))
+    assert error.retry_at is not None
+    assert error.retry_at.timestamp() == started + 600
+    assert "넘었다고 답함" in str(error)
+
+
+def test_a_pause_stops_only_the_connections_that_share_a_name(fake_time: FakeTime) -> None:
+    RequestCounter().pause(CONNECTIONS["sec"].counted_as("/"), 600)
+    for name in ("edinet", "edinet_dl", "krx", "twse"):
+        _send(name)
+    assert fake_time.slept == []
+
+
 def test_a_clock_that_goes_back_does_not_block_for_long(fake_time: FakeTime) -> None:
     limits = Limits(day=1)
     fake_time.now += 365 * DAY
@@ -301,3 +333,32 @@ def test_a_broken_limit_file_is_reported(content: str, fresh_home: Path) -> None
         LimitStore().get("krx")
     assert LimitStore().reset("krx")
     assert LimitStore().get("krx") == CONNECTIONS["krx"].limits
+
+
+def _refuse(*args: object, **kwargs: object) -> None:
+    """파일을 쓰거나 지우려 하면 오류가 나게 한다. 어떤 운영체제에서든 같다."""
+    raise OSError("기록할 수 없는 폴더")
+
+
+def test_a_limit_that_cannot_be_saved_keeps_the_earlier_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = LimitStore()
+    assert store.save("krx", {"day": 50_000}) == Limits(second=1, day=50_000, korean_day=True)
+    monkeypatch.setattr(limits_module, "write_private", _refuse)
+    with pytest.raises(LimitError, match=r"^요청 한도를 저장하지 못했습니다"):
+        store.save("krx", {"hour": 5})
+    # 저장하지 못하면 이전에 고친 수가 그대로 남는다.
+    assert store.changed("krx") == {"day": 50_000}
+    assert store.get("krx") == Limits(second=1, day=50_000, korean_day=True)
+
+
+def test_a_limit_that_cannot_be_deleted_keeps_the_saved_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = LimitStore()
+    assert store.save("krx", {"day": 50_000}) == Limits(second=1, day=50_000, korean_day=True)
+    monkeypatch.setattr(Path, "unlink", _refuse)
+    with pytest.raises(LimitError, match=r"^요청 한도를 되돌리지 못했습니다"):
+        store.reset("krx")
+    assert store.get("krx") == Limits(second=1, day=50_000, korean_day=True)
