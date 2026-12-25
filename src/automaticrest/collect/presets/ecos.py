@@ -268,7 +268,7 @@ def _check_cycle(cycle: str) -> str:
 def _check_period(cycle: str, value: str, label: str) -> str:
     """주기에 맞는 날짜 형식인지, 달·분기·반기·날짜가 범위 안인지 확인한다."""
     token = value.strip()
-    match = re.fullmatch(_PERIOD_PATTERNS[cycle], token)
+    match = re.fullmatch(_PERIOD_PATTERNS[cycle], token, flags=re.ASCII)
     if match is None:
         raise ValueError(f"{label}는 {cycle} 주기의 형식이어야 합니다: {token!r}")
     if cycle in ("M", "SM") and not 1 <= int(match.group(2)) <= 12:

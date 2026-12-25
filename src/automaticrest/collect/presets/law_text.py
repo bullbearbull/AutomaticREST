@@ -111,7 +111,7 @@ def collect_law_text(
     limiter: RateLimiter | None = None,
 ) -> Path:
     """법령마다 전문을 받아 `law_text.csv`로 저장하고 그 경로를 돌려준다."""
-    ids = [_check_law_id(law_id) for law_id in law_ids]
+    ids = list(dict.fromkeys(_check_law_id(law_id) for law_id in law_ids))
     if not ids:
         raise ValueError("법령ID가 하나도 없습니다.")
     client = LawTextClient(oc, transport=transport, limiter=limiter)

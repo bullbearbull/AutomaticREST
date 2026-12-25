@@ -69,7 +69,7 @@ def _check_prec_id(prec_id: str | int) -> str:
         or not prec_id.lstrip("0")
     ):
         raise ValueError("판례일련번호는 양의 정수여야 합니다.")
-    return prec_id
+    return prec_id.lstrip("0")
 
 
 class PrecTextClient:

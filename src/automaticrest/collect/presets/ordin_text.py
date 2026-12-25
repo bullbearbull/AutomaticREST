@@ -42,7 +42,7 @@ KIND_NAMES = dict(
         strict=True,
     )
 )
-ARTICLE_FIELDS = frozenset({"조문번호", "조문여부", "조제목", "조내용"})
+ARTICLE_FIELDS = frozenset({"조문번호", "조문가지번호", "조문여부", "조제목", "조내용"})
 ADDITIVE_FIELDS = frozenset({"부칙공포일자", "부칙공포번호", "부칙내용"})
 APPENDIX_FIELDS = frozenset(
     {"별표번호", "별표가지번호", "별표구분", "별표제목", "별표첨부파일명", "별표내용"}
@@ -59,6 +59,7 @@ OMIT_FIELDS = {"전화번호", "개정문내용", "제개정이유내용"}
 PART_SOURCES = frozenset(
     [
         "조문번호",
+        "조문가지번호",
         "조문여부",
         "조제목",
         "조내용",
@@ -221,7 +222,7 @@ def _article_row(item: dict[str, Any]) -> dict[str, Any]:
     return {
         "구분": "제목" if item.get("조문여부") == "N" else "조",
         "번호": _article_number(item.get("조문번호")),
-        "가지번호": "",
+        "가지번호": _article_number(item.get("조문가지번호")),
         "제목": _text(item.get("조제목")),
         "내용": _text(item.get("조내용")),
     }
