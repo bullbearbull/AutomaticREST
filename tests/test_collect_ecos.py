@@ -441,6 +441,46 @@ def test_search_rejects_a_blank_stat_code(stat_code: str) -> None:
         client.statistic_search(stat_code, "M", "202401", "202401")
 
 
+@pytest.mark.parametrize(
+    ("cycle", "start", "end"),
+    [
+        ("A", "2024", "2023"),
+        ("S", "2024S1", "2023S2"),
+        ("Q", "2024Q1", "2023Q4"),
+        ("M", "202412", "202401"),
+        ("SM", "202401S2", "202312S1"),
+        ("D", "20240102", "20240101"),
+    ],
+)
+def test_search_rejects_an_end_before_the_start(cycle: str, start: str, end: str) -> None:
+    transport = FakeTransport({})
+    with pytest.raises(ValueError, match="앞설 수 없습니다"):
+        _client(transport).statistic_search("722Y001", cycle, start, end)
+    assert transport.urls == []
+
+
+@pytest.mark.parametrize(
+    ("cycle", "period"),
+    [("A", "2024"), ("S", "2024S1"), ("Q", "2024Q1"), ("M", "202412"), ("SM", "202412S1")],
+)
+def test_search_accepts_the_same_start_and_end(cycle: str, period: str) -> None:
+    transport = FakeTransport({"StatisticSearch": [_json(_search_payload([_row()], 1))]})
+    _client(transport).statistic_search("722Y001", cycle, period, period)
+    assert _segments(transport.urls[0])[8] == period
+
+
+def test_search_reads_one_item_code_given_as_a_string() -> None:
+    transport = FakeTransport({"StatisticSearch": [_json(_search_payload([_row()], 1))]})
+    _client(transport).statistic_search("722Y001", "M", "202401", "202412", "0001")
+    assert _segments(transport.urls[0])[6:] == ["722Y001", "M", "202401", "202412", "0001"]
+
+
+def test_search_reads_an_empty_item_code_string_as_no_code() -> None:
+    transport = FakeTransport({"StatisticSearch": [_json(_search_payload([_row()], 1))]})
+    _client(transport).statistic_search("722Y001", "M", "202401", "202412", "")
+    assert _segments(transport.urls[0])[6:] == ["722Y001", "M", "202401", "202412"]
+
+
 def test_search_rejects_more_than_four_item_codes() -> None:
     client = _client(FakeTransport({}))
     with pytest.raises(ValueError):

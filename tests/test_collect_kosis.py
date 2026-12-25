@@ -394,6 +394,44 @@ def test_bad_period_values_raise(period: str, value: str) -> None:
         _data(client, prd_se=period, start=value, end=value)
 
 
+@pytest.mark.parametrize(
+    ("period", "start", "end"),
+    [
+        ("D", "20240102", "20240101"),
+        ("M", "202412", "202401"),
+        ("Q", "202404", "202401"),
+        ("H", "202402", "202401"),
+        ("S", "202402", "202401"),
+        ("Y", "2024", "2023"),
+        ("F", "2024", "2023"),
+        ("IR", "202401", "202312"),
+    ],
+)
+def test_reversed_period_raises(period: str, start: str, end: str) -> None:
+    transport = FakeTransport([])
+    with pytest.raises(ValueError, match="앞설 수 없습니다"):
+        _data(_client(transport), prd_se=period, start=start, end=end)
+    assert transport.urls == []
+
+
+@pytest.mark.parametrize(
+    ("period", "start", "end"),
+    [
+        ("D", "20240229", "20240229"),
+        ("M", "202401", "202412"),
+        ("IR", "2024", "202401"),
+        ("IR", "20240210", "202401"),
+    ],
+)
+def test_periods_of_different_lengths_or_the_same_day_still_work(
+    period: str, start: str, end: str
+) -> None:
+    transport = FakeTransport([_json([])])
+    _data(_client(transport), prd_se=period, start=start, end=end)
+    query = _query(transport.urls[0])
+    assert (query[START_FIELD], query[END_FIELD]) == ([start], [end])
+
+
 def test_full_width_digits_in_a_period_are_rejected() -> None:
     client = _client(FakeTransport([]))
     with pytest.raises(ValueError):

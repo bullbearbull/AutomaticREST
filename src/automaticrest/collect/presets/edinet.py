@@ -130,18 +130,21 @@ class EdinetClient:
         self,
         date: str,
         *,
-        edinet_codes: Iterable[str] | None = None,
-        doc_types: Iterable[str] | None = None,
+        edinet_codes: str | Iterable[str] | None = None,
+        doc_types: str | Iterable[str] | None = None,
     ) -> list[dict[str, Any]]:
         """하루에 올라온 서류의 목록을 읽는다. 날짜는 일본 시간으로 `2024-06-20`처럼 준다.
 
         `edinet_codes`(낸 회사)와 `doc_types`(서류 종류)를 주면 받은 목록에서 그것만 고른다.
+        글 하나로도 줄 수 있고, 그럴 때는 글자를 쪼개지 않는다.
         행은 `date`와 `seqNumber`로 구분한다. 취하됐거나 열람 기간이 끝난 서류는 번호만 남고
         다른 칸이 비어 있어서, 골라 받으면 나오지 않는다.
         """
         day = _check_date(date).isoformat()
         wanted = {"edinetCode": edinet_codes, "docTypeCode": doc_types}
-        chosen = {name: set(values) for name, values in wanted.items() if values is not None}
+        chosen = {
+            name: set(_filter_list(values)) for name, values in wanted.items() if values is not None
+        }
         with masked_errors(self._api_key.secret):
             status, body = self._get("documents.json", {"date": day, "type": _LIST})
             payload = decode_json_object(body)
@@ -158,14 +161,17 @@ class EdinetClient:
         ]
         return mask_secret_in_rows(found, self._api_key.secret)
 
-    def values(self, doc_id: str, elements: Iterable[str] | None = None) -> list[dict[str, Any]]:
+    def values(
+        self, doc_id: str, elements: str | Iterable[str] | None = None
+    ) -> list[dict[str, Any]]:
         """서류 하나에 든 값(XBRL을 CSV로 바꾼 것)을 읽는다. `elements`를 주면 그 항목만 고른다.
 
+        글 하나로도 줄 수 있고, 그럴 때는 글자를 쪼개지 않는다.
         서류 목록의 `csvFlag`가 1인 서류에만 있다. 값이 없는 서류, 없는 번호, 열람 기간이 끝난
         서류는 구분되지 않고 모두 빈 목록이다. 글로 된 값은 EDINET이 30,000자에서 자른다.
         """
         number = check_doc_id(doc_id)
-        chosen = None if elements is None else set(elements)
+        chosen = None if elements is None else set(_filter_list(elements))
         with masked_errors(self._api_key.secret):
             status, body = self._get(f"documents/{number}", {"type": _CSV})
             if status != HTTP_OK or not _looks_like_zip(body):
@@ -215,8 +221,8 @@ def collect_edinet(
     start: str,
     end: str | None = None,
     *,
-    edinet_codes: Iterable[str] | None = None,
-    doc_types: Iterable[str] | None = None,
+    edinet_codes: str | Iterable[str] | None = None,
+    doc_types: str | Iterable[str] | None = None,
     api_key: str | None = None,
     transport: Transport | None = None,
     limiter: RateLimiter | None = None,
@@ -227,8 +233,8 @@ def collect_edinet(
     한 번씩 더 요청해서 받으므로 회사나 서류 종류를 좁혀서 쓴다.
     """
     dates = days(start, end)
-    codes = None if edinet_codes is None else list(edinet_codes)
-    types = None if doc_types is None else list(doc_types)
+    codes = None if edinet_codes is None else _filter_list(edinet_codes)
+    types = None if doc_types is None else _filter_list(doc_types)
     client = EdinetClient(api_key, transport=transport, limiter=limiter)
     documents = [
         row for day in dates for row in client.documents(day, edinet_codes=codes, doc_types=types)
@@ -315,6 +321,11 @@ def _invalid(service: str, text: str) -> ApiError:
     return ApiError(service, INVALID_RESPONSE, text, status=HTTP_OK)
 
 
+def _filter_list(given: str | Iterable[str]) -> list[str]:
+    """고름값을 목록으로 바꾼다. 글 하나는 목록 하나로 보고 글을 글자로 쪼개지 않는다."""
+    return [given] if isinstance(given, str) else list(given)
+
+
 def _looks_like_zip(body: bytes) -> bool:
     """ZIP 파일 시그니처(`PK`)로 시작하는지 본다."""
     return body.startswith(b"PK")
@@ -333,7 +344,7 @@ def _csv_files(service: str, body: bytes) -> Iterator[tuple[str, bytes]]:
                     content = read_limited(handle, left)
                 left -= len(content)
                 yield name.rsplit("/", 1)[-1], content
-    except (zipfile.BadZipFile, zlib.error):
+    except (zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError):
         raise _invalid(service, "ZIP을 열 수 없습니다.") from None
 
 

@@ -77,6 +77,8 @@ _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
 _MIXED_PERIOD_MESSAGE = "기간(start·end)과 최근 시점 개수(latest)는 함께 쓸 수 없습니다."
 #: 둘 다 없이 부르면 오류가 아니라 데이터 없음(30)으로 답한다.
 _NO_PERIOD_MESSAGE = "기간(start·end)이나 최근 시점 개수(latest) 가운데 하나를 주어야 합니다."
+#: 기간의 순서가 뒤집혔을 때의 글.
+_REVERSED_PERIOD_MESSAGE = "end는 start보다 앞설 수 없습니다."
 
 #: 숫자는 `\d`로 적되 `re.ASCII`로만 맞춰, 전각 숫자(`\uff12` 같은)는 거부한다.
 #: 연·월 두 값으로 된 시점(월·분기·반기 공통).
@@ -194,8 +196,8 @@ class KosisClient:
         """통합검색 결과를 읽는다. `start_count`는 결과 묶음 번호(1부터)다."""
         params = {
             "searchNm": _require_code(keyword, "검색어"),
-            "startCount": str(_positive(start_count, "페이지 번호")),
-            "resultCount": str(_positive(result_count, "데이터 출력 개수")),
+            "startCount": str(_positive(start_count, "페이지 번호는")),
+            "resultCount": str(_positive(result_count, "데이터 출력 개수는")),
         }
         return self._fetch(STATISTICS_SEARCH_PATH, params)
 
@@ -356,13 +358,13 @@ def _time_params(
     if latest is not None:
         if start is not None or end is not None:
             raise ValueError(_MIXED_PERIOD_MESSAGE)
-        params = {"newEstPrdCnt": str(_positive(latest, "최근수록시점 개수"))}
+        params = {"newEstPrdCnt": str(_positive(latest, "최근수록시점 개수는"))}
     elif start is None and end is None:
         raise ValueError(_NO_PERIOD_MESSAGE)
     else:
         params = _range_params(period, start, end)
     if interval is not None:
-        params["prdInterval"] = str(_positive(interval, "수록시점 간격"))
+        params["prdInterval"] = str(_positive(interval, "수록시점 간격은"))
     return params
 
 
@@ -370,10 +372,11 @@ def _range_params(period: str, start: str | None, end: str | None) -> dict[str, 
     """시작·종료 시점을 주기 형식에 맞춰 확인하고 인자로 만든다."""
     if start is None or end is None:
         raise ValueError("기간은 start와 end를 함께 주어야 합니다.")
-    return {
-        "startPrdDe": _check_period(period, start, "시작수록시점"),
-        "endPrdDe": _check_period(period, end, "종료수록시점"),
-    }
+    begin = _check_period(period, start, "시작수록시점")
+    finish = _check_period(period, end, "종료수록시점")
+    if len(begin) == len(finish) and finish < begin:
+        raise ValueError(_REVERSED_PERIOD_MESSAGE)
+    return {"startPrdDe": begin, "endPrdDe": finish}
 
 
 def _check_period(period: str, value: str, label: str) -> str:
@@ -423,10 +426,10 @@ def _check_day(match: re.Match[str], label: str) -> None:
         raise ValueError(f"{label}가 달력에 없는 날짜입니다.") from None
 
 
-def _positive(value: int, label: str) -> int:
-    """1 이상의 정수인지 확인한다(참·거짓과 다른 형은 거부)."""
+def _positive(value: int, subject: str) -> int:
+    """1 이상의 정수인지 확인한다(참·거짓과 다른 형은 거부). `subject`는 조사까지 적는다."""
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-        raise ValueError(f"{label}는 1 이상의 정수여야 합니다.")
+        raise ValueError(f"{subject} 1 이상의 정수여야 합니다.")
     return value
 
 

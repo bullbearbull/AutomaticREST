@@ -43,6 +43,8 @@ CODE_LIMIT_EXCEEDED = "ERROR-602"
 MAX_ITEM_CODES = 4
 #: 통계표코드를 받는 인자의 이름표. 값이 비면 `ValueError`의 글에 쓴다.
 _STAT_CODE_LABEL = "통계표코드"
+#: 기간의 순서가 뒤집혔을 때의 글.
+_REVERSED_MESSAGE = "end는 start보다 앞설 수 없습니다."
 
 #: 주기 코드(문서: 년 A, 반년 S, 분기 Q, 월 M, 반월 SM, 일 D).
 CYCLES = ("A", "S", "Q", "M", "SM", "D")
@@ -106,7 +108,7 @@ class EcosClient:
         cycle: str,
         start: str,
         end: str,
-        item_codes: Sequence[str] = (),
+        item_codes: str | Sequence[str] = (),
     ) -> list[dict[str, Any]]:
         """한 통계표의 시계열을 기간 전체에 걸쳐 모은다.
 
@@ -116,6 +118,8 @@ class EcosClient:
         period = _check_cycle(cycle)
         begin = _check_period(period, start, "검색시작일자")
         finish = _check_period(period, end, "검색종료일자")
+        if finish < begin:
+            raise ValueError(_REVERSED_MESSAGE)
         args = [code, period, begin, finish, *_item_codes(item_codes)]
         return self._collect(STATISTIC_SEARCH, args)
 
@@ -177,7 +181,7 @@ def collect_ecos(
     cycle: str,
     start: str,
     end: str,
-    item_codes: Sequence[str] = (),
+    item_codes: str | Sequence[str] = (),
     api_key: str | None = None,
     transport: Transport | None = None,
     limiter: RateLimiter | None = None,
@@ -283,9 +287,10 @@ def _check_day(match: re.Match[str], label: str) -> None:
         raise ValueError(f"{label}가 달력에 없는 날짜입니다.") from None
 
 
-def _item_codes(codes: Sequence[str]) -> list[str]:
-    """항목코드를 다듬어 뒤쪽 빈 값을 떼고, 1~4개인지 확인한다."""
-    tokens = [code.strip() for code in codes]
+def _item_codes(codes: str | Sequence[str]) -> list[str]:
+    """항목코드를 다듬어 뒤쪽 빈 값을 떼고, 1~4개인지 확인한다. 글로 준 것도 한 개로 본다."""
+    given = [codes] if isinstance(codes, str) else codes
+    tokens = [code.strip() for code in given]
     while tokens and not tokens[-1]:
         tokens.pop()
     if len(tokens) > MAX_ITEM_CODES:

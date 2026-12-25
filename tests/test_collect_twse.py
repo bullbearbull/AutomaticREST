@@ -106,6 +106,52 @@ def test_nothing_is_sent_without_an_outlet() -> None:
         TwseClient(limiter=RateLimiter(0.0)).companies()
 
 
+def test_numeric_references_in_text_values_are_decoded() -> None:
+    body = json.dumps(
+        [
+            {
+                "公司名稱": "王&#22531;明",
+                "主旨": "&#x5803;字&#48;號 &amp; &lt;2&gt;",
+                "數": 1,
+                "空": None,
+            }
+        ]
+    )
+    assert _client(200, body.encode()).companies() == [
+        {"公司名稱": "王堃明", "主旨": "堃字0號 &amp; &lt;2&gt;", "數": 1, "空": None}
+    ]
+
+
+def test_references_to_unusable_characters_stay_as_they_are() -> None:
+    body = json.dumps([{"主旨": "&#0; &#x0; &#xD800; &#99999999; &#x110000;"}])
+    assert _client(200, body.encode()).companies() == [
+        {"主旨": "&#0; &#x0; &#xD800; &#99999999; &#x110000;"}
+    ]
+
+
+def test_speaker_time_is_filled_to_six_digits() -> None:
+    body = json.dumps(
+        [
+            {"發言時間": "70003", "主旨": "70003"},
+            {"發言時間": "140147"},
+            {"發言時間": "7000"},
+            {"發言時間": ""},
+            {"發言時間": "09:00:03"},
+            {"發言時間": None},
+        ]
+    )
+    rows = _client(200, body.encode()).announcements()
+    assert [row["發言時間"] for row in rows] == [
+        "070003",
+        "140147",
+        "007000",
+        "",
+        "09:00:03",
+        None,
+    ]
+    assert rows[0]["主旨"] == "70003"
+
+
 def test_every_table_is_saved(tmp_path: Path) -> None:
     server = _Server()
     paths = collect_twse(tmp_path / "out", transport=server, limiter=RateLimiter(0.0))
