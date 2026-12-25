@@ -548,6 +548,19 @@ def test_search_scope_outside_one_and_two_is_rejected() -> None:
         client.search("law", search_scope=3)
 
 
+def test_precedents_can_be_searched_by_cited_case() -> None:
+    row = {"판례일련번호": "1", "사건명": "가나다 사건"}
+    transport = FakeTransport([_json(_payload("prec", [row], total=1))])
+    assert _client(transport).search("prec", query="2009느합133", search_scope=3) == [row]
+    assert _query(transport.urls[0])["search"] == ["3"]
+
+
+def test_search_scope_outside_one_to_three_is_rejected_for_precedents() -> None:
+    transport = FakeTransport([])
+    with pytest.raises(ValueError, match="참조판례"):
+        _client(transport).search("prec", search_scope=4)
+
+
 def test_search_scope_boolean_is_rejected() -> None:
     transport = FakeTransport([_json(_payload("law", [], total=0))])
     client = _client(transport)

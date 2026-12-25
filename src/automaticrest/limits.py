@@ -140,11 +140,16 @@ class RequestCounter:
             time.sleep(free - now)
 
     def pause(self, scope: str, seconds: float) -> float:
-        """서비스가 알려 준 시간만큼 요청을 멈춘다. 하루까지만 받고, 다시 보낼 시각을 돌려준다."""
+        """서비스가 알려 준 시간만큼 멈추고, 기존 대기보다 짧아지지 않게 종료 시각을 돌려준다."""
         with self._transaction() as db:
             until = time.time() + min(max(seconds, 0.0), _DAY)
-            db.execute("INSERT OR REPLACE INTO paused VALUES (?, ?)", (scope, until))
-        return until
+            db.execute(
+                "INSERT INTO paused (scope, until) VALUES (?, ?) "
+                "ON CONFLICT(scope) DO UPDATE SET until = MAX(paused.until, excluded.until)",
+                (scope, until),
+            )
+            row = db.execute("SELECT until FROM paused WHERE scope = ?", (scope,)).fetchone()
+            return float(row[0]) if row is not None else until
 
     @contextmanager
     def _transaction(self) -> Iterator[sqlite3.Connection]:

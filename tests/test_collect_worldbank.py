@@ -895,6 +895,15 @@ def test_a_null_value_is_written_as_a_blank_cell(tmp_path: Path) -> None:
     assert rows[1][rows[0].index(ROW_VALUE)] == ""
 
 
+def test_an_indicator_repeated_in_another_case_is_requested_once(tmp_path: Path) -> None:
+    transport = FakeTransport([_body([_data_row()]), _body([_data_row()])])
+    path = collect_worldbank(
+        tmp_path, [GDP, GDP.lower()], transport=transport, limiter=RateLimiter(0.0)
+    )
+    assert _paths(transport) == [f"/v2/country/all/indicator/{GDP}"]
+    assert len(_csv_rows(path)) == 1 + 1
+
+
 def test_several_indicators_are_joined_and_duplicates_removed(tmp_path: Path) -> None:
     responses = [_body([_data_row("2021")]), _body([_data_row("2020")])]
     transport = FakeTransport(responses)

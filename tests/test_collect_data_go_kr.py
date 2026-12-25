@@ -169,6 +169,22 @@ def test_get_items_reads_xml_items() -> None:
     assert rows == [{"name": "가나다", "value": "1"}]
 
 
+@pytest.mark.parametrize(
+    "body",
+    [
+        '<response xmlns="urn:data"><header><resultCode>00</resultCode></header>'
+        "<body><items><item><name>가나다</name></item></items>"
+        "<pageNo>1</pageNo><totalCount>1</totalCount></body></response>",
+        '<d:response xmlns:d="urn:data"><d:header><d:resultCode>00</d:resultCode></d:header>'
+        "<d:body><d:items><d:item><d:name>가나다</d:name></d:item></d:items>"
+        "<d:pageNo>1</d:pageNo><d:totalCount>1</d:totalCount></d:body></d:response>",
+    ],
+)
+def test_get_items_reads_xml_with_a_namespace(body: str) -> None:
+    client = _client(FakeTransport([(200, body.encode("utf-8"))]))
+    assert client.get_items(PATH, {}) == [{"name": "가나다"}]
+
+
 def test_get_items_strips_whitespace_around_xml_text() -> None:
     body = _xml_page(["<name>  가나다  </name>"], total=1)
     rows = _client(FakeTransport([(200, body)])).get_items(PATH, {})
@@ -277,6 +293,16 @@ def test_get_items_raises_for_a_gateway_error() -> None:
         client.get_items(PATH, {}, data_type="JSON")
     assert info.value.code == "30"
     assert info.value.message == "등록되지 않은 서비스 키"
+
+
+def test_get_items_reads_a_gateway_error_with_a_namespace() -> None:
+    body = GATEWAY_XML.replace(
+        "<OpenAPI_ServiceResponse>", '<OpenAPI_ServiceResponse xmlns="urn:x">'
+    )
+    client = _client(FakeTransport([(200, body.encode("utf-8"))]))
+    with pytest.raises(ApiError) as info:
+        client.get_items(PATH, {})
+    assert info.value.code == "30"
 
 
 def test_get_items_reads_a_gateway_error_in_json() -> None:

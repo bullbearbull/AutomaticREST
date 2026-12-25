@@ -845,7 +845,12 @@ _LAW_SEARCH = tuple(
         title,
         (
             Condition("query", "검색어", "자동차"),
-            Condition("search_scope", "검색 범위(1 이름, 2 본문)", 1, number=True),
+            Condition(
+                "search_scope",
+                f"검색 범위(1 이름, 2 본문{', 3 참조판례' if target == 'prec' else ''})",
+                1,
+                number=True,
+            ),
             Condition("sort", "정렬(ddes 날짜 내림차순 등)", "ddes"),
             Condition("filters", "대상마다 있는 추가 조건(이름=값)", ("org=1613000",), many=True),
             _MAX_ROWS,

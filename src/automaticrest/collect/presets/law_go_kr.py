@@ -56,8 +56,9 @@ _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
 TARGETS = ("law", "prec", "admrul", "ordin", "expc")
 #: 응답에서 행 목록을 싣는 키 — 자치법규(`ordin`) 응답도 행을 `law` 아래에 둔다.
 ROW_KEYS = {"law": "law", "prec": "prec", "admrul": "admrul", "ordin": "law", "expc": "expc"}
-#: 검색범위 — 1은 이름, 2는 본문.
+#: 검색범위 — 1은 이름, 2는 본문, 판례(`prec`)만 3은 참조판례.
 SEARCH_SCOPES = (1, 2)
+PREC_SEARCH_SCOPES = (1, 2, 3)
 MIN_DISPLAY = 1
 MAX_DISPLAY = 100
 DEFAULT_DISPLAY = 100
@@ -126,7 +127,8 @@ class LawClient:
     ) -> list[dict[str, Any]]:
         """`target` 목록을 `page` 1부터 `totalCnt`까지 모아 돌려준다.
 
-        `search_scope`는 1(이름)·2(본문)이고 `filters`는 대상별 추가 조건이다.
+        `search_scope`는 1(이름)·2(본문)이고 `prec`는 3(참조판례)도 받는다.
+        `filters`는 대상별 추가 조건이다.
         빈 쪽이 오면 멈추고, `max_rows`를 주면 그만큼만 모은다. 받을 쪽이 상한을 넘으면
         `TooManyPagesError`를 내고, 행이 있는 쪽의 쪽 번호가 요청한 값과 다르면 `ApiError`를 낸다.
         """
@@ -208,7 +210,7 @@ def _base_params(
     _add_text(params, QUERY_PARAM, query)
     _add_text(params, SORT_PARAM, sort)
     if search_scope is not None:
-        params[SEARCH_PARAM] = str(_check_scope(search_scope))
+        params[SEARCH_PARAM] = str(_check_scope(search_scope, target))
     params.update(_filter_params(filters))
     return params
 
@@ -259,13 +261,16 @@ def _check_display(display: int) -> int:
     return display
 
 
-def _check_scope(search_scope: int) -> int:
-    """검색범위가 1(이름)·2(본문) 중 하나인 정수인지 확인한다(`1.0`도 거부)."""
+def _check_scope(search_scope: int, target: str = "") -> int:
+    """대상별 검색범위가 정수인지 확인한다(`1.0`도 거부)."""
+    scopes = PREC_SEARCH_SCOPES if target == "prec" else SEARCH_SCOPES
     if (
         isinstance(search_scope, bool)
         or not isinstance(search_scope, int)
-        or search_scope not in SEARCH_SCOPES
+        or search_scope not in scopes
     ):
+        if target == "prec":
+            raise ValueError("search_scope는 1(이름)·2(본문)·3(참조판례)이어야 합니다.")
         first, second = SEARCH_SCOPES
         raise ValueError(f"search_scope는 {first}(이름)·{second}(본문)이어야 합니다.")
     return search_scope
