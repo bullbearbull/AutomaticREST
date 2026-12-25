@@ -171,6 +171,17 @@ def test_a_pause_from_the_service_is_kept(fake_time: FakeTime) -> None:
     assert fake_time.slept == pytest.approx([30])
 
 
+def test_a_shorter_pause_does_not_shorten_a_longer_one(fake_time: FakeTime) -> None:
+    fake_time.now = float(int(fake_time.now))
+    until = RequestCounter().pause("sample", 600)
+    fake_time.now += 100
+    assert RequestCounter().pause("sample", 60) == until
+    error = _stopped(Limits())
+    assert error.retry_at is not None
+    assert error.retry_at.timestamp() == until
+    assert RequestCounter().pause("sample", 900) == fake_time.now + 900
+
+
 def test_a_long_pause_ends_within_a_day(fake_time: FakeTime) -> None:
     assert RequestCounter().pause("sample", 10 * DAY) == fake_time.now + DAY
 
