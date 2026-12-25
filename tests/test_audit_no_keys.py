@@ -35,6 +35,7 @@ from automaticrest.collect.presets.krx import KrxClient
 from automaticrest.collect.presets.law_go_kr import LawClient
 from automaticrest.collect.presets.opendart import OpenDartClient
 from automaticrest.collect.presets.sec import SecClient
+from automaticrest.collect.presets.twse import TwseClient
 from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.outbound import Outbound
@@ -116,6 +117,10 @@ REQUESTS: dict[str, tuple[str, Callable[[Outbound], object]]] = {
     "sec_www": (
         CONTACT,
         lambda out: SecClient(CONTACT, transport=out, limiter=RateLimiter(0.0)).tickers(),
+    ),
+    "twse": (
+        PLAIN_KEY,
+        lambda out: TwseClient(transport=out, limiter=RateLimiter(0.0)).companies(),
     ),
     "worldbank": (
         PLAIN_KEY,

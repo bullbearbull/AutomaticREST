@@ -36,6 +36,7 @@ automaticrest collect ecos_key_statistic
 | [OpenDART](https://opendart.fss.or.kr) | `opendart` | 기업 개황, 공시 목록, 재무제표 | `AUTOMATICREST_OPENDART_API_KEY` |
 | [미국 SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | `sec` | 미국 회사 정보, 공시 목록, 재무제표의 값(XBRL) | `AUTOMATICREST_SEC_CONTACT`([연락처](#sec에-알리는-연락처)) |
 | [미국 SEC 기업 목록](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) | `sec_www` | 종목 기호가 있는 회사의 이름, 종목 기호, 거래소, CIK 번호 | `sec`과 같음 |
+| [대만 증권거래소](https://openapi.twse.com.tw) | `twse` | 대만 상장사 목록, 재무제표, 월 매출, 중대 공시 | 필요 없음 |
 | [세계은행](https://data.worldbank.org) | `worldbank` | 나라별 지표 | 필요 없음 |
 
 ### 이용 조건
@@ -51,6 +52,7 @@ automaticrest collect ecos_key_statistic
 * 공공데이터포털: 데이터마다 이용허락범위가 다릅니다. [기상청 단기예보](https://www.data.go.kr/data/15084084/openapi.do)는 출처를 표시해야 합니다.
 * [일본 EDINET](https://disclosure2dl.edinet-fsa.go.jp/guide/static/disclosure/WZEK0030.html): 상업적으로도 쓸 수 있습니다. 출처(EDINET 사이트의 주소와 PDL1.0)를 표시해야 하고, 고치거나 가공해서 쓰면 그 사실도 적어야 합니다. 짧은 시간에 많이 접속하는 것은 금지합니다.
 * [미국 SEC EDGAR](https://www.sec.gov/privacy): 허락 없이 복제하고 나눠 줄 수 있고, 출처를 SEC로 적어 달라고 합니다.
+* [대만 증권거래소](https://openapi.twse.com.tw): [정부자료개방 이용허락 1.0](https://data.gov.tw/license)을 따릅니다. 상업적으로도 쓸 수 있고, 출처를 표시해야 합니다.
 * [세계은행](https://datacatalog.worldbank.org/public-licenses): 기본 이용허락은 CC BY 4.0이고, 출처를 표시해야 합니다.
 
 ## API 키
@@ -92,7 +94,7 @@ automaticrest key set sec
 | `krx` | 하루 10,000건(한국 시간 0시~24시) | [이용약관](https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO002.jsp) 제8조 |
 | `opendart` | 1분 1,000건, 하루 20,000건 | [자주 묻는 질문](https://opendart.fss.or.kr/cop/bbs/selectArticleList.do?bbsId=B0000000000000000002) |
 | `sec`, `sec_www` | 둘을 합쳐 1초 10건(여러 컴퓨터에서 보내도 합쳐서 셈) | [개발자 안내](https://www.sec.gov/about/developer-resources) |
-| `ecos`, `edinet`, `edinet_dl`, `law`, `worldbank` | 알리는 숫자를 찾지 못함 | |
+| `ecos`, `edinet`, `edinet_dl`, `law`, `twse`, `worldbank` | 알리는 숫자를 찾지 못함 | |
 
 * 초당 한도의 숫자를 알리는 곳은 SEC뿐이라, 다른 연결에서는 1초에 1건까지만 보냅니다. 이 숫자는 AutomaticREST가 정한 것입니다. SEC에는 `sec`으로 9건, `sec_www`로 1건까지 보내 합이 10건을 넘지 않습니다.
 * 한도의 90%까지만 씁니다. 하루에 10,000건이면 9,000건까지입니다. 하루는 지난 24시간으로 세고, KRX는 한국 시간 0시에 새로 셉니다.
@@ -170,6 +172,25 @@ automaticrest collect edinet_value --doc-ids S100TR7I
 * 취하됐거나 열람 기간이 끝난 서류는 번호만 남고 다른 칸이 비어 있습니다. 회사나 서류 종류를 고르면 이런 서류는 나오지 않습니다.
 * `edinet_value`는 `csvFlag`가 1인 서류의 숫자와 글을 모두 받습니다. 그런 값이 없거나 번호가 틀린 서류는 오류 없이 0행입니다. `--elements jppfs_cor:Assets`처럼 항목을 고를 수 있습니다.
 * 값이 `-`이면 0이라는 뜻입니다. 긴 글은 EDINET이 30,000자에서 자릅니다.
+
+### 대만 공시
+
+키가 필요 없고, 꼭 줘야 하는 조건도 없습니다.
+
+```bash
+automaticrest connection enable twse
+automaticrest collect twse_company
+automaticrest collect twse_income_statement
+automaticrest collect twse_balance_sheet --industries ci fh
+automaticrest collect twse_monthly_revenue
+automaticrest collect twse_announcement
+```
+
+* **거래소는 가장 최근 것만 줍니다.** 재무제표는 최근 분기, 월 매출은 최근 달, 중대 공시는 최근 하루입니다. 지난 기간은 받을 수 없으므로, 새로 나올 때마다 모아야 쌓입니다. 이미 모은 기간은 지우지 않고 남겨 둡니다.
+* 증권거래소에 상장한 회사만 있습니다. 장외시장(TPEx)의 회사는 없습니다.
+* 칸 이름은 거래소가 쓰는 중국어 그대로입니다. `公司代號`가 종목 코드이고, 재무제표의 칸은 업종마다 다릅니다.
+* 연도(`年度`)와 날짜는 민국년입니다. 1911을 더하면 서기입니다. `115`는 2026년, `11511`은 2026년 11월입니다.
+* 재무제표와 월 매출의 금액은 1,000 대만 달러 단위이고, 주당 금액만 대만 달러입니다. 손익계산서의 값은 1월부터 그 분기까지의 합입니다.
 
 ### 끊긴 수집 이어받기
 

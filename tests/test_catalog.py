@@ -94,6 +94,7 @@ def test_the_catalog_covers_every_preset() -> None:
         "opendart": 4,
         "sec": 4,
         "sec_www": 1,
+        "twse": 5,
         "worldbank": 3,
     }
     # SQLite는 표 이름의 대소문자를 가리지 않는다.
@@ -189,6 +190,7 @@ def test_missing_and_unknown_conditions_are_refused(dataset: str) -> None:
         ("sec_fact", {"ciks": ["320193"], "concepts": ["Assets"]}),
         ("sec_frame", {"concepts": ["us-gaap/Assets"], "periods": ["2023"]}),
         ("sec_frame", {"concepts": ["us-gaap/Assets"], "periods": ["CY2023"], "unit": "../x"}),
+        ("twse_income_statement", {"industries": ["bank"]}),
         ("worldbank_data", {"indicators": ["SP.POP.TOTL"], "date": "2024", "mrv": 1}),
     ],
 )
@@ -272,6 +274,20 @@ def test_one_element_replaces_the_rows_of_that_element() -> None:
     given["elements"] = ["jppfs_cor:NetSales"]
     assert _collect("edinet_value", given) == Loaded(0)
     assert len(_rows("edinet_value")) == 3
+
+
+def test_every_industry_of_a_twse_statement_is_a_piece() -> None:
+    plan = CATALOG["twse_balance_sheet"].plan({})
+    industries = [piece.conditions["industry"] for piece in plan.pieces]
+    assert industries == ["ci", "basi", "bd", "fh", "ins", "mim"]
+    assert _collect("twse_balance_sheet", {"industries": ["fh", "fh"]}) == Loaded(1, added=1)
+    assert [row["industry"] for row in _rows("twse_balance_sheet")] == ["fh"]
+
+
+def test_the_day_of_the_twse_report_is_left_out() -> None:
+    for dataset in ("twse_company", "twse_income_statement", "twse_announcement"):
+        _collect(dataset, {})
+        assert "出表日期" not in _rows(dataset)[0]
 
 
 def test_equal_trades_are_all_kept() -> None:

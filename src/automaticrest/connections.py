@@ -20,6 +20,7 @@ from automaticrest.collect.presets import (
     law_go_kr,
     opendart,
     sec,
+    twse,
     worldbank,
 )
 from automaticrest.settings import config_dir
@@ -256,6 +257,13 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_from=sec.SERVICE,
             terms=_SEC_TERMS,
             limits=Limits(second=1),
+        ),
+        _connection(
+            twse.SERVICE,
+            "대만 증권거래소",
+            twse.BASE_URL,
+            terms="상업적으로도 쓸 수 있고, 출처(대만 증권거래소와 정부자료개방 이용허락 1.0)를 "
+            "표시해야 합니다.",
         ),
         _connection(
             worldbank.SERVICE,

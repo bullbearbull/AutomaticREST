@@ -21,6 +21,7 @@ from automaticrest.collect.presets import (
     law_go_kr,
     opendart,
     sec,
+    twse,
     worldbank,
 )
 from automaticrest.collect.presets.apt_trade import apt_trades
@@ -1104,6 +1105,85 @@ _SEC = (
 )
 
 
+# 대만 증권거래소
+
+
+def _twse(read: Callable[[twse.TwseClient], _Rows]) -> list[Piece]:
+    """자료 하나를 통째로 받는 한 조각이다."""
+
+    def fetch(send: Sender, limiter: RateLimiter, _key: str) -> _Rows:
+        rows = read(twse.TwseClient(transport=send, limiter=limiter))
+        return _without((twse.REPORT_DATE,), rows)
+
+    return [Piece({}, fetch)]
+
+
+def _twse_statement(
+    read: Callable[[twse.TwseClient, str], _Rows], industries: list[str] | None = None
+) -> list[Piece]:
+    """업종마다 한 조각이다."""
+
+    def piece(industry: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, _key: str) -> _Rows:
+            rows = read(twse.TwseClient(transport=send, limiter=limiter), industry)
+            return _with({"industry": industry}, _without((twse.REPORT_DATE,), rows))
+
+        return Piece({"industry": industry}, fetch)
+
+    return [piece(name) for name in _unique(industries or twse.INDUSTRIES)]
+
+
+_TWSE_QUARTER = ("公司代號", "年度", "季別")
+_TWSE_INDUSTRIES = Condition(
+    "industries",
+    "업종("
+    + ", ".join(f"{code} {title}" for code, title in twse.INDUSTRIES.items())
+    + "). 없으면 모든 업종",
+    ("ci", "fh"),
+    many=True,
+    choices=tuple(twse.INDUSTRIES),
+)
+
+_TWSE = (
+    Collection(
+        Dataset("twse_company", twse.SERVICE, ("公司代號",)),
+        "대만 상장사 목록",
+        (),
+        partial(_twse, twse.TwseClient.companies),
+    ),
+    Collection(
+        Dataset("twse_income_statement", twse.SERVICE, _TWSE_QUARTER),
+        "대만 상장사의 최근 분기 손익계산서",
+        (_TWSE_INDUSTRIES,),
+        partial(_twse_statement, twse.TwseClient.income_statements),
+    ),
+    Collection(
+        Dataset("twse_balance_sheet", twse.SERVICE, _TWSE_QUARTER),
+        "대만 상장사의 최근 분기 재무상태표",
+        (_TWSE_INDUSTRIES,),
+        partial(_twse_statement, twse.TwseClient.balance_sheets),
+    ),
+    Collection(
+        Dataset("twse_monthly_revenue", twse.SERVICE, ("公司代號", "資料年月")),
+        "대만 상장사의 최근 달 매출",
+        (),
+        partial(_twse, twse.TwseClient.monthly_revenues),
+    ),
+    Collection(
+        # 공시마다 붙는 번호가 없고 한 회사가 같은 시각에 여럿을 낼 수 있어, 시각을 묶음으로 바꾼다.
+        Dataset(
+            "twse_announcement",
+            twse.SERVICE,
+            ("公司代號", "發言日期", "發言時間"),
+            unique=False,
+        ),
+        "대만 상장사의 최근 하루 중대 공시",
+        (),
+        partial(_twse, twse.TwseClient.announcements),
+    ),
+)
+
+
 # 세계은행
 
 
@@ -1181,6 +1261,7 @@ CATALOG: Mapping[str, Collection] = {
         _LAW,
         _OPENDART,
         _SEC,
+        _TWSE,
         _WORLDBANK,
     )
     for found in service

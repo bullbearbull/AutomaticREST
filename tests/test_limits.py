@@ -54,6 +54,7 @@ def test_the_limits_of_every_connection() -> None:
         "opendart": Limits(second=1, minute=1_000, day=20_000),
         "sec": Limits(second=10),
         "sec_www": Limits(second=1),
+        "twse": Limits(second=1),
         "worldbank": Limits(second=1),
     }
 
