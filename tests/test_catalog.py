@@ -90,7 +90,7 @@ def test_the_catalog_covers_every_preset() -> None:
         "fred": 2,
         "kosis": 3,
         "krx": len(krx.APIS),
-        "law": 5,
+        "law": 6,
         "opendart": 4,
         "sec": 4,
         "sec_www": 1,

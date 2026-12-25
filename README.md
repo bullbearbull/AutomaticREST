@@ -84,7 +84,7 @@ automaticrest collect ecos_key_statistic
 | [FRED](https://fred.stlouisfed.org) | `fred` | 미국 경제 지표 | `AUTOMATICREST_FRED_API_KEY` |
 | [KOSIS](https://kosis.kr) | `kosis` | 국가통계 | `AUTOMATICREST_KOSIS_API_KEY` |
 | [KRX](https://openapi.krx.co.kr) | `krx` | 한국거래소 시세와 지수 등 31종 | `AUTOMATICREST_KRX_AUTH_KEY` |
-| [국가법령정보](https://open.law.go.kr) | `law` | 법령, 판례, 행정규칙, 자치법규, 법령해석례 목록 | `AUTOMATICREST_LAW_OC` |
+| [국가법령정보](https://open.law.go.kr) | `law` | 법령, 판례, 행정규칙, 자치법규, 법령해석례 목록, 법령의 현재 전문 | `AUTOMATICREST_LAW_OC` |
 | [OpenDART](https://opendart.fss.or.kr) | `opendart` | 기업 개황, 공시 목록, 재무제표 | `AUTOMATICREST_OPENDART_API_KEY` |
 | [미국 SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | `sec` | 미국 회사 정보, 공시 목록, 재무제표의 값(XBRL) | `AUTOMATICREST_SEC_CONTACT`([연락처](#sec에-알리는-연락처)) |
 | [미국 SEC 기업 목록](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) | `sec_www` | 종목 기호가 있는 회사의 이름, 종목 기호, 거래소, CIK 번호 | `sec`과 같음 |
@@ -189,6 +189,18 @@ automaticrest collect sec_fact --ciks 320193 --concepts us-gaap/Assets us-gaap/N
 * 수집은 조각으로 나누어 받습니다. 지역과 달, 회사와 사업연도, 날짜 같은 것 하나가 조각 하나이고, 조각마다 한 번에 저장합니다. 도중에 끊기면 그 전에 끝난 조각만 남습니다.
 * 조건이 틀리면 요청을 보내지 않고 알려 줍니다.
 * SEC의 회사는 CIK 번호로 찾습니다. 번호는 `sec_ticker`로 모은 기업 목록에 있습니다. 공시 본문의 낱말로는 찾을 수 없습니다.
+
+### 국가법령정보 법령 전문
+
+`law_text`는 법령ID 하나의 현재 전문을 제목·조·항·호·목·부칙으로 나눠 한 행씩 받습니다. 법령ID는 `law_law` 목록에서 찾습니다.
+
+```bash
+automaticrest connection enable law
+automaticrest collect law_text --ids 001234 001235
+```
+
+* 별표(표)는 받지 않습니다.
+* 출처 칸은 늘 `법제처 국가법령정보센터`입니다.
 
 ### 미국 기업 목록
 
