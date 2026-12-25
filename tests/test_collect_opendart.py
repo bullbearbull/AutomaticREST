@@ -28,6 +28,7 @@ from automaticrest.collect.presets.opendart import (
     _int_field,
     _optional_params,
     collect_opendart,
+    report_code,
 )
 
 TEST_KEY = "test-key-1234567890"
@@ -835,3 +836,251 @@ def test_an_eighteen_digit_total_page_raises_too_many_pages() -> None:
     client = _client(transport)
     with pytest.raises(TooManyPagesError):
         client.disclosures(page_count=1)
+
+
+XBRL_ZIP = _zip_bytes_response("<xbrl><item>원본 값</item></xbrl>".encode(), "sample.xml")[1]
+
+
+def test_xbrl_file_returns_the_zip_exactly_as_it_came() -> None:
+    payload = f"<xbrl><key>{TEST_KEY}</key></xbrl>".encode()
+    raw_zip = _zip_bytes_response(payload, "values.xml")[1]
+    transport = FakeTransport({"fnlttXbrl.xml": [(200, raw_zip)]})
+    result = _client(transport).xbrl_file("20250312000123", "11013")
+    assert result == raw_zip
+    assert urllib.parse.urlsplit(transport.urls[0]).path == "/api/fnlttXbrl.xml"
+    query = _query(transport.urls[0])
+    assert query["rcept_no"] == ["20250312000123"]
+    assert query["reprt_code"] == ["11013"]
+    assert query["crtfc_key"] == [TEST_KEY]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _json_response({"status": "013", "message": "조회된 데이타가 없습니다."})[1],
+        _json_response({"status": "014", "message": "파일이 존재하지 않습니다."})[1],
+        (
+            "<result><status>013</status><message>조회된 데이타가 없습니다.</message></result>"
+        ).encode(),
+        (
+            "<result><status>014</status><message>파일이 존재하지 않습니다.</message></result>"
+        ).encode(),
+    ],
+)
+def test_xbrl_file_returns_none_when_the_file_is_not_there(body: bytes) -> None:
+    transport = FakeTransport({"fnlttXbrl.xml": [(200, body)]})
+    assert _client(transport).xbrl_file("20250312000123", "11011") is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _json_response({"status": "010", "message": f"등록되지 않은 키: {TEST_KEY}"})[1],
+        f"<result><status>010</status><message>키 오류 {TEST_KEY}</message></result>".encode(),
+    ],
+)
+def test_xbrl_file_raises_and_masks_the_key_in_errors(body: bytes) -> None:
+    transport = FakeTransport({"fnlttXbrl.xml": [(200, body)]})
+    with pytest.raises(ApiError) as info:
+        _client(transport).xbrl_file("20250312000123", "11011")
+    assert info.value.code == "010"
+    assert TEST_KEY not in str(info.value)
+    assert TEST_KEY not in repr(info.value)
+    assert TEST_KEY not in info.value.message
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        _json_response({"status": "020", "message": "요청 제한"}),
+        (200, "<result><status>020</status><message>요청 제한</message></result>".encode()),
+    ],
+)
+def test_xbrl_file_raises_limit_exceeded_for_020(
+    body: tuple[int, bytes],
+) -> None:
+    transport = FakeTransport({"fnlttXbrl.xml": [body]})
+    with pytest.raises(ApiLimitExceeded) as info:
+        _client(transport).xbrl_file("20250312000123", "11011")
+    assert info.value.code == "020"
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        XBRL_ZIP,
+        _json_response({"status": "013", "message": "없음"})[1],
+        "<html>오류</html>".encode(),
+    ],
+)
+def test_xbrl_file_never_returns_a_file_on_an_http_error(body: bytes) -> None:
+    transport = FakeTransport({"fnlttXbrl.xml": [(500, body)]})
+    with pytest.raises(ApiError) as info:
+        _client(transport).xbrl_file("20250312000123", "11011")
+    assert info.value.status == 500
+
+
+@pytest.mark.parametrize(
+    "body",
+    [XBRL_ZIP[: len(XBRL_ZIP) // 2], XBRL_ZIP[:-10], b"PK broken zip"],
+)
+def test_xbrl_file_rejects_a_cut_or_broken_zip(body: bytes) -> None:
+    transport = FakeTransport({"fnlttXbrl.xml": [(200, body)]})
+    with pytest.raises(ApiError):
+        _client(transport).xbrl_file("20250312000123", "11011")
+
+
+def _patched_zip(flags: int, method: int) -> bytes:
+    """ZIP의 두 머리글에 있는 표시와 압축 방법을 바꾼다."""
+    body = bytearray(XBRL_ZIP)
+    central = body.rfind(b"PK\x01\x02")
+    for at in (6, central + 8):
+        body[at : at + 2] = flags.to_bytes(2, "little")
+        body[at + 2 : at + 4] = method.to_bytes(2, "little")
+    return bytes(body)
+
+
+@pytest.mark.parametrize("body", [_patched_zip(1, 0), _patched_zip(0, 97)])
+def test_xbrl_file_rejects_a_locked_zip_or_an_unknown_compression(body: bytes) -> None:
+    transport = FakeTransport({"fnlttXbrl.xml": [(200, body)]})
+    with pytest.raises(ApiError, match="온전하지 않습니다") as info:
+        _client(transport).xbrl_file("20250312000123", "11011")
+    assert info.value.code == "invalid-zip"
+
+
+def test_xbrl_file_rejects_an_unreadable_body_with_http_200() -> None:
+    transport = FakeTransport({"fnlttXbrl.xml": [(200, b"<html>not a zip</html>")]})
+    with pytest.raises(ApiError):
+        _client(transport).xbrl_file("20250312000123", "11011")
+
+
+@pytest.mark.parametrize(
+    ("rcept_no", "reprt_code"),
+    [
+        ("123", "11011"),
+        ("2025031200012", "11011"),
+        ("202503120001234", "11011"),
+        ("2025031200012a", "11011"),
+        (
+            "\uff12\uff10\uff12\uff15\uff10\uff13\uff11\uff12\uff10\uff10\uff10\uff11\uff12\uff13",
+            "11011",
+        ),
+        ("", "11011"),
+        ("20250312000123", "99999"),
+        ("20250312000123", ""),
+        (TEST_KEY, "11011"),
+    ],
+)
+def test_xbrl_file_rejects_wrong_arguments_before_sending(rcept_no: str, reprt_code: str) -> None:
+    transport = FakeTransport({})
+    with pytest.raises(ValueError) as info:
+        _client(transport).xbrl_file(rcept_no, reprt_code)
+    assert transport.urls == []
+    assert TEST_KEY not in str(info.value)
+
+
+def test_xbrl_taxonomy_returns_rows_and_adds_sj_div_when_missing() -> None:
+    rows = [
+        {"account_nm": "자산", "sj_div": "BS1", "label_ko": "자산 총계"},
+        {"account_nm": f"부채 {TEST_KEY}", "label_ko": "부채 총계"},
+    ]
+    payload = {"status": "000", "message": "정상", "list": rows}
+    transport = FakeTransport({"xbrlTaxonomy.json": [_json_response(payload)]})
+    result = _client(transport).xbrl_taxonomy("BS1")
+    assert urllib.parse.urlsplit(transport.urls[0]).path == "/api/xbrlTaxonomy.json"
+    assert _query(transport.urls[0])["sj_div"] == ["BS1"]
+    assert _query(transport.urls[0])["crtfc_key"] == [TEST_KEY]
+    assert result[0] == rows[0]
+    assert result[1]["sj_div"] == "BS1"
+    assert result[1]["label_ko"] == "부채 총계"
+    assert TEST_KEY not in result[1]["account_nm"]
+
+
+def test_xbrl_taxonomy_returns_empty_list_for_013() -> None:
+    payload = {"status": "013", "message": "조회된 데이타가 없습니다."}
+    transport = FakeTransport({"xbrlTaxonomy.json": [_json_response(payload)]})
+    assert _client(transport).xbrl_taxonomy("BS1") == []
+
+
+def test_xbrl_taxonomy_raises_limit_exceeded_and_masks_errors() -> None:
+    transport = FakeTransport(
+        {
+            "xbrlTaxonomy.json": [
+                _json_response({"status": "020", "message": f"제한 {TEST_KEY}"}),
+                _json_response({"status": "100", "message": f"오류 {TEST_KEY}"}),
+            ]
+        }
+    )
+    client = _client(transport)
+    with pytest.raises(ApiLimitExceeded) as limit_info:
+        client.xbrl_taxonomy("BS1")
+    assert TEST_KEY not in str(limit_info.value)
+    with pytest.raises(ApiError) as error_info:
+        client.xbrl_taxonomy("BS1")
+    assert error_info.value.code == "100"
+    assert TEST_KEY not in str(error_info.value)
+
+
+@pytest.mark.parametrize("sj_div", ["bs1", "BS", "BS12", "1BS", "B-1", "", "B\uff11"])
+def test_xbrl_taxonomy_rejects_wrong_sj_div_before_sending(sj_div: str) -> None:
+    transport = FakeTransport({})
+    with pytest.raises(ValueError) as info:
+        _client(transport).xbrl_taxonomy(sj_div)
+    assert transport.urls == []
+    if sj_div:
+        assert sj_div not in str(info.value)
+
+
+@pytest.mark.parametrize(
+    ("report_nm", "fiscal_month", "expected"),
+    [
+        ("사업보고서 (2025.12)", "12", "11011"),
+        ("반기보고서 (2025.06)", "12", "11012"),
+        ("  사업보고서 (2025.12)   ", "12", "11011"),
+        ("[기재정정]반기보고서 (2025.06)", "12", "11012"),
+        ("분기보고서 (2025.03)", "12", "11013"),
+        ("[기재정정]분기보고서 (2025.09)", "12", "11014"),
+        ("분기보고서 (2025.06)", "3", "11013"),
+        ("분기보고서 (2025.12)", "3", "11014"),
+    ],
+)
+def test_report_code_matches_names_and_examples(
+    report_nm: str, fiscal_month: str, expected: str
+) -> None:
+    assert report_code(report_nm, fiscal_month) == expected
+
+
+@pytest.mark.parametrize("fy_month", range(1, 13))
+def test_report_code_quarterly_for_all_twelve_fiscal_months(fy_month: int) -> None:
+    q1 = (fy_month - 1 + 3) % 12 + 1
+    q3 = (fy_month - 1 + 9) % 12 + 1
+    half = (fy_month - 1 + 6) % 12 + 1
+    fiscal_month = str(fy_month)
+    assert report_code(f"분기보고서 (2025.{q1:02d})", fiscal_month) == "11013"
+    assert report_code(f"[기재정정]분기보고서 (2025.{q3:02d})", fiscal_month) == "11014"
+    with pytest.raises(ValueError):
+        report_code(f"분기보고서 (2025.{half:02d})", fiscal_month)
+
+
+@pytest.mark.parametrize(
+    ("report_nm", "fiscal_month"),
+    [
+        ("감사보고서 (2025.12)", "12"),
+        ("분기보고서", "12"),
+        ("사업보고서 (2025.13)", "12"),
+        ("사업보고서 (2025.00)", "12"),
+        ("사업보고서 (25.12)", "12"),
+        ("", "12"),
+        ("분기보고서 (2025.09)", "3"),
+        ("분기보고서 (2025.03)", "3"),
+        ("사업보고서 (2025.12)", "0"),
+        ("사업보고서 (2025.12)", "13"),
+        ("사업보고서 (2025.12)", ""),
+        ("사업보고서 (2025.12)", "abc"),
+    ],
+)
+def test_report_code_rejects_wrong_inputs(report_nm: str, fiscal_month: str) -> None:
+    with pytest.raises(ValueError) as info:
+        report_code(report_nm, fiscal_month)
+    if report_nm:
+        assert report_nm not in str(info.value)

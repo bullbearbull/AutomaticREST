@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import io
+import re
 import urllib.parse
 import xml.etree.ElementTree as ElementTree
 import zipfile
+import zlib
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -37,6 +39,7 @@ KEY_PARAM = "crtfc_key"
 HTTP_OK = 200
 STATUS_OK = "000"
 STATUS_NO_DATA = "013"
+STATUS_NO_FILE = "014"
 STATUS_LIMIT_EXCEEDED = "020"
 
 #: 공시검색 한 페이지 최대 건수(문서: `page_count` 1~100).
@@ -73,6 +76,12 @@ STATUS_CODES: dict[str, str] = {
 
 _STATUS_KEYS = frozenset({"status", "message"})
 _CORP_CODE_FIELDS = ("corp_code", "corp_name", "corp_eng_name", "stock_code", "modify_date")
+_NO_FILE_STATUSES = frozenset({STATUS_NO_DATA, STATUS_NO_FILE})
+_RCEPT_NO = re.compile(r"[0-9]{14}", re.ASCII)
+_SJ_DIV = re.compile(r"[A-Z]+[0-9]", re.ASCII)
+_REPORT_NM = re.compile(
+    r"(?:\[[^\[\]]+\]\s*)*(사업보고서|반기보고서|분기보고서)\s*\(([0-9]{4})\.([0-9]{2})\)"
+)
 
 
 class OpenDartClient:
@@ -193,6 +202,40 @@ class OpenDartClient:
         rows = _rows(self._call("fnlttSinglAcntAll.json", params))
         return mask_secret_in_rows(rows, self._api_key.secret)
 
+    def xbrl_file(self, rcept_no: str, reprt_code: str) -> bytes | None:
+        """원본 XBRL ZIP을 받은 그대로 돌려준다. 파일이 없으면(013·014) `None`.
+
+        OpenDART는 보고서 코드가 틀려도 오류 없이 그 접수번호의 파일을 준다. 받은 파일이 어느
+        보고서인지는 이 코드가 아니라 공시 목록의 보고서명으로 정한다.
+        """
+        token = rcept_no.strip() if isinstance(rcept_no, str) else ""
+        if _RCEPT_NO.fullmatch(token) is None:
+            raise ValueError("rcept_no는 14자리 숫자여야 합니다.")
+        if not isinstance(reprt_code, str) or reprt_code not in REPORT_CODES:
+            raise ValueError(f"보고서 코드는 {', '.join(REPORT_CODES)} 중 하나여야 합니다.")
+        with masked_errors(self._api_key.secret):
+            status, body = self._get("fnlttXbrl.xml", {"rcept_no": token, "reprt_code": reprt_code})
+            if status == HTTP_OK:
+                if _looks_like_zip(body):
+                    _check_xbrl_zip(body)
+                    return body
+                payload = _decode_error_payload(body)
+                if payload is not None and _text(payload.get("status")) in _NO_FILE_STATUSES:
+                    return None
+            raise _error_from_body(body, status)
+
+    def xbrl_taxonomy(self, sj_div: str) -> list[dict[str, Any]]:
+        """재무제표 종류에 맞는 XBRL 표준 계정과목 행을 읽는다. 없으면(013) 빈 목록."""
+        code = sj_div.strip() if isinstance(sj_div, str) else ""
+        if _SJ_DIV.fullmatch(code) is None:
+            raise ValueError("sj_div는 영문 대문자 뒤에 숫자 한 자리가 오는 코드여야 합니다.")
+        payload = self._call("xbrlTaxonomy.json", {"sj_div": code})
+        rows = _rows(payload)
+        for row in rows:
+            if "sj_div" not in row:
+                row["sj_div"] = code
+        return mask_secret_in_rows(rows, self._api_key.secret)
+
     def _get(self, endpoint: str, params: Mapping[str, str]) -> tuple[int, bytes]:
         """키를 붙인 주소로 GET을 보낸다(호출 사이 최소 간격 적용)."""
         query = dict(params)
@@ -230,6 +273,33 @@ class OpenDartClient:
         if code not in (STATUS_OK, STATUS_NO_DATA):
             raise _status_error(payload, status)
         return payload
+
+
+def report_code(report_nm: str, fiscal_month: str) -> str:
+    """정기보고서명과 결산월(`fiscal_month`)로 보고서 코드를 구한다."""
+    month_text = fiscal_month.strip() if isinstance(fiscal_month, str) else ""
+    if not (month_text.isascii() and month_text.isdigit() and len(month_text) <= 2):
+        raise ValueError("fiscal_month는 1부터 12 사이의 달이어야 합니다.")
+    fy_month = int(month_text)
+    if not 1 <= fy_month <= 12:
+        raise ValueError("fiscal_month는 1부터 12 사이의 달이어야 합니다.")
+    match = _REPORT_NM.fullmatch(report_nm.strip()) if isinstance(report_nm, str) else None
+    if match is None:
+        raise ValueError("보고서명은 정기보고서 이름과 (YYYY.MM) 모양이어야 합니다.")
+    name, year_text, report_month_text = match.groups()
+    month = int(report_month_text)
+    if int(year_text) < 1 or not 1 <= month <= 12:
+        raise ValueError("보고서명의 연월이 올바르지 않습니다.")
+    if name == "사업보고서":
+        return "11011"
+    if name == "반기보고서":
+        return "11012"
+    offset = (month - fy_month) % 12
+    if offset == 3:
+        return "11013"
+    if offset == 9:
+        return "11014"
+    raise ValueError("분기보고서의 월은 결산월로부터 3개월 또는 9개월 뒤여야 합니다.")
 
 
 def collect_opendart(
@@ -348,6 +418,18 @@ def _rows(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
 def _looks_like_zip(body: bytes) -> bool:
     """ZIP 파일 시그니처(`PK`)로 시작하는지 본다."""
     return body.startswith(b"PK")
+
+
+def _check_xbrl_zip(data: bytes) -> None:
+    """XBRL ZIP이 잘리거나 깨지지 않았는지 확인한다."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            bad_name = archive.testzip()
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, ValueError):
+        # 암호가 걸렸거나 압축 방법을 모르는 ZIP이면 RuntimeError나 NotImplementedError가 난다.
+        raise ApiError(SERVICE, "invalid-zip", "XBRL ZIP이 온전하지 않습니다.") from None
+    if bad_name is not None:
+        raise ApiError(SERVICE, "invalid-zip", "XBRL ZIP이 온전하지 않습니다.")
 
 
 def _zip_xml(data: bytes, *, max_bytes: int) -> bytes:

@@ -57,6 +57,8 @@ _REFUSED = (
 #: 이메일의 모양. 요청 헤더에 그대로 실으므로 ASCII 글자만 받는다.
 _EMAIL = re.compile(r"[!-?A-~]+@[!-?A-~]+\.[!-?A-~]+", re.ASCII)
 _CIK = re.compile(r"\d{1,10}", re.ASCII)
+_ACCESSION = re.compile(r"[0-9]{10}-[0-9]{2}-[0-9]{6}", re.ASCII)
+_INDEX_NAME = re.compile(r"[A-Za-z0-9._-]+\Z", re.ASCII)
 #: 항목 — `us-gaap/Assets`처럼 분류 체계와 이름.
 _CONCEPT = re.compile(r"[a-z][a-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
 #: 단위 — `USD`, `USD/shares`. 주소에서 쓰는 `USD-per-shares`도 받는다.
@@ -127,16 +129,26 @@ class SecClient:
         cik: str,
         *,
         forms: Iterable[str] | None = None,
+        amendments: bool = False,
         start: str | None = None,
         end: str | None = None,
     ) -> list[dict[str, Any]]:
         """회사 하나의 공시 목록을 최근 것부터 읽는다. 없는 CIK면 빈 목록이다.
 
         `forms`는 남길 서식(`10-K` 등), `start`와 `end`는 제출한 날(`YYYY-MM-DD`)이다. API에는
-        거르는 조건이 없어 받은 뒤에 거르지만, 기간 밖의 오래된 파일은 받지 않는다.
+        거르는 조건이 없어 받은 뒤에 거르지만, 기간 밖의 오래된 파일은 받지 않는다. `amendments`를
+        켜면 각 서식의 `/A` 수정 보고서도 함께 남긴다.
         """
         code = cik_code(cik)
-        wanted = None if forms is None else {_check_form(form) for form in forms}
+        if forms is None:
+            wanted = None
+        else:
+            wanted = set()
+            for form in forms:
+                checked = _check_form(form)
+                wanted.add(checked)
+                if amendments:
+                    wanted.add(f"{checked}/A")
         first, last = _check_dates(start, end)
         payload = self._get(_submissions_path(code))
         if payload is None:
@@ -158,6 +170,42 @@ class SecClient:
                 and first <= str(row.get("filingDate")) <= last
             ]
         )
+
+    def xbrl_files(self, cik: str, accession: str) -> dict[str, bytes]:
+        """한 공시의 값 XML과 이름 XML을 받는다. 값 파일이 없으면 빈 사전이다."""
+        code = cik_code(cik)
+        number = _accession_code(accession)
+        folder = f"/Archives/edgar/data/{int(code)}/{number}"
+        payload = _object(self._get(f"{folder}/index.json", WWW_URL))
+        directory = _object(payload.get("directory"))
+        names = [
+            item["name"]
+            for item in _objects(directory.get("item", []))
+            if isinstance(item.get("name"), str)
+            and _INDEX_NAME.fullmatch(item["name"]) is not None
+            and not item["name"].startswith(".")
+        ]
+        values = [name for name in names if name.endswith("_htm.xml")]
+        if not values:
+            return {}
+        if len(values) != 1:
+            raise _invalid("값 파일이 하나가 아닙니다.")
+        labels = [name for name in names if name.endswith("_lab.xml")]
+        if len(labels) > 1:
+            raise _invalid("이름 파일이 하나가 아닙니다.")
+        if labels:
+            definitions = labels
+        else:
+            definitions = [name for name in names if name.endswith(".xsd")]
+            if len(definitions) != 1:
+                raise _invalid("이름 파일이 없습니다.")
+        value_bytes = self._get_bytes(f"{folder}/{values[0]}", WWW_URL)
+        if value_bytes is None:
+            raise _invalid("목록에 있는 파일이 없습니다.")
+        label_bytes = self._get_bytes(f"{folder}/{definitions[0]}", WWW_URL)
+        if label_bytes is None:
+            raise _invalid("목록에 있는 파일이 없습니다.")
+        return {values[0]: value_bytes, definitions[0]: label_bytes}
 
     def facts(self, cik: str, concept: str | None = None) -> list[dict[str, Any]]:
         """회사 하나가 공시한 값을 읽는다. `concept`을 주면 그 항목만 받는다. 없으면 빈 목록이다.
@@ -207,6 +255,11 @@ class SecClient:
 
     def _get(self, path: str, base_url: str = BASE_URL) -> dict[str, Any] | None:
         """간격을 지켜 요청하고 JSON 객체를 돌려준다. 그 주소에 데이터가 없으면 `None`이다."""
+        body = self._get_bytes(path, base_url)
+        return None if body is None else _object(_decode(body))
+
+    def _get_bytes(self, path: str, base_url: str = BASE_URL) -> bytes | None:
+        """간격을 지켜 요청하고 본문을 바꾸지 않고 돌려준다."""
         with masked_errors(self._contact.secret):
             self._limiter.wait()
             agent = {"User-Agent": f"{USER_AGENT} {self._contact.secret}"}
@@ -215,7 +268,7 @@ class SecClient:
                 return None
             if status != HTTP_OK:
                 raise _status_error(status)
-            return _object(_decode(body))
+            return body
 
     def _masked(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """받은 행에 연락처가 있으면 가린다."""
@@ -255,6 +308,14 @@ def cik_code(cik: str) -> str:
     if _CIK.fullmatch(token) is None:
         raise ValueError("CIK는 1~10자리 숫자여야 합니다.")
     return token.zfill(10)
+
+
+def _accession_code(accession: str) -> str:
+    """접수번호를 확인하고 빼기 표시를 뗀다."""
+    token = accession.strip() if isinstance(accession, str) else ""
+    if _ACCESSION.fullmatch(token) is None:
+        raise ValueError("접수번호가 올바르지 않습니다.")
+    return token.replace("-", "")
 
 
 def _check_contact(contact: ApiKey) -> ApiKey:
