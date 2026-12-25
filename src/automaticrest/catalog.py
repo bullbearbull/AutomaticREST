@@ -19,6 +19,7 @@ from automaticrest.collect.presets import (
     kosis,
     krx,
     law_go_kr,
+    law_text,
     opendart,
     sec,
     twse,
@@ -815,7 +816,30 @@ _LAW_TARGETS = {
     "ordin": ("자치법규 목록", "자치법규일련번호"),
     "expc": ("법령해석례 목록", "법령해석례일련번호"),
 }
-_LAW = tuple(
+_LAW_IDS = Condition(
+    "ids",
+    "법령ID 여섯 자리(law_law에서 찾음)",
+    ("001234",),
+    required=True,
+    many=True,
+    pattern=r"\d{6}",
+)
+
+
+def _law_text(ids: list[str]) -> list[Piece]:
+    """법령마다 한 조각이다."""
+
+    def piece(law_id: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = law_text.LawTextClient(key, transport=send, limiter=limiter)
+            return client.text(law_id)
+
+        return Piece({"id": law_id}, fetch)
+
+    return [piece(law_id) for law_id in _unique(ids)]
+
+
+_LAW_SEARCH = tuple(
     Collection(
         Dataset(f"law_{target}", law_go_kr.SERVICE, (number,), unique=False),
         title,
@@ -829,6 +853,15 @@ _LAW = tuple(
         partial(_law, target),
     )
     for target, (title, number) in _LAW_TARGETS.items()
+)
+_LAW = (
+    *_LAW_SEARCH,
+    Collection(
+        Dataset("law_text", law_go_kr.SERVICE, ("법령ID",), unique=False),
+        "법령의 현재 전문(조문과 부칙을 부분마다 나눔)",
+        (_LAW_IDS,),
+        _law_text,
+    ),
 )
 
 

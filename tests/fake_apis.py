@@ -193,6 +193,8 @@ def _krx(path: str, query: Query, note: str) -> bytes:
 
 
 def _law(path: str, query: Query, note: str) -> bytes:
+    if path.endswith("lawService.do"):
+        return _json(_law_service(query, note))
     names = {
         "law": "법령일련번호",
         "prec": "판례일련번호",
@@ -204,6 +206,65 @@ def _law(path: str, query: Query, note: str) -> bytes:
     row = {"id": "1", names[target]: "1234", "상세링크": note}
     row_key = "law" if target == "ordin" else target
     return _json({"Search": {"totalCnt": "1", "page": "1", row_key: [row]}})
+
+
+def _law_service(query: Query, note: str) -> dict[str, Any]:
+    """법령 전문 조회의 짧은 대역. 조문과 부칙을 하나씩 둔다."""
+    law_id = query["ID"]
+    article = {
+        "조문번호": "1",
+        "조문여부": "조문",
+        "조문제목": "목적",
+        "조문시행일자": "20240701",
+        "조문내용": f"제1조(목적) {note}",
+        "항": [
+            {
+                "항번호": "①",
+                "항내용": "① 뜻은 다음과 같다.",
+                "호": [
+                    {
+                        "호번호": "1.",
+                        "호내용": "1. 보기",
+                        "목": [{"목번호": "가.", "목내용": "가. 첫째"}],
+                    }
+                ],
+            }
+        ],
+    }
+    return {
+        "법령": {
+            "법령키": f"{law_id}2024010512345",
+            "기본정보": {
+                "법령ID": law_id,
+                "법령명_한글": "가나다법",
+                "공포일자": "20240105",
+                "공포번호": "12345",
+                "시행일자": "20240701",
+                "법종구분": {"content": "법률", "법종구분코드": "A0002"},
+                "소관부처": {"content": "가나다부", "소관부처코드": "1234567"},
+            },
+            "조문": {
+                "조문단위": [
+                    {
+                        "조문번호": "1",
+                        "조문여부": "전문",
+                        "조문시행일자": "20240701",
+                        "조문내용": "제1장 총칙",
+                    },
+                    article,
+                ]
+            },
+            "부칙": {
+                "부칙단위": [
+                    {
+                        "부칙공포일자": "20240105",
+                        "부칙공포번호": "12345",
+                        "부칙내용": [["부칙 <제12345호>", "이 법은 공포한 날부터 시행한다."]],
+                    }
+                ]
+            },
+        }
+    }
 
 
 def _opendart(path: str, query: Query, note: str) -> bytes:
