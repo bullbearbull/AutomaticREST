@@ -26,6 +26,8 @@ automaticrest collect ecos_key_statistic
 | -- | -- | -- | -- |
 | [공공데이터포털](https://www.data.go.kr) | `data.go.kr` | 아파트 매매 실거래가, 기상청 단기예보 | `AUTOMATICREST_DATA_GO_KR_API_KEY` |
 | [한국은행 ECOS](https://ecos.bok.or.kr) | `ecos` | 경제통계 | `AUTOMATICREST_ECOS_API_KEY` |
+| [일본 EDINET](https://disclosure2.edinet-fsa.go.jp/weee0010.aspx) | `edinet` | 일본 공시 서류의 목록, 서류에 든 재무제표의 값 | `AUTOMATICREST_EDINET_API_KEY` |
+| [일본 EDINET 기업 목록](https://disclosure2.edinet-fsa.go.jp/weee0010.aspx) | `edinet_dl` | 서류를 내는 회사의 이름, EDINET 코드, 증권 코드, 업종 | 필요 없음 |
 | [금융감독원 금융상품 비교공시](https://finlife.fss.or.kr) | `finlife` | 금융상품 | `AUTOMATICREST_FINLIFE_AUTH_KEY` |
 | [FRED](https://fred.stlouisfed.org) | `fred` | 미국 경제 지표 | `AUTOMATICREST_FRED_API_KEY` |
 | [KOSIS](https://kosis.kr) | `kosis` | 국가통계 | `AUTOMATICREST_KOSIS_API_KEY` |
@@ -47,6 +49,7 @@ automaticrest collect ecos_key_statistic
 * [한국은행 ECOS](https://ecos.bok.or.kr) (첫 화면 아래의 통계정보이용지침): 출처를 표시해야 합니다. 한국은행이 아닌 기관이 만든 통계는 상업적으로 쓰려면 그 기관의 승인을 받아야 합니다.
 * [국가법령정보](https://open.law.go.kr/LSO/information/guide.do): 출처를 표시해야 합니다. 요청을 보내는 IP나 도메인을 등록해야 합니다.
 * 공공데이터포털: 데이터마다 이용허락범위가 다릅니다. [기상청 단기예보](https://www.data.go.kr/data/15084084/openapi.do)는 출처를 표시해야 합니다.
+* [일본 EDINET](https://disclosure2dl.edinet-fsa.go.jp/guide/static/disclosure/WZEK0030.html): 상업적으로도 쓸 수 있습니다. 출처(EDINET 사이트의 주소와 PDL1.0)를 표시해야 하고, 고치거나 가공해서 쓰면 그 사실도 적어야 합니다. 짧은 시간에 많이 접속하는 것은 금지합니다.
 * [미국 SEC EDGAR](https://www.sec.gov/privacy): 허락 없이 복제하고 나눠 줄 수 있고, 출처를 SEC로 적어 달라고 합니다.
 * [세계은행](https://datacatalog.worldbank.org/public-licenses): 기본 이용허락은 CC BY 4.0이고, 출처를 표시해야 합니다.
 
@@ -89,7 +92,7 @@ automaticrest key set sec
 | `krx` | 하루 10,000건(한국 시간 0시~24시) | [이용약관](https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO002.jsp) 제8조 |
 | `opendart` | 1분 1,000건, 하루 20,000건 | [자주 묻는 질문](https://opendart.fss.or.kr/cop/bbs/selectArticleList.do?bbsId=B0000000000000000002) |
 | `sec`, `sec_www` | 둘을 합쳐 1초 10건(여러 컴퓨터에서 보내도 합쳐서 셈) | [개발자 안내](https://www.sec.gov/about/developer-resources) |
-| `ecos`, `law`, `worldbank` | 알리는 숫자를 찾지 못함 | |
+| `ecos`, `edinet`, `edinet_dl`, `law`, `worldbank` | 알리는 숫자를 찾지 못함 | |
 
 * 초당 한도의 숫자를 알리는 곳은 SEC뿐이라, 다른 연결에서는 1초에 1건까지만 보냅니다. 이 숫자는 AutomaticREST가 정한 것입니다. SEC에는 `sec`으로 9건, `sec_www`로 1건까지 보내 합이 10건을 넘지 않습니다.
 * 한도의 90%까지만 씁니다. 하루에 10,000건이면 9,000건까지입니다. 하루는 지난 24시간으로 세고, KRX는 한국 시간 0시에 새로 셉니다.
@@ -146,6 +149,27 @@ automaticrest data export sec_ticker sec_ticker.csv
 * 뉴욕증권거래소와 나스닥뿐 아니라 장외(OTC)에서 거래하는 회사와 외국 회사도 들어 있습니다. 한 회사에 종목 기호가 여럿이면 행도 여럿입니다.
 * SEC는 이 목록을 때때로 고치며, [범위와 정확성은 보장하지 않는다고](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) 합니다. 종목 기호가 없는 회사는 [EDGAR의 회사 검색](https://www.sec.gov/search-filings)에서 찾습니다.
 * 다시 모으면 바뀐 이름과 종목 기호를 새것으로 바꿉니다. SEC의 목록에서 빠진 회사는 지우지 않고 남겨 둡니다.
+
+### 일본 공시
+
+기업 목록은 키 없이 받습니다. 서류 목록과 값은 EDINET의 무료 API 키가 있어야 합니다. 키를 받는 방법은 [EDINET API 설명서](https://disclosure2dl.edinet-fsa.go.jp/guide/static/disclosure/WZEK0110.html) 2장에 있습니다. 기업 목록은 다른 호스트에 있어서 `edinet`과 따로 켭니다.
+
+```bash
+automaticrest connection enable edinet_dl
+automaticrest collect edinet_code
+
+automaticrest key set edinet
+automaticrest connection enable edinet
+automaticrest collect edinet_document --start 2024-06-24 --end 2024-06-28 --edinet-codes E02144 --doc-types 120
+automaticrest collect edinet_value --doc-ids S100TR7I
+```
+
+* `edinet_code`에는 상장하지 않은 회사와 주식을 많이 가진 개인도 들어 있습니다. 상장사는 `listed`가 `上場`입니다. `secCode`는 종목 코드 뒤에 0을 붙인 5자리입니다.
+* `edinet_document`는 회사가 아니라 날짜로 받습니다. 하루에 요청 하나이고, 한 번에 366일까지, 10년이 지나지 않은 날만 됩니다. 회사(`--edinet-codes`)와 서류 종류(`--doc-types`)는 받은 목록에서 고르는 것이라 요청 수를 줄이지 않습니다.
+* 서류 종류는 120 유가증권보고서(1년에 한 번 내는 사업보고서), 140 분기보고서, 160 반기보고서, 180 임시보고서, 350 대량보유보고서 등입니다.
+* 취하됐거나 열람 기간이 끝난 서류는 번호만 남고 다른 칸이 비어 있습니다. 회사나 서류 종류를 고르면 이런 서류는 나오지 않습니다.
+* `edinet_value`는 `csvFlag`가 1인 서류의 숫자와 글을 모두 받습니다. 그런 값이 없거나 번호가 틀린 서류는 오류 없이 0행입니다. `--elements jppfs_cor:Assets`처럼 항목을 고를 수 있습니다.
+* 값이 `-`이면 0이라는 뜻입니다. 긴 글은 EDINET이 30,000자에서 자릅니다.
 
 ### 끊긴 수집 이어받기
 

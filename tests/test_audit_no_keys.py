@@ -27,6 +27,7 @@ from automaticrest.cli import main
 from automaticrest.collect.client import RateLimiter
 from automaticrest.collect.presets.apt_trade import apt_trades
 from automaticrest.collect.presets.ecos import EcosClient
+from automaticrest.collect.presets.edinet import EdinetClient, code_list
 from automaticrest.collect.presets.finlife import FinlifeClient
 from automaticrest.collect.presets.fred import FredClient
 from automaticrest.collect.presets.kosis import KosisClient
@@ -63,6 +64,16 @@ REQUESTS: dict[str, tuple[str, Callable[[Outbound], object]]] = {
         lambda out: EcosClient(
             SYMBOL_KEY, transport=out, limiter=RateLimiter(0.0)
         ).statistic_item_list(WORD),
+    ),
+    "edinet": (
+        SYMBOL_KEY,
+        lambda out: EdinetClient(SYMBOL_KEY, transport=out, limiter=RateLimiter(0.0)).values(
+            WORD.upper()
+        ),
+    ),
+    "edinet_dl": (
+        PLAIN_KEY,
+        lambda out: code_list(transport=out, limiter=RateLimiter(0.0)),
     ),
     "finlife": (
         SYMBOL_KEY,

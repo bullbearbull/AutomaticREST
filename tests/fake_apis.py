@@ -70,7 +70,7 @@ def _sent_key(request: urllib.request.Request, path: str, query: Query) -> str:
         return str(request.get_header("User-agent")).split(" ")[1]
     if request.host == "ecos.bok.or.kr":
         return urllib.parse.unquote(path.split("/")[3])
-    names = ("serviceKey", "auth", "api_key", "apiKey", "OC", "crtfc_key")
+    names = ("serviceKey", "auth", "api_key", "apiKey", "OC", "crtfc_key", "Subscription-Key")
     return next((query[name] for name in names if name in query), "")
 
 
@@ -128,6 +128,35 @@ def _ecos(path: str, _query: Query, note: str) -> bytes:
     }
     row = {**rows[service], "NOTE": note}
     return _json({service: {"list_total_count": 1, "row": [row]}})
+
+
+def _zip(name: str, content: bytes) -> bytes:
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        archive.writestr(name, content)
+    return stream.getvalue()
+
+
+def _edinet(path: str, query: Query, note: str) -> bytes:
+    if path.endswith("/documents.json"):
+        row = {"docID": "S100TR7I", "edinetCode": "E02144", "docTypeCode": "120", "csvFlag": "1"}
+        rows = [{"seqNumber": number, **row, "docDescription": note} for number in (1, 2)]
+        return _json({"metadata": {"status": "200", "message": "OK"}, "results": rows})
+    header = "要素ID 項目名 コンテキストID 相対年度 連結・個別 期間・時点 ユニットID 単位 値"
+    # 같은 항목에 똑같은 값이 두 번 나오면 둘 다 남는다.
+    value = ["jppfs_cor:Assets", note, "CurrentYearInstant", "当期末", "連結", "時点", "JPY", "円"]
+    lines = [header.split(" "), [*value, "100"], [*value, "100"], [*value, "90"]]
+    text = "".join("\t".join(f'"{cell}"' for cell in line) + "\r\n" for line in lines)
+    return _zip("XBRL_TO_CSV/jpcrp030000-asr-001.csv", text.encode("utf-16-le"))
+
+
+def _edinet_dl(_path: str, _query: Query, _note: str) -> bytes:
+    text = (
+        "ダウンロード実行日,2026年12月25日現在,件数,2件\r\n"
+        '"ＥＤＩＮＥＴコード","上場区分","提出者名","証券コード"\r\n'
+        '"E02144","上場","トヨタ自動車株式会社","72030"\r\n"E00001","","見本","　"\r\n'
+    )
+    return _zip("EdinetcodeDlInfo.csv", text.encode("cp932"))
 
 
 def _finlife(path: str, query: Query, note: str) -> bytes:
@@ -271,6 +300,8 @@ def _worldbank_indicators(path: str) -> list[dict[str, Any]]:
 _ROWS: dict[str, Callable[[str, Query, str], bytes]] = {
     "apis.data.go.kr": _portal,
     "ecos.bok.or.kr": _ecos,
+    "api.edinet-fsa.go.jp": _edinet,
+    "disclosure2dl.edinet-fsa.go.jp": _edinet_dl,
     "finlife.fss.or.kr": _finlife,
     "api.stlouisfed.org": _fred,
     "kosis.kr": _kosis,
@@ -285,6 +316,8 @@ _ROWS: dict[str, Callable[[str, Query, str], bytes]] = {
 _ERRORS: dict[str, Callable[[str, Query, str], bytes]] = {
     "apis.data.go.kr": _portal_error,
     "ecos.bok.or.kr": lambda _p, _q, note: _json({"RESULT": {"CODE": "INFO-100", "MESSAGE": note}}),
+    "api.edinet-fsa.go.jp": lambda _p, _q, note: _json({"StatusCode": 401, "message": note}),
+    "disclosure2dl.edinet-fsa.go.jp": lambda _p, _q, note: f"<html>{escape(note)}</html>".encode(),
     "finlife.fss.or.kr": lambda _p, _q, note: _json({"result": {"err_cd": "010", "err_msg": note}}),
     "api.stlouisfed.org": lambda _p, _q, note: _json({"error_code": 400, "error_message": note}),
     "kosis.kr": lambda _p, _q, note: _json({"err": "11", "errMsg": note}),

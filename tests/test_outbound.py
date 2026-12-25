@@ -30,6 +30,7 @@ from automaticrest.collect.client import (
 )
 from automaticrest.collect.presets.apt_trade import apt_trades
 from automaticrest.collect.presets.ecos import EcosClient
+from automaticrest.collect.presets.edinet import EdinetClient, code_list
 from automaticrest.collect.presets.finlife import FinlifeClient
 from automaticrest.collect.presets.fred import FredClient
 from automaticrest.collect.presets.kosis import KosisClient
@@ -56,6 +57,10 @@ REQUESTS: dict[str, Callable[[Outbound | None, RateLimiter], object]] = {
     "ecos": lambda out, limiter: EcosClient(
         TEST_KEY, transport=out, limiter=limiter
     ).key_statistic_list(),
+    "edinet": lambda out, limiter: EdinetClient(TEST_KEY, transport=out, limiter=limiter).documents(
+        "2024-06-25"
+    ),
+    "edinet_dl": lambda out, limiter: code_list(transport=out, limiter=limiter),
     "finlife": lambda out, limiter: FinlifeClient(TEST_KEY, transport=out, limiter=limiter).search(
         "depositProductsSearch", "020000"
     ),

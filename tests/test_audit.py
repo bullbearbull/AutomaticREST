@@ -39,6 +39,7 @@ from automaticrest.collect.client import (
 )
 from automaticrest.collect.presets.apt_trade import apt_trades
 from automaticrest.collect.presets.ecos import EcosClient
+from automaticrest.collect.presets.edinet import EdinetClient, code_list
 from automaticrest.collect.presets.finlife import FinlifeClient
 from automaticrest.collect.presets.fred import FredClient
 from automaticrest.collect.presets.kosis import KosisClient
@@ -62,6 +63,10 @@ REQUESTS: dict[str, Callable[[str, Outbound], object]] = {
     "ecos": lambda key, out: EcosClient(
         key, transport=out, limiter=RateLimiter(0.0)
     ).statistic_search("722Y001", "M", "202601", "202612"),
+    "edinet": lambda key, out: EdinetClient(key, transport=out, limiter=RateLimiter(0.0)).documents(
+        "2024-06-25"
+    ),
+    "edinet_dl": lambda _key, out: code_list(transport=out, limiter=RateLimiter(0.0)),
     "finlife": lambda key, out: FinlifeClient(key, transport=out, limiter=RateLimiter(0.0)).search(
         "depositProductsSearch", "020000"
     ),
@@ -618,7 +623,7 @@ def test_the_content_of_every_connection_leaves_the_key_out(
             REQUESTS[name](key, Outbound(name))
         (request,) = opener.requests
         sent = request.full_url + str(request.header_items())
-        assert (key in sent) == (name != "worldbank")
+        assert (key in sent) == (CONNECTIONS[name].key_env is not None)
         contents.append(_content_of(name, request))
         assert key.encode() not in contents[-1]
     assert contents[0] == contents[1]

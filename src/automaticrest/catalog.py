@@ -13,6 +13,7 @@ from automaticrest.collect.client import RateLimiter, ascii_int
 from automaticrest.collect.presets import (
     data_go_kr,
     ecos,
+    edinet,
     finlife,
     fred,
     kosis,
@@ -337,6 +338,118 @@ _ECOS = (
         "100대 통계지표",
         (),
         _ecos_key_statistic,
+    ),
+)
+
+
+# 일본 EDINET
+
+
+def _edinet_code() -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, _key: str) -> _Rows:
+        return [*edinet.code_list(transport=send, limiter=limiter)]
+
+    return [Piece({}, fetch)]
+
+
+def _edinet_document(
+    start: str,
+    end: str | None = None,
+    edinet_codes: list[str] | None = None,
+    doc_types: list[str] | None = None,
+) -> list[Piece]:
+    """하루마다 한 조각이다."""
+    given = {"edinet_codes": edinet_codes, "doc_types": doc_types}
+    chosen = {name: _unique(values) for name, values in given.items() if values is not None}
+
+    def piece(day: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = edinet.EdinetClient(key, transport=send, limiter=limiter)
+            return client.documents(day, **chosen)
+
+        return Piece({"date": day, **chosen}, fetch)
+
+    return [piece(day) for day in edinet.days(start, end)]
+
+
+def _edinet_value(doc_ids: list[str], elements: list[str] | None = None) -> list[Piece]:
+    """서류마다 한 조각이다."""
+    chosen = {} if elements is None else {"elements": _unique(elements)}
+
+    def piece(doc_id: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = edinet.EdinetClient(key, transport=send, limiter=limiter)
+            return client.values(doc_id, **chosen)
+
+        return Piece({"doc_id": doc_id, **chosen}, fetch)
+
+    return [piece(doc_id) for doc_id in _unique(doc_ids)]
+
+
+_EDINET = (
+    Collection(
+        Dataset("edinet_code", edinet.CODES_SERVICE, ("edinetCode",)),
+        "일본 기업 목록(서류를 내는 회사와 사람의 EDINET 코드, 이름, 증권 코드)",
+        (),
+        _edinet_code,
+    ),
+    Collection(
+        Dataset("edinet_document", edinet.SERVICE, ("date", "seqNumber")),
+        "일본 공시 서류의 목록",
+        (
+            Condition(
+                "start",
+                "첫날(일본 시간). 10년이 지나지 않은 날만 받을 수 있음",
+                "2024-06-25",
+                required=True,
+                pattern=_DASHED_DAY,
+            ),
+            Condition(
+                "end",
+                f"마지막 날(최대 {edinet.MAX_DAYS}일). 없으면 하루",
+                "2024-06-26",
+                pattern=_DASHED_DAY,
+            ),
+            Condition(
+                "edinet_codes",
+                "서류를 낸 회사의 EDINET 코드(edinet_code에서 찾음). 없으면 모든 회사",
+                ("E02144",),
+                many=True,
+                pattern=r"[A-Z]\d{5}",
+            ),
+            Condition(
+                "doc_types",
+                "서류 종류(120 유가증권보고서, 140 분기보고서, 160 반기보고서, 180 임시보고서, "
+                "350 대량보유보고서 등). 없으면 모든 종류",
+                ("120", "160"),
+                many=True,
+                pattern=r"\d{3}",
+            ),
+        ),
+        _edinet_document,
+    ),
+    Collection(
+        # 한 항목에 값이 여럿이고 행마다 붙는 번호가 없어, 서류와 항목을 묶음으로 바꾼다.
+        Dataset("edinet_value", edinet.SERVICE, ("docID", "elementId"), unique=False),
+        "일본 공시 서류에 든 값(재무제표의 숫자와 글)",
+        (
+            Condition(
+                "doc_ids",
+                "서류 번호(edinet_document의 docID. csvFlag가 1인 서류에만 값이 있음)",
+                ("S100TR7I",),
+                required=True,
+                many=True,
+                pattern="[A-Z0-9]{8}",
+            ),
+            Condition(
+                "elements",
+                "항목(요소 ID). 없으면 모든 항목",
+                ("jppfs_cor:NetSales", "jppfs_cor:Assets"),
+                many=True,
+                pattern=r"[\w.-]+:[\w.-]+",
+            ),
+        ),
+        _edinet_value,
     ),
 )
 
@@ -1060,6 +1173,7 @@ CATALOG: Mapping[str, Collection] = {
     for service in (
         _DATA_GO_KR,
         _ECOS,
+        _EDINET,
         _FINLIFE,
         _FRED,
         _KOSIS,

@@ -12,6 +12,7 @@ from automaticrest.collect.client import MASK, ApiKey
 from automaticrest.collect.presets import (
     data_go_kr,
     ecos,
+    edinet,
     finlife,
     fred,
     kosis,
@@ -40,6 +41,10 @@ class Limits:
 
 #: 서비스가 초당 한도를 알려 주지 않을 때 쓰는 수.
 _PER_SECOND = 1
+_EDINET_TERMS = (
+    "상업적으로도 쓸 수 있고, 출처(EDINET 사이트의 주소와 PDL1.0)를 표시해야 합니다. "
+    "고치거나 가공해서 쓰면 그 사실도 적어야 합니다."
+)
 _SEC_TERMS = (
     "자동으로 보내는 요청에는 연락처를 밝혀야 해서, 넣은 이메일을 요청마다 SEC에 보냅니다. "
     "받은 정보는 허락 없이 복제하고 나눠 줄 수 있고, 출처는 SEC로 적습니다."
@@ -146,6 +151,22 @@ CONNECTIONS: Mapping[str, Connection] = {
             client=ecos.EcosClient,
             terms="출처를 표시해야 합니다. 한국은행이 아닌 기관이 만든 통계는 상업적으로 쓰려면 "
             "그 기관의 승인을 받아야 합니다.",
+        ),
+        _connection(
+            edinet.SERVICE,
+            "일본 EDINET",
+            edinet.BASE_URL,
+            key_param=edinet.KEY_PARAM,
+            key_env=edinet.KEY_ENV_VAR,
+            client=edinet.EdinetClient,
+            terms=_EDINET_TERMS,
+        ),
+        # 기업 목록은 다른 호스트에 있고 키 없이 받는다.
+        _connection(
+            edinet.CODES_SERVICE,
+            "일본 EDINET 기업 목록",
+            edinet.CODES_URL,
+            terms=_EDINET_TERMS,
         ),
         _connection(
             finlife.SERVICE,

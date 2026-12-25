@@ -45,7 +45,14 @@ _READ_CHUNK_BYTES = 64 * 1024
 #: 짝 없는 서로게이트(U+D800~U+DFFF) — UTF-8로 쓸 수 없어 대체 문자로 바꾼다.
 _LONE_SURROGATE = re.compile("[\ud800-\udfff]")
 #: 오류 메시지에 담기는 주소에서 값을 가릴 쿼리 파라미터 이름들.
-SECRET_PARAM_NAMES = ("crtfc_key", "serviceKey", "service_key", "api_key", "apiKey")
+SECRET_PARAM_NAMES = (
+    "crtfc_key",
+    "serviceKey",
+    "service_key",
+    "api_key",
+    "apiKey",
+    "Subscription-Key",
+)
 
 _ValueT = TypeVar("_ValueT")
 
