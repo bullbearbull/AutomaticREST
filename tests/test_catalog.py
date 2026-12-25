@@ -182,6 +182,7 @@ def test_missing_and_unknown_conditions_are_refused(dataset: str) -> None:
         ("law_law", {"filters": ["org"]}),
         ("law_law", {"filters": ["OC=me"]}),
         ("law_law", {"search_scope": 3}),
+        ("law_prec", {"search_scope": 4}),
         ("opendart_company", {"corp_codes": ["126380"]}),
         ("sec_company", {"ciks": ["AAPL"]}),
         ("sec_filing", {"ciks": ["320193"], "start": "2024-13-01"}),
