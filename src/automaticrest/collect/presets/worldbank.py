@@ -285,8 +285,15 @@ def _check_country(value: object) -> str:
 
 
 def _indicator_list(indicators: str | Iterable[str]) -> list[str]:
-    """저장 함수의 `indicators`를 모두 검사해 순서를 지킨 목록으로 바꾼다."""
-    names = _unique([_check_indicator(item) for item in _items(indicators, "지표 코드")])
+    """저장 함수의 `indicators`를 검사해 대소문자를 구분하지 않고 중복을 없앤다."""
+    names: list[str] = []
+    seen: set[str] = set()
+    for item in _items(indicators, "지표 코드"):
+        name = _check_indicator(item)
+        folded = name.casefold()
+        if folded not in seen:
+            seen.add(folded)
+            names.append(name)
     if not names:
         raise ValueError("지표 코드 목록이 비어 있습니다.")
     return names

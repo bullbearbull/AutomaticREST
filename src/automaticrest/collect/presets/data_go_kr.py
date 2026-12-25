@@ -281,6 +281,10 @@ def _xml_envelope(body: bytes, status: int) -> _Envelope | None:
         root = ElementTree.fromstring(body)
     except ElementTree.ParseError:
         return None
+    # 이름공간을 떼어 내어 같은 태그 이름으로 찾을 수 있게 한다.
+    for element in root.iter():
+        if isinstance(element.tag, str):
+            element.tag = element.tag.rsplit("}", 1)[-1]
     gateway_header = root.find("cmmMsgHeader")
     if root.tag == "OpenAPI_ServiceResponse" or gateway_header is not None:
         return _gateway_envelope_text(gateway_header)
