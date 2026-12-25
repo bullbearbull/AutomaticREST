@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ SERVICE_PATH = "/1360000/VilageFcstInfoService_2.0/getVilageFcst"
 CSV_NAME = "village_forecast.csv"
 DATA_TYPE = "JSON"
 
-#: 단기예보 발표 시각 — 하루 여덟 번, 2시간 간격.
+#: 단기예보 발표 시각 — 하루 여덟 번, 3시간 간격.
 BASE_TIMES = ("0200", "0500", "0800", "1100", "1400", "1700", "2000", "2300")
 
 _DATE_PATTERN = re.compile(r"\d{8}", re.ASCII)
@@ -73,10 +74,14 @@ def _fetch(
 
 
 def _check_base_date(value: str) -> str:
-    """발표일자가 `YYYYMMDD` 8자리 숫자인지 확인한다."""
+    """발표일자가 `YYYYMMDD` 8자리 숫자이자 달력에 있는 날짜인지 확인한다."""
     date = value.strip()
     if _DATE_PATTERN.fullmatch(date) is None:
         raise ValueError("base_date는 YYYYMMDD 8자리 숫자여야 합니다.")
+    try:
+        datetime.date(int(date[:4]), int(date[4:6]), int(date[6:]))
+    except ValueError:
+        raise ValueError("base_date는 달력에 없는 날짜입니다.") from None
     return date
 
 

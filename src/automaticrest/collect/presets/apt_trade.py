@@ -46,8 +46,11 @@ def collect_apt_trades(
 
     `deal_ymds`는 `YYYYMM` 문자열 하나나 그 목록이다. 저장한 파일 경로를 돌려준다.
     """
+    raw_months = [deal_ymds] if isinstance(deal_ymds, str) else list(deal_ymds)
+    if not raw_months:
+        raise ValueError("DEAL_YMD는 하나 이상이어야 합니다.")
+    months = list(dict.fromkeys(_check_deal_ymd(month) for month in raw_months))
     client = DataGoKrClient(api_key, transport=transport, limiter=limiter)
-    months = [deal_ymds] if isinstance(deal_ymds, str) else list(deal_ymds)
     rows = [row for month in months for row in _fetch_month(client, lawd_cd, month)]
     return write_rows_csv(rows, Path(out_dir) / CSV_NAME)
 

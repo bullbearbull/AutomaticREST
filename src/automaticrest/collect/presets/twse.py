@@ -6,6 +6,8 @@
 
 from __future__ import annotations
 
+import re
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -36,6 +38,8 @@ INDUSTRIES = {
 }
 #: 거래소가 자료를 뽑은 날. 값이 그대로여도 날마다 바뀐다.
 REPORT_DATE = "出表日期"
+#: 중대 공시에서 발언 시각이 들어 있는 칸.
+SPEAKER_TIME = "發言時間"
 
 _COMPANIES = "t187ap03_L"
 _ANNOUNCEMENTS = "t187ap04_L"
@@ -83,7 +87,11 @@ class TwseClient:
         return self._rows(_ANNOUNCEMENTS)
 
     def _rows(self, name: str) -> list[dict[str, Any]]:
-        """자료 하나를 모두 읽는다. 칸 이름과 글자 값의 앞뒤 빈칸은 뗀다."""
+        """자료 하나를 모두 읽는다.
+
+        칸 이름과 글자 값의 앞뒤 빈칸은 뗀다. 숫자 문자 참조(&#22531;)를 원래 글자로 되살리고,
+        발언 시각 칸은 여섯 자리로 맞춘다.
+        """
         self._limiter.wait()
         status, body = self._transport(f"{BASE_URL}/opendata/{name}", self._timeout)
         if status != HTTP_OK:
@@ -93,7 +101,15 @@ class TwseClient:
             raise ApiError(
                 SERVICE, INVALID_RESPONSE, "응답이 JSON 행의 목록이 아닙니다.", status=status
             )
-        return [{name.strip(): _trimmed(value) for name, value in row.items()} for row in rows]
+        cleaned: list[dict[str, Any]] = []
+        for row in rows:
+            entry: dict[str, Any] = {}
+            for key, value in row.items():
+                column: str = key.strip()
+                text = _decoded(_trimmed(value))
+                entry[column] = _fixed_time(text) if column == SPEAKER_TIME else text
+            cleaned.append(entry)
+        return cleaned
 
 
 def collect_twse(
@@ -135,3 +151,34 @@ def _check_industry(industry: str) -> str:
 def _trimmed(value: Any) -> Any:
     """글자면 앞뒤 빈칸을 뗀다."""
     return value.strip() if isinstance(value, str) else value
+
+
+#: 거래소가 드문 글자를 숫자로 옮겨 보내는 참조. &#22531;와 &#x5803;의 두 모양이다.
+_NUMERIC_REFERENCE = re.compile("&#(?:[0-9]+|[xX][0-9A-Fa-f]+);")
+
+
+def _decoded(value: Any) -> Any:
+    """글자 속의 숫자 문자 참조를 원래 글자로 되살린다.
+
+    &amp;처럼 이름 붙은 참조와 글자가 아닌 값은 그대로 둔다. 널 문자나 낱글자 짝이 어긋난
+    자리처럼 글자로 쓸 수 없는 수를 가리킨 참조도 그대로 둔다.
+    """
+    if not isinstance(value, str) or "&#" not in value:
+        return value
+    return _NUMERIC_REFERENCE.sub(_reference, value)
+
+
+def _reference(match: re.Match[str]) -> str:
+    """참조 하나를 원래 글자로 바꾼다. 글자로 쓸 수 없는 수면 참조 모양을 그대로 돌려준다."""
+    body = match.group()[2:-1]
+    number = int(body[1:], 16) if body[0] in "xX" else int(body, 10)
+    if number == 0 or 0xD800 <= number <= 0xDFFF or number > sys.maxunicode:
+        return match.group()
+    return chr(number)
+
+
+def _fixed_time(value: Any) -> Any:
+    """발언 시각이 여섯 자리보다 짧은 숫자면 앞을 0으로 채운다."""
+    if isinstance(value, str) and value.isdigit() and len(value) < 6:
+        return value.zfill(6)
+    return value

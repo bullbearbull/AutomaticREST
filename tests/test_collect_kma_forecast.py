@@ -121,6 +121,20 @@ def test_village_forecast_rejects_a_bad_base_date(base_date: str) -> None:
         village_forecast(base_date, "0500", 55, 127, api_key=TEST_KEY, transport=transport)
 
 
+@pytest.mark.parametrize("base_date", ["20261399", "20260230", "20260001", "20260100"])
+def test_village_forecast_rejects_a_date_outside_the_calendar(base_date: str) -> None:
+    transport = RecordingTransport(_forecast_page())
+    with pytest.raises(ValueError, match="달력에 없는 날짜"):
+        village_forecast(base_date, "0500", 55, 127, api_key=TEST_KEY, transport=transport)
+    assert transport.urls == []
+
+
+def test_village_forecast_accepts_a_leap_day() -> None:
+    transport = RecordingTransport(_forecast_page())
+    village_forecast("20240229", "0500", 55, 127, api_key=TEST_KEY, transport=transport)
+    assert _query(transport.urls[0])["base_date"] == ["20240229"]
+
+
 @pytest.mark.parametrize("grid", ["5a", "5.5", ""])
 def test_village_forecast_rejects_a_non_numeric_grid(grid: str) -> None:
     transport = RecordingTransport(_forecast_page())

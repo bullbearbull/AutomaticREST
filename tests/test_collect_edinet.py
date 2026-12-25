@@ -109,6 +109,19 @@ def _zip(files: Mapping[str, bytes]) -> bytes:
     return stream.getvalue()
 
 
+def _locked_zip(*, flag_bit: int | None = None, method: int | None = None) -> bytes:
+    """암호가 걸렸거나 압축 방법을 모르는 ZIP. 로컬 헤더와 중앙 디렉터리를 함께 고친다."""
+    body = bytearray(_zip({"a.csv": _tsv(_value("a:Sales", "100"))}))
+    starts = (0, body.rfind(b"PK\x01\x02"))
+    for at, flags_at, method_at in zip(starts, (6, 8), (8, 10), strict=True):
+        if flag_bit is not None:
+            flags = int.from_bytes(body[at + flags_at : at + flags_at + 2], "little")
+            body[at + flags_at : at + flags_at + 2] = (flags | 1 << flag_bit).to_bytes(2, "little")
+        if method is not None:
+            body[at + method_at : at + method_at + 2] = method.to_bytes(2, "little")
+    return bytes(body)
+
+
 def _tsv(*rows: tuple[str, ...], header: tuple[str, ...] = VALUE_HEADER) -> bytes:
     stream = io.StringIO(newline="")
     csv.writer(stream, delimiter="\t", quoting=csv.QUOTE_ALL).writerows([header, *rows])
@@ -175,6 +188,21 @@ def test_only_the_wanted_documents(given: dict[str, list[str]], numbers: list[in
     assert [row["seqNumber"] for row in rows] == numbers
 
 
+def test_one_filter_value_can_be_a_string() -> None:
+    listed = _documents(
+        _document(1),
+        _document(2, docTypeCode="180"),
+        _document(3, edinetCode="E00002", docTypeCode="120"),
+    )
+    client = _client({DAY: listed})
+    by_code = client.documents(DAY, edinet_codes="E00001")
+    assert [row["seqNumber"] for row in by_code] == [1, 2]
+    assert by_code == client.documents(DAY, edinet_codes=["E00001"])
+    by_type = client.documents(DAY, doc_types="180")
+    assert [row["seqNumber"] for row in by_type] == [2]
+    assert by_type == client.documents(DAY, doc_types=["180"])
+
+
 def test_the_values_of_every_file_are_read() -> None:
     text = '첫 줄 "인용"\r\n둘째\t줄'
     body = _zip(
@@ -210,6 +238,14 @@ def test_only_the_wanted_elements() -> None:
     client = _client({DOC: _zip({"a.csv": _tsv(*values)})})
     assert [row["value"] for row in client.values(DOC, ["a:Sales"])] == ["100", "90"]
     assert client.values(DOC, ["a:Other"]) == []
+
+
+def test_one_element_can_be_a_string() -> None:
+    values = [_value("a:Sales", "100"), _value("a:Other", "1")]
+    client = _client({DOC: _zip({"a.csv": _tsv(*values)})})
+    found = client.values(DOC, "a:Sales")
+    assert [row["value"] for row in found] == ["100"]
+    assert found == client.values(DOC, ["a:Sales"])
 
 
 def test_a_document_without_values_is_an_empty_result() -> None:
@@ -275,6 +311,15 @@ def test_a_broken_zip_is_an_error(body: bytes, text: str) -> None:
     with pytest.raises(ApiError, match=text) as info:
         _client({DOC: body}).values(DOC)
     assert info.value.code == INVALID_RESPONSE
+
+
+@pytest.mark.parametrize("body", [_locked_zip(flag_bit=0), _locked_zip(method=97)])
+def test_a_zip_that_cannot_be_read_is_an_error(body: bytes) -> None:
+    with pytest.raises(ApiError, match="ZIP을 열 수 없습니다") as info:
+        _client({DOC: body}).values(DOC)
+    assert info.value.code == INVALID_RESPONSE
+    with pytest.raises(ApiError, match="ZIP을 열 수 없습니다"):
+        code_list(transport=lambda _url, _timeout: (200, body), limiter=RateLimiter(0.0))
 
 
 def test_the_unzipped_size_has_a_limit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -403,6 +448,26 @@ def test_the_values_of_the_found_documents_are_saved(tmp_path: Path) -> None:
     assert [row["docID"] for row in _read(documents)] == ["S1000001", "S1000002"]
     assert [(row["docID"], row["value"]) for row in _read(values)] == [("S1000001", "100")]
     assert len(server.queries) == 3
+
+
+def test_the_collect_filters_accept_a_string(tmp_path: Path) -> None:
+    server = _Server(
+        {
+            DAY: _documents(_document(1), _document(2, edinetCode="E00002")),
+            "S1000001": _zip({"a.csv": _tsv(_value("a:Sales", "100"))}),
+        }
+    )
+    documents, values = collect_edinet(
+        tmp_path,
+        DAY,
+        edinet_codes="E00001",
+        doc_types="120",
+        api_key=KEY,
+        transport=server,
+        limiter=RateLimiter(0.0),
+    )
+    assert [row["docID"] for row in _read(documents)] == ["S1000001"]
+    assert [(row["docID"], row["value"]) for row in _read(values)] == [("S1000001", "100")]
 
 
 def test_the_code_list_is_saved(tmp_path: Path) -> None:

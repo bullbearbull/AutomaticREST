@@ -188,3 +188,56 @@ def test_collect_apt_trades_blocks_a_formula_cell(tmp_path: Path) -> None:
     with path.open(encoding="utf-8-sig", newline="") as stream:
         written = list(csv.reader(stream))
     assert written[1][0] == "'=1+1"
+
+
+def test_collect_apt_trades_skips_duplicate_months_in_order(tmp_path: Path) -> None:
+    transport = QueueTransport([(200, _trade_page(2)), (200, _trade_page(2))])
+    path = collect_apt_trades(
+        tmp_path / "out",
+        lawd_cd="11110",
+        deal_ymds=["202411", " 202411", "202410", "202411 "],
+        api_key=TEST_KEY,
+        transport=transport,
+        limiter=RateLimiter(0.0),
+    )
+    requested = [_query(url)["DEAL_YMD"][0] for url in transport.urls]
+    assert requested == ["202411", "202410"]
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        written = list(csv.reader(stream))
+    assert len(written) == 5
+
+
+def test_collect_apt_trades_rejects_empty_deal_ymds(tmp_path: Path) -> None:
+    transport = _transport()
+    out_dir = tmp_path / "out"
+    with pytest.raises(ValueError):
+        collect_apt_trades(
+            out_dir,
+            lawd_cd="11110",
+            deal_ymds=[],
+            api_key=TEST_KEY,
+            transport=transport,
+            limiter=RateLimiter(0.0),
+        )
+    assert transport.urls == []
+    assert not out_dir.exists()
+
+
+def test_collect_apt_trades_keeps_duplicate_rows_within_one_month(tmp_path: Path) -> None:
+    xml = (
+        "<response><header><resultCode>000</resultCode></header><body><items>"
+        "<item><aptNm>가나다아파트</aptNm><dealAmount>82,500</dealAmount></item>"
+        "<item><aptNm>가나다아파트</aptNm><dealAmount>82,500</dealAmount></item>"
+        "</items><totalCount>2</totalCount></body></response>"
+    )
+    path = collect_apt_trades(
+        tmp_path / "out",
+        lawd_cd="11110",
+        deal_ymds="202411",
+        api_key=TEST_KEY,
+        transport=QueueTransport([(200, xml.encode("utf-8"))]),
+        limiter=RateLimiter(0.0),
+    )
+    with path.open(encoding="utf-8-sig", newline="") as stream:
+        written = list(csv.reader(stream))
+    assert len(written) == 3
