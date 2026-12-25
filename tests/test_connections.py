@@ -24,6 +24,7 @@ def test_connections_and_their_hosts() -> None:
         "opendart": "opendart.fss.or.kr",
         "sec": "data.sec.gov",
         "sec_www": "www.sec.gov",
+        "twse": "openapi.twse.com.tw",
         "worldbank": "api.worldbank.org",
     }
 

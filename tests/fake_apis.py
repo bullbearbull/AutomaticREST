@@ -255,6 +255,19 @@ def _sec(path: str, _query: Query, note: str) -> bytes:
     return _json({"entityName": note, "facts": {"us-gaap": {"Assets": concept}}})
 
 
+def _twse(path: str, _query: Query, note: str) -> bytes:
+    name = path.rsplit("/", 1)[1]
+    row = {"出表日期": "1151225", "公司代號": "2330", "公司名稱": "台積電", "備註 ": note}
+    if name == "t187ap04_L":
+        return _json([{**row, "發言日期": "1151224", "發言時間": "140147"}] * 2)
+    if name == "t187ap05_L":
+        return _json([{**row, "資料年月": "11511"}])
+    if name == "t187ap03_L":
+        return _json([row])
+    # 재무제표는 업종마다 다른 회사가 들어 있다.
+    return _json([{**row, "公司代號": name.rsplit("_", 1)[1], "年度": "115", "季別": "3"}])
+
+
 def _worldbank(path: str, query: Query, note: str) -> bytes:
     meta = {"page": 1, "pages": 1, "total": 1}
     if path.endswith("/country"):
@@ -310,6 +323,7 @@ _ROWS: dict[str, Callable[[str, Query, str], bytes]] = {
     "opendart.fss.or.kr": _opendart,
     "data.sec.gov": _sec,
     "www.sec.gov": _sec_www,
+    "openapi.twse.com.tw": _twse,
     "api.worldbank.org": _worldbank,
 }
 
@@ -326,5 +340,6 @@ _ERRORS: dict[str, Callable[[str, Query, str], bytes]] = {
     "opendart.fss.or.kr": lambda _p, _q, note: _json({"status": "010", "message": note}),
     "data.sec.gov": lambda _p, _q, note: f"<html>{escape(note)}</html>".encode(),
     "www.sec.gov": lambda _p, _q, note: f"<html>{escape(note)}</html>".encode(),
+    "openapi.twse.com.tw": lambda _p, _q, note: f"<html>{escape(note)}</html>".encode(),
     "api.worldbank.org": lambda _p, _q, note: _json([{"message": [{"id": "120", "value": note}]}]),
 }

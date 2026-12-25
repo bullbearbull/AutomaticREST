@@ -47,6 +47,7 @@ from automaticrest.collect.presets.krx import KrxClient
 from automaticrest.collect.presets.law_go_kr import LawClient
 from automaticrest.collect.presets.opendart import OpenDartClient
 from automaticrest.collect.presets.sec import SecClient
+from automaticrest.collect.presets.twse import TwseClient
 from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.limits import LimitError
@@ -87,6 +88,7 @@ REQUESTS: dict[str, Callable[[str, Outbound], object]] = {
     "sec_www": lambda key, out: SecClient(
         f"{key}@example.com", transport=out, limiter=RateLimiter(0.0)
     ).tickers(),
+    "twse": lambda _key, out: TwseClient(transport=out, limiter=RateLimiter(0.0)).companies(),
     "worldbank": lambda _key, out: WorldBankClient(
         transport=out, limiter=RateLimiter(0.0)
     ).countries(),
