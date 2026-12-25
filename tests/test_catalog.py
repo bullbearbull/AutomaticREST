@@ -84,6 +84,8 @@ def test_the_catalog_covers_every_preset() -> None:
     assert counts == {
         "data.go.kr": 2,
         "ecos": 4,
+        "edinet": 2,
+        "edinet_dl": 1,
         "finlife": 2,
         "fred": 2,
         "kosis": 3,
@@ -156,6 +158,14 @@ def test_missing_and_unknown_conditions_are_refused(dataset: str) -> None:
             {"base_date": "20261224", "base_time": "0500", "nx": "x", "ny": 1},
         ),
         ("ecos_statistic", {"stat_code": "A", "cycle": "M", "start": "2024", "end": "202412"}),
+        ("edinet_document", {"start": "20240625"}),
+        ("edinet_document", {"start": "2024-06-31"}),
+        ("edinet_document", {"start": "2024-06-25", "end": "2024-06-24"}),
+        ("edinet_document", {"start": "2023-06-25", "end": "2024-06-25"}),
+        ("edinet_document", {"start": "2024-06-25", "edinet_codes": ["7203"]}),
+        ("edinet_document", {"start": "2024-06-25", "doc_types": ["annual"]}),
+        ("edinet_value", {"doc_ids": ["../S100T"]}),
+        ("edinet_value", {"doc_ids": ["S100TR7I"], "elements": ["NetSales"]}),
         ("finlife_product", {"service": "loan"}),
         ("finlife_product", {"service": "depositProductsSearch", "groups": ["1"]}),
         ("fred_observation", {"series_ids": ["GDP"], "start": "2024-13-01"}),
@@ -245,6 +255,23 @@ def test_a_new_ticker_replaces_the_old_one_of_that_company(
     assert _collect("sec_ticker", {}) == Loaded(1, changed=1)
     # 목록에서 빠진 회사는 지우지 않는다.
     assert [row["ticker"] for row in _rows("sec_ticker")] == ["NEW", "TWO", "TWO-PA"]
+
+
+def test_every_day_of_the_period_is_a_piece() -> None:
+    given = {"start": "2024-06-28", "end": "2024-07-01", "doc_types": ["120", "120"]}
+    assert [piece.conditions for piece in CATALOG["edinet_document"].plan(given).pieces] == [
+        {"date": day, "doc_types": ["120"]}
+        for day in ("2024-06-28", "2024-06-29", "2024-06-30", "2024-07-01")
+    ]
+
+
+def test_one_element_replaces_the_rows_of_that_element() -> None:
+    assert _collect("edinet_value", {"doc_ids": ["S100TR7I"]}) == Loaded(3, added=3)
+    given: dict[str, object] = {"doc_ids": ["S100TR7I"], "elements": ["jppfs_cor:Assets"]}
+    assert _collect("edinet_value", given) == Loaded(3, unchanged=3)
+    given["elements"] = ["jppfs_cor:NetSales"]
+    assert _collect("edinet_value", given) == Loaded(0)
+    assert len(_rows("edinet_value")) == 3
 
 
 def test_equal_trades_are_all_kept() -> None:

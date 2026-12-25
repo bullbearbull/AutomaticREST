@@ -29,6 +29,7 @@ from automaticrest.collect.client import (
 from automaticrest.collect.presets import (
     data_go_kr,
     ecos,
+    edinet,
     finlife,
     fred,
     kosis,
@@ -38,6 +39,7 @@ from automaticrest.collect.presets import (
 )
 from automaticrest.collect.presets.apt_trade import apt_trades, collect_apt_trades
 from automaticrest.collect.presets.ecos import EcosClient, collect_ecos
+from automaticrest.collect.presets.edinet import EdinetClient, collect_edinet
 from automaticrest.collect.presets.finlife import FinlifeClient, collect_finlife
 from automaticrest.collect.presets.fred import FredClient, collect_fred, collect_fred_search
 from automaticrest.collect.presets.kma_forecast import collect_village_forecast, village_forecast
@@ -150,6 +152,28 @@ def _opendart_rows(transport: EchoTransport) -> list[dict[str, Any]]:
     ]
 
 
+#: 값이 있는 서류 하나를 가리키는 칸.
+EDINET_DOCUMENT = {"docID": "S1000001", "csvFlag": "1"}
+
+
+def _edinet_data(endpoint: str, text: str) -> bytes:
+    if endpoint == "documents.json":
+        row = {**_json_row(text), **EDINET_DOCUMENT}
+        return _json({"metadata": {"status": "200", "message": "OK"}, "results": [row]})
+    stream = io.BytesIO()
+    with zipfile.ZipFile(stream, "w") as archive:
+        lines = f'"要素ID"\t"項目名"\t"値"\r\n"a:Link"\t"{NAME}"\t"{text}"\r\n'
+        archive.writestr("XBRL_TO_CSV/a.csv", lines.encode("utf-16-le"))
+    return stream.getvalue()
+
+
+def _edinet_rows(transport: EchoTransport) -> list[dict[str, Any]]:
+    client = EdinetClient(SYMBOL_KEY, transport=transport, limiter=_limiter())
+    rows = client.documents("2024-06-25")
+    added = {"date", *EDINET_DOCUMENT}
+    return [{name: row[name] for name in row if name not in added} for row in rows]
+
+
 def _finlife_rows(transport: EchoTransport) -> list[dict[str, Any]]:
     client = FinlifeClient(SYMBOL_KEY, transport=transport, limiter=_limiter())
     rows = client.search("depositProductsSearch", "020000")
@@ -257,6 +281,17 @@ PRESETS: dict[str, Preset] = {
             api_key=SYMBOL_KEY,
             transport=transport,
             limiter=_limiter(),
+        ),
+    ),
+    "edinet": Preset(
+        key=SYMBOL_KEY,
+        service=edinet.SERVICE,
+        error_code="401",
+        error=lambda text: _json({"StatusCode": 401, "message": text}),
+        data=_edinet_data,
+        fetch=_edinet_rows,
+        save=lambda transport, out: collect_edinet(
+            out, "2024-06-25", api_key=SYMBOL_KEY, transport=transport, limiter=_limiter()
         ),
     ),
     "finlife": Preset(

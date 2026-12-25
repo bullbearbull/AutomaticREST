@@ -32,8 +32,8 @@ def _audited() -> list[tuple[str, str, str]]:
     return [(body["action"], body["result"], body["connection"]) for body in bodies]
 
 
-def test_every_service_but_the_world_bank_needs_a_key() -> None:
-    assert set(CONNECTIONS) - set(WITH_KEY) == {"worldbank"}
+def test_only_two_connections_need_no_key() -> None:
+    assert set(CONNECTIONS) - set(WITH_KEY) == {"edinet_dl", "worldbank"}
     assert all(CONNECTIONS[name].client is not None for name in WITH_KEY)
 
 
