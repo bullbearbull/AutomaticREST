@@ -79,6 +79,9 @@ REQUESTS: dict[str, Callable[[str, Outbound], object]] = {
     "sec": lambda key, out: SecClient(
         f"{key}@example.com", transport=out, limiter=RateLimiter(0.0)
     ).company("320193"),
+    "sec_www": lambda key, out: SecClient(
+        f"{key}@example.com", transport=out, limiter=RateLimiter(0.0)
+    ).tickers(),
     "worldbank": lambda _key, out: WorldBankClient(
         transport=out, limiter=RateLimiter(0.0)
     ).countries(),

@@ -23,6 +23,7 @@ from automaticrest.collect.presets.sec import (
     CONTACT_ENV_VAR,
     INVALID_RESPONSE,
     SERVICE,
+    WWW_URL,
     SecClient,
     cik_code,
     collect_sec,
@@ -34,6 +35,7 @@ SUBMISSIONS = f"/submissions/CIK{CIK}.json"
 OLDER = [f"/submissions/CIK{CIK}-submissions-00{number}.json" for number in (1, 2)]
 FACTS = f"/api/xbrl/companyfacts/CIK{CIK}.json"
 ASSETS = f"/api/xbrl/companyconcept/CIK{CIK}/us-gaap/Assets.json"
+TICKERS = f"{WWW_URL}/files/company_tickers_exchange.json"
 NO_DATA = b"<?xml version='1.0'?><Error><Code>NoSuchKey</Code><Message>none</Message></Error>"
 
 
@@ -47,7 +49,7 @@ class _Server:
         self.headers: list[dict[str, str]] = []
 
     def __call__(self, url: str, timeout: float, headers: Mapping[str, str]) -> tuple[int, bytes]:
-        assert url.startswith(BASE_URL)
+        assert url.startswith((BASE_URL, WWW_URL))
         path = url.removeprefix(BASE_URL)
         self.paths.append(path)
         self.headers.append(dict(headers))
@@ -128,6 +130,43 @@ def test_a_contact_that_is_not_an_email_is_refused_without_showing_it(contact: s
     with pytest.raises(ValueError, match="이메일") as info:
         SecClient(contact)
     assert contact not in str(info.value)
+
+
+def _tickers(*rows: list[object]) -> dict[str, object]:
+    return {"fields": ["cik", "name", "ticker", "exchange"], "data": list(rows)}
+
+
+def test_every_ticker_is_a_row() -> None:
+    payload = _tickers(
+        [320193, "Example Inc.", "EXA", "Nasdaq"],
+        [320193, "Example Inc.", "EXB", "OTC"],
+        [1, f"about {CONTACT}", "ONE", None],
+    )
+    server = _Server({TICKERS: payload})
+    assert _client(server).tickers() == [
+        {"cik": CIK, "name": "Example Inc.", "ticker": "EXA", "exchange": "Nasdaq"},
+        {"cik": CIK, "name": "Example Inc.", "ticker": "EXB", "exchange": "OTC"},
+        {"cik": "0000000001", "name": "about ****", "ticker": "ONE", "exchange": None},
+    ]
+    assert server.paths == [TICKERS]
+    assert server.headers == [{"User-Agent": f"{USER_AGENT} {CONTACT}"}]
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {},
+        {TICKERS: {"0": {"cik_str": 320193, "ticker": "EXA", "title": "Example Inc."}}},
+        {TICKERS: {"fields": ["name"], "data": [["Example Inc."]]}},
+        {TICKERS: _tickers([320193, "Example Inc.", "EXA"])},
+        {TICKERS: _tickers([None, "Example Inc.", "EXA", "Nasdaq"])},
+    ],
+    ids=["missing", "other-file", "no-cik", "short-row", "empty-cik"],
+)
+def test_a_list_of_another_shape_is_an_error(answers: dict[str, object]) -> None:
+    with pytest.raises(ApiError) as info:
+        _client(_Server(answers)).tickers()
+    assert info.value.code == INVALID_RESPONSE
 
 
 def test_a_company_becomes_one_row() -> None:

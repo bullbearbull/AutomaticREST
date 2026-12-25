@@ -40,6 +40,10 @@ class Limits:
 
 #: 서비스가 초당 한도를 알려 주지 않을 때 쓰는 수.
 _PER_SECOND = 1
+_SEC_TERMS = (
+    "자동으로 보내는 요청에는 연락처를 밝혀야 해서, 넣은 이메일을 요청마다 SEC에 보냅니다. "
+    "받은 정보는 허락 없이 복제하고 나눠 줄 수 있고, 출처는 SEC로 적습니다."
+)
 
 
 @dataclass(frozen=True)
@@ -52,7 +56,8 @@ class Connection:
     `key_env`는 키를 읽는 환경 변수이고, 없으면 키가 필요 없는 서비스다. `client`는 키를 받아
     프리셋의 클라이언트를 만들며, 키의 모양이 틀리면 `ValueError`를 낸다. `key_hidden`이 참이면
     키의 끝 4자리도 보여 주지 않는다. 키 대신 연락처를 받는 서비스면 `key_label`에 그 이름을
-    적고, 키와 똑같이 보관하고 가린다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
+    적고, 키와 똑같이 보관하고 가린다. 다른 연결의 키를 함께 쓰면 `key_from`이 그 연결의
+    이름이고, 키는 그쪽에 하나만 보관한다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
 
     `limits`는 서비스가 정한 요청 한도다. 한도를 API마다 따로 세는 서비스면 `api_segments`가
     API 하나를 가리키는 경로 조각의 수이고, 0이면 연결 전체를 함께 센다.
@@ -67,6 +72,7 @@ class Connection:
     client: Callable[[str], object] | None = None
     key_hidden: bool = False
     key_label: str = "API 키"
+    key_from: str | None = None
     terms: str = ""
     limits: Limits = Limits(second=_PER_SECOND)
     api_segments: int = 0
@@ -91,6 +97,7 @@ def _connection(
     client: Callable[[str], object] | None = None,
     key_hidden: bool = False,
     key_label: str = "API 키",
+    key_from: str | None = None,
     terms: str = "",
     limits: Limits = Limits(second=_PER_SECOND),
     api_segments: int = 0,
@@ -106,6 +113,7 @@ def _connection(
         client,
         key_hidden,
         key_label,
+        key_from,
         terms,
         limits,
         api_segments,
@@ -212,9 +220,21 @@ CONNECTIONS: Mapping[str, Connection] = {
             client=sec.SecClient,
             key_hidden=True,
             key_label=sec.CONTACT_LABEL,
-            terms="자동으로 보내는 요청에는 연락처를 밝혀야 해서, 넣은 이메일을 요청마다 SEC에 "
-            "보냅니다. 받은 정보는 허락 없이 복제하고 나눠 줄 수 있고, 출처는 SEC로 적습니다.",
+            terms=_SEC_TERMS,
             limits=Limits(second=10),
+        ),
+        # SEC는 두 호스트에 보낸 요청을 합쳐서 센다. 여기서 1건, 위에서 9건(90%)이면 모두 10건이다.
+        _connection(
+            sec.WWW_SERVICE,
+            "미국 SEC 기업 목록",
+            sec.WWW_URL,
+            key_env=sec.CONTACT_ENV_VAR,
+            client=sec.SecClient,
+            key_hidden=True,
+            key_label=sec.CONTACT_LABEL,
+            key_from=sec.SERVICE,
+            terms=_SEC_TERMS,
+            limits=Limits(second=1),
         ),
         _connection(
             worldbank.SERVICE,
@@ -232,6 +252,12 @@ def get_connection(name: str) -> Connection:
     if connection is None:
         raise ValueError(f"연결 이름은 {', '.join(CONNECTIONS)} 중 하나여야 합니다: {name!r}")
     return connection
+
+
+def get_key_connection(name: str) -> Connection:
+    """이 연결의 키를 보관하는 연결. 다른 연결의 키를 함께 쓰지 않으면 자기 자신이다."""
+    connection = get_connection(name)
+    return connection if connection.key_from is None else get_connection(connection.key_from)
 
 
 class ConnectionStore:

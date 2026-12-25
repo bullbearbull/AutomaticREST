@@ -33,6 +33,7 @@ automaticrest collect ecos_key_statistic
 | [국가법령정보](https://open.law.go.kr) | `law` | 법령, 판례, 행정규칙, 자치법규, 법령해석례 목록 | `AUTOMATICREST_LAW_OC` |
 | [OpenDART](https://opendart.fss.or.kr) | `opendart` | 기업 개황, 공시 목록, 재무제표 | `AUTOMATICREST_OPENDART_API_KEY` |
 | [미국 SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | `sec` | 미국 회사 정보, 공시 목록, 재무제표의 값(XBRL) | `AUTOMATICREST_SEC_CONTACT`([연락처](#sec에-알리는-연락처)) |
+| [미국 SEC 기업 목록](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) | `sec_www` | 종목 기호가 있는 회사의 이름, 종목 기호, 거래소, CIK 번호 | `sec`과 같음 |
 | [세계은행](https://data.worldbank.org) | `worldbank` | 나라별 지표 | 필요 없음 |
 
 ### 이용 조건
@@ -73,6 +74,8 @@ SEC의 API에는 키가 없습니다. 대신 SEC는 자동으로 보내는 요�
 automaticrest key set sec
 ```
 
+기업 목록을 받는 `sec_www` 연결도 이 연락처를 함께 씁니다. 한 번만 넣으면 되고, 지우면 둘 다 지워집니다.
+
 ## 요청 한도
 
 서비스마다 정해진 시간에 보낼 수 있는 요청의 수가 다릅니다. AutomaticREST는 보낸 요청을 세어 그 안에서만 보냅니다. 아래는 서비스가 알리는 한도이고, 2026년 12월에 확인했습니다.
@@ -85,10 +88,10 @@ automaticrest key set sec
 | `kosis` | 1분 200건 | [개발 가이드](https://kosis.kr/openapi/file/openApi_manual_v1.0.pdf) 1.4.2 |
 | `krx` | 하루 10,000건(한국 시간 0시~24시) | [이용약관](https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO002.jsp) 제8조 |
 | `opendart` | 1분 1,000건, 하루 20,000건 | [자주 묻는 질문](https://opendart.fss.or.kr/cop/bbs/selectArticleList.do?bbsId=B0000000000000000002) |
-| `sec` | 1초 10건(여러 컴퓨터에서 보내도 합쳐서 셈) | [개발자 안내](https://www.sec.gov/about/developer-resources) |
+| `sec`, `sec_www` | 둘을 합쳐 1초 10건(여러 컴퓨터에서 보내도 합쳐서 셈) | [개발자 안내](https://www.sec.gov/about/developer-resources) |
 | `ecos`, `law`, `worldbank` | 알리는 숫자를 찾지 못함 | |
 
-* 초당 한도의 숫자를 알리는 곳은 `sec`뿐이라, 다른 연결에서는 1초에 1건까지만 보냅니다. 이 숫자는 AutomaticREST가 정한 것입니다.
+* 초당 한도의 숫자를 알리는 곳은 SEC뿐이라, 다른 연결에서는 1초에 1건까지만 보냅니다. 이 숫자는 AutomaticREST가 정한 것입니다. SEC에는 `sec`으로 9건, `sec_www`로 1건까지 보내 합이 10건을 넘지 않습니다.
 * 한도의 90%까지만 씁니다. 하루에 10,000건이면 9,000건까지입니다. 하루는 지난 24시간으로 세고, KRX는 한국 시간 0시에 새로 셉니다.
 * 1분까지는 기다렸다 보냅니다. 더 기다려야 하면 보내지 않고 멈추며, 다시 할 수 있는 시각을 알려 줍니다. 그 뒤에 [남은 조각부터 이어받을](#끊긴-수집-이어받기) 수 있습니다.
 * 보낸 횟수는 [설정 폴더](#설정-폴더)의 `config`에 적습니다. 프로그램을 다시 켜거나, 둘을 함께 실행하거나, 키를 바꿔도 이어서 셉니다. 다른 프로그램에서 같은 키로 보낸 요청은 세지 못합니다.
@@ -128,7 +131,21 @@ automaticrest collect sec_fact --ciks 320193 --concepts us-gaap/Assets us-gaap/N
 
 * 수집은 조각으로 나누어 받습니다. 지역과 달, 회사와 사업연도, 날짜 같은 것 하나가 조각 하나이고, 조각마다 한 번에 저장합니다. 도중에 끊기면 그 전에 끝난 조각만 남습니다.
 * 조건이 틀리면 요청을 보내지 않고 알려 줍니다.
-* SEC의 회사는 CIK 번호로 찾습니다. 번호는 [EDGAR의 회사 검색](https://www.sec.gov/search-filings)에서 이름이나 종목 기호로 찾습니다. 공시 본문의 낱말로는 찾을 수 없습니다.
+* SEC의 회사는 CIK 번호로 찾습니다. 번호는 `sec_ticker`로 모은 기업 목록에 있습니다. 공시 본문의 낱말로는 찾을 수 없습니다.
+
+### 미국 기업 목록
+
+`sec_ticker`는 종목 기호가 있는 회사의 이름, 종목 기호, 거래소, CIK 번호를 한 번에 받습니다. 목록이 다른 호스트(www.sec.gov)에 있어서 `sec`과 따로 켭니다.
+
+```bash
+automaticrest connection enable sec_www
+automaticrest collect sec_ticker
+automaticrest data export sec_ticker sec_ticker.csv
+```
+
+* 뉴욕증권거래소와 나스닥뿐 아니라 장외(OTC)에서 거래하는 회사와 외국 회사도 들어 있습니다. 한 회사에 종목 기호가 여럿이면 행도 여럿입니다.
+* SEC는 이 목록을 때때로 고치며, [범위와 정확성은 보장하지 않는다고](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) 합니다. 종목 기호가 없는 회사는 [EDGAR의 회사 검색](https://www.sec.gov/search-filings)에서 찾습니다.
+* 다시 모으면 바뀐 이름과 종목 기호를 새것으로 바꿉니다. SEC의 목록에서 빠진 회사는 지우지 않고 남겨 둡니다.
 
 ### 끊긴 수집 이어받기
 

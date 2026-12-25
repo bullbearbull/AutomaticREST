@@ -1,4 +1,4 @@
-"""열 서비스의 대역 — 요청에 맞는 모양의 응답을 돌려주고, 받은 키를 되돌려준다.
+"""모든 서비스의 대역 — 요청에 맞는 모양의 응답을 돌려주고, 받은 키를 되돌려준다.
 
 네트워크와 실제 키는 쓰지 않는다. 테스트가 `automaticrest.outbound._OPENER`에 끼운다.
 """
@@ -66,7 +66,7 @@ def _sent_key(request: urllib.request.Request, path: str, query: Query) -> str:
     header = request.get_header(krx.KEY_HEADER.capitalize())
     if header is not None:
         return str(header)
-    if request.host == "data.sec.gov":
+    if request.host in ("data.sec.gov", "www.sec.gov"):
         return str(request.get_header("User-agent")).split(" ")[1]
     if request.host == "ecos.bok.or.kr":
         return urllib.parse.unquote(path.split("/")[3])
@@ -198,6 +198,11 @@ def _opendart(path: str, query: Query, note: str) -> bytes:
     return _json({**ok, "list": [{**base, "account_nm": name, "note": note} for name in names]})
 
 
+def _sec_www(_path: str, _query: Query, note: str) -> bytes:
+    rows = [[320193, note, "AAPL", "Nasdaq"], [1067983, "BERKSHIRE", "BRK-A", None]]
+    return _json({"fields": ["cik", "name", "ticker", "exchange"], "data": rows})
+
+
 def _sec(path: str, _query: Query, note: str) -> bytes:
     if path.startswith("/submissions/"):
         filing = {
@@ -273,6 +278,7 @@ _ROWS: dict[str, Callable[[str, Query, str], bytes]] = {
     "www.law.go.kr": _law,
     "opendart.fss.or.kr": _opendart,
     "data.sec.gov": _sec,
+    "www.sec.gov": _sec_www,
     "api.worldbank.org": _worldbank,
 }
 
@@ -286,5 +292,6 @@ _ERRORS: dict[str, Callable[[str, Query, str], bytes]] = {
     "www.law.go.kr": lambda _p, _q, note: _json({"result": note, "msg": note}),
     "opendart.fss.or.kr": lambda _p, _q, note: _json({"status": "010", "message": note}),
     "data.sec.gov": lambda _p, _q, note: f"<html>{escape(note)}</html>".encode(),
+    "www.sec.gov": lambda _p, _q, note: f"<html>{escape(note)}</html>".encode(),
     "api.worldbank.org": lambda _p, _q, note: _json([{"message": [{"id": "120", "value": note}]}]),
 }

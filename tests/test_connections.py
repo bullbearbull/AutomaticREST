@@ -21,6 +21,7 @@ def test_connections_and_their_hosts() -> None:
         "law": "www.law.go.kr",
         "opendart": "opendart.fss.or.kr",
         "sec": "data.sec.gov",
+        "sec_www": "www.sec.gov",
         "worldbank": "api.worldbank.org",
     }
 

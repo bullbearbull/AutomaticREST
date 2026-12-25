@@ -11,7 +11,7 @@ from typing import Literal
 
 from automaticrest.audit import AuditLog, AuditLogError
 from automaticrest.collect.client import ApiKey, CollectError, MissingApiKeyError
-from automaticrest.connections import CONNECTIONS, Connection, get_connection
+from automaticrest.connections import CONNECTIONS, Connection, get_key_connection
 from automaticrest.files import write_private
 from automaticrest.settings import config_dir
 
@@ -32,7 +32,7 @@ class FoundKey:
 
 
 class KeyStore:
-    """연결마다 키를 하나씩 설정 폴더에 둔다.
+    """연결마다 키를 하나씩 설정 폴더에 둔다. 키를 함께 쓰는 연결은 하나를 같이 넣고 지운다.
 
     키마다 파일이 하나 있고, 내 계정만 읽고 쓸 수 있다. 키를 넣고 지운 일은 감사 로그에
     남기지만 키의 값은 남기지 않는다.
@@ -48,18 +48,18 @@ class KeyStore:
 
         키가 필요 없는 연결이거나 키의 모양이 틀리면 `ValueError`다.
         """
-        connection = get_connection(name)
+        connection = get_key_connection(name)
         key = _checked(connection, value)
         path = self._path(connection)
         previous = self._read(connection)
-        self._audit.key_change("set", "changing", name)
+        self._audit.key_change("set", "changing", connection.name)
         try:
             _write(path, key)
         except OSError as exc:
-            self._audit.key_change("set", "failed", name)
+            self._audit.key_change("set", "failed", connection.name)
             raise KeyStoreError(f"키를 저장하지 못했습니다({type(exc).__name__}).") from None
         try:
-            self._audit.key_change("set", "changed", name)
+            self._audit.key_change("set", "changed", connection.name)
         except AuditLogError:
             with suppress(OSError):
                 if previous is None:
@@ -71,18 +71,19 @@ class KeyStore:
 
     def remove(self, name: str) -> bool:
         """보관한 키를 지운다. 지울 키가 없으면 거짓이다. 기록은 지운 뒤에 남긴다."""
+        connection = get_key_connection(name)
         try:
-            self._path(get_connection(name)).unlink()
+            self._path(connection).unlink()
         except FileNotFoundError:
             return False
         except OSError as exc:
             raise KeyStoreError(f"키를 지우지 못했습니다({type(exc).__name__}).") from None
-        self._audit.key_change("remove", "changed", name)
+        self._audit.key_change("remove", "changed", connection.name)
         return True
 
     def find(self, name: str) -> FoundKey | None:
         """환경 변수, 보관한 키의 차례로 찾는다. 없으면 `None`이다."""
-        connection = get_connection(name)
+        connection = get_key_connection(name)
         if connection.key_env is None:
             return None
         value = (os.environ.get(connection.key_env) or "").strip()
@@ -93,15 +94,15 @@ class KeyStore:
 
     def require(self, name: str) -> str:
         """수집에 쓸 키의 값. 키가 필요 없는 연결이면 빈 글자, 없으면 `MissingApiKeyError`."""
-        connection = get_connection(name)
+        connection = get_key_connection(name)
         if connection.key_env is None:
             return ""
         found = self.find(name)
         if found is None:
             raise MissingApiKeyError(
                 f"{connection.title} {connection.key_label}가 없습니다. 터미널에서 "
-                f"automaticrest key set {name} 명령으로 넣거나 {connection.key_env} 환경 변수를 "
-                "설정하세요."
+                f"automaticrest key set {connection.name} 명령으로 넣거나 "
+                f"{connection.key_env} 환경 변수를 설정하세요."
             )
         return found.key.secret
 
