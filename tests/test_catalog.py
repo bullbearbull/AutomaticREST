@@ -15,6 +15,7 @@ from automaticrest.collect.presets import krx
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.load import DataStore, Loaded
 from automaticrest.runner import collect
+from tests import fake_apis
 from tests.fake_apis import FakeApis
 
 KEY = "abcdefghij0123456789abcdefghij01"
@@ -46,7 +47,7 @@ KOSIS_TABLE: dict[str, object] = {
 
 @pytest.fixture(autouse=True)
 def fake_services(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
-    """열 서비스의 대역을 끼우고, 키를 환경 변수로 준다. 연결은 `_enable`로 켠다."""
+    """모든 서비스의 대역을 끼우고, 키를 환경 변수로 준다. 연결은 `_enable`로 켠다."""
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("테스트에서 네트워크를 쓰려 했습니다.")
@@ -56,7 +57,7 @@ def fake_services(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
     monkeypatch.setattr(outbound, "_OPENER", fake)
     for connection in CONNECTIONS.values():
         if connection.key_env is not None:
-            key = CONTACT if connection.name == "sec" else KEY
+            key = CONTACT if connection.key_label == "연락처" else KEY
             monkeypatch.setenv(connection.key_env, key)
     return fake
 
@@ -90,6 +91,7 @@ def test_the_catalog_covers_every_preset() -> None:
         "law": 5,
         "opendart": 4,
         "sec": 4,
+        "sec_www": 1,
         "worldbank": 3,
     }
     # SQLite는 표 이름의 대소문자를 가리지 않는다.
@@ -228,6 +230,21 @@ def test_one_concept_replaces_the_rows_of_that_concept() -> None:
     given: dict[str, object] = {"ciks": ["320193"], "concepts": ["us-gaap/Assets"]}
     assert _collect("sec_fact", given).added == 0
     assert len(_rows("sec_fact")) == 2
+
+
+def test_a_new_ticker_replaces_the_old_one_of_that_company(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def listed(*rows: list[object]) -> None:
+        body = json.dumps({"fields": ["cik", "name", "ticker"], "data": list(rows)}).encode()
+        monkeypatch.setitem(fake_apis._ROWS, "www.sec.gov", lambda _path, _query, _note: body)
+
+    listed([1, "하나", "OLD"], [2, "둘", "TWO"], [2, "둘", "TWO-PA"])
+    assert _collect("sec_ticker", {}) == Loaded(3, added=3)
+    listed([1, "하나", "NEW"])
+    assert _collect("sec_ticker", {}) == Loaded(1, changed=1)
+    # 목록에서 빠진 회사는 지우지 않는다.
+    assert [row["ticker"] for row in _rows("sec_ticker")] == ["NEW", "TWO", "TWO-PA"]
 
 
 def test_equal_trades_are_all_kept() -> None:

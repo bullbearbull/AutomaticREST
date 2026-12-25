@@ -148,7 +148,7 @@ def _stop(url: str, timeout: float, headers: Mapping[str, str] | None = None) ->
 
 def _check(piece: Piece, connection: str) -> None:
     """프리셋이 요청을 보내기 직전까지 가 보고, 조건이 틀리면 `ValueError`를 낸다."""
-    key = _SAMPLE_CONTACT if connection == sec.SERVICE else _SAMPLE_KEY
+    key = _SAMPLE_CONTACT if connection in (sec.SERVICE, sec.WWW_SERVICE) else _SAMPLE_KEY
     with suppress(_NotSent):
         piece.fetch(_stop, RateLimiter(0.0), key)
 
@@ -855,6 +855,13 @@ _OPENDART = (
 # 미국 SEC
 
 
+def _sec_ticker() -> list[Piece]:
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        return sec.SecClient(key, transport=send, limiter=limiter).tickers()
+
+    return [Piece({}, fetch)]
+
+
 def _sec_company(ciks: list[str]) -> list[Piece]:
     """회사마다 한 조각이다."""
 
@@ -917,7 +924,7 @@ def _sec_frame(concepts: list[str], periods: list[str], unit: str = "USD") -> li
 
 _CIKS = Condition(
     "ciks",
-    "CIK(SEC가 회사에 붙이는 번호. www.sec.gov/search-filings에서 회사 이름으로 찾음)",
+    "CIK(SEC가 회사에 붙이는 번호. sec_ticker나 www.sec.gov/search-filings에서 찾음)",
     ("320193",),
     required=True,
     many=True,
@@ -927,6 +934,13 @@ _CONCEPT_TEXT = "항목(분류 체계/이름)"
 _CONCEPT_EXAMPLE = ("us-gaap/Assets",)
 
 _SEC = (
+    Collection(
+        # 한 회사에 종목 기호가 여럿일 수 있고 바뀌기도 해서, 회사 하나를 묶음으로 바꾼다.
+        Dataset("sec_ticker", sec.WWW_SERVICE, ("cik",), unique=False),
+        "미국 기업 목록(회사의 이름, 종목 기호, 거래소, CIK 번호)",
+        (),
+        _sec_ticker,
+    ),
     Collection(
         Dataset("sec_company", sec.SERVICE, ("cik",)),
         "미국 상장사와 공시를 낸 사람의 정보",

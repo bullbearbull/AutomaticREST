@@ -102,6 +102,10 @@ REQUESTS: dict[str, tuple[str, Callable[[Outbound], object]]] = {
             "320193", f"us-gaap/{WORD}"
         ),
     ),
+    "sec_www": (
+        CONTACT,
+        lambda out: SecClient(CONTACT, transport=out, limiter=RateLimiter(0.0)).tickers(),
+    ),
     "worldbank": (
         PLAIN_KEY,
         lambda out: WorldBankClient(transport=out, limiter=RateLimiter(0.0)).indicators(),

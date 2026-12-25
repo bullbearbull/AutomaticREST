@@ -39,14 +39,16 @@ def test_every_service_but_the_world_bank_needs_a_key() -> None:
 
 @pytest.mark.parametrize("name", WITH_KEY)
 def test_a_saved_key_is_found_by_the_next_run(name: str, fresh_home: Path) -> None:
-    key = CONTACT if name == "sec" else KEY
+    key = CONTACT if CONNECTIONS[name].key_label == "연락처" else KEY
     assert KeyStore().find(name) is None
     KeyStore().save(name, f"  {key}\n")
     found = KeyStore().find(name)
     assert found is not None
     assert (found.key.secret, found.source) == (key, "saved")
     assert KeyStore().require(name) == key
-    assert [path.name for path in (fresh_home / "config" / "keys").iterdir()] == [f"{name}.key"]
+    assert [path.name for path in (fresh_home / "config" / "keys").iterdir()] == [
+        "sec.key" if name == "sec_www" else f"{name}.key"
+    ]
 
 
 def test_saving_again_replaces_the_key() -> None:
@@ -118,6 +120,16 @@ def test_setting_and_removing_are_recorded() -> None:
         ("key.set", "changed", "ecos"),
         ("key.remove", "changed", "ecos"),
     ]
+
+
+def test_connections_that_share_a_key_change_the_same_one() -> None:
+    KeyStore().save("sec_www", CONTACT)
+    assert KeyStore().require("sec") == KeyStore().require("sec_www") == CONTACT
+    assert KeyStore().remove("sec_www")
+    assert KeyStore().find("sec") is None
+    with pytest.raises(MissingApiKeyError, match="automaticrest key set sec 명령"):
+        KeyStore().require("sec_www")
+    assert {connection for _action, _result, connection in _audited()} == {"sec"}
 
 
 def test_a_key_does_not_turn_the_connection_on() -> None:

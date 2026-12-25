@@ -1,6 +1,7 @@
-"""미국 SEC EDGAR 프리셋 — 회사 정보, 공시 목록, 재무제표에서 뽑은 값(XBRL) 수집.
+"""미국 SEC EDGAR 프리셋 — 기업 목록, 회사 정보, 공시 목록, 재무제표에서 뽑은 값(XBRL) 수집.
 
-data.sec.gov의 공개 API를 쓴다. 키는 없지만, SEC는 요청의 User-Agent에 연락처를 밝히라고 한다.
+data.sec.gov의 공개 API를 쓰고, 기업 목록만 www.sec.gov에 있는 파일을 받는다. 키는 없지만, SEC는
+요청의 User-Agent에 연락처를 밝히라고 한다.
 """
 
 from __future__ import annotations
@@ -29,6 +30,9 @@ from automaticrest.collect.client import (
 
 SERVICE = "sec"
 BASE_URL = "https://data.sec.gov"
+#: 기업 목록이 있는 호스트. 연결 하나로는 호스트 하나에만 보내므로 따로 켜는 연결이다.
+WWW_SERVICE = "sec_www"
+WWW_URL = "https://www.sec.gov"
 CONTACT_ENV_VAR = "AUTOMATICREST_SEC_CONTACT"
 #: 오류 글과 화면에서 연락처를 부르는 이름.
 CONTACT_LABEL = "연락처"
@@ -59,6 +63,8 @@ _CONCEPT = re.compile(r"[a-z][a-z0-9-]*/[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
 _UNIT = re.compile(r"\w+(?:(?:/|-per-)\w+)?", re.ASCII)
 #: 기간 — 한 해 `CY2023`, 한 분기 `CY2023Q1`, 분기의 마지막 날 `CY2023Q1I`.
 _PERIOD = re.compile(r"CY\d{4}(?:Q[1-4]I?)?", re.ASCII)
+#: 종목 기호가 있는 회사의 목록.
+_TICKERS_PATH = "/files/company_tickers_exchange.json"
 #: 오래된 공시를 나누어 담은 파일의 이름.
 _OLDER_FILE = re.compile(r"CIK\d{10}-submissions-\d+\.json", re.ASCII)
 
@@ -89,6 +95,21 @@ class SecClient:
     def __repr__(self) -> str:
         """연락처는 보여 주지 않는다."""
         return "SecClient()"
+
+    def tickers(self) -> list[dict[str, Any]]:
+        """종목 기호가 있는 회사의 CIK, 이름, 종목 기호, 거래소를 모두 읽는다.
+
+        종목 기호마다 한 행이라 한 회사가 여러 번 나올 수 있다. SEC는 이 목록을 때때로 고치며,
+        범위와 정확성은 보장하지 않는다. www.sec.gov로 보내므로 다른 메서드와 출구가 다르다.
+        """
+        payload = _object(self._get(_TICKERS_PATH, WWW_URL))
+        names, rows = payload.get("fields"), payload.get("data")
+        if not isinstance(names, list) or not isinstance(rows, list) or "cik" not in names:
+            raise _invalid()
+        if not all(isinstance(row, list) and len(row) == len(names) for row in rows):
+            raise _invalid("기업 목록의 행마다 값의 수가 다릅니다.")
+        found = [dict(zip(names, row, strict=True)) for row in rows]
+        return self._masked([{**row, "cik": _padded(row["cik"])} for row in found])
 
     def company(self, cik: str) -> dict[str, Any]:
         """회사나 사람 하나의 이름, 종목 기호, 업종, 주소를 읽는다. 없는 CIK면 빈 사전이다."""
@@ -184,12 +205,12 @@ class SecClient:
         rows = _objects(payload.get("data"))
         return self._masked([{**shared, **row, "cik": _padded(row.get("cik"))} for row in rows])
 
-    def _get(self, path: str) -> dict[str, Any] | None:
+    def _get(self, path: str, base_url: str = BASE_URL) -> dict[str, Any] | None:
         """간격을 지켜 요청하고 JSON 객체를 돌려준다. 그 주소에 데이터가 없으면 `None`이다."""
         with masked_errors(self._contact.secret):
             self._limiter.wait()
             agent = {"User-Agent": f"{USER_AGENT} {self._contact.secret}"}
-            status, body = self._transport(f"{BASE_URL}{path}", self._timeout, agent)
+            status, body = self._transport(f"{base_url}{path}", self._timeout, agent)
             if status == HTTP_NOT_FOUND and _NO_DATA in body:
                 return None
             if status != HTTP_OK:

@@ -195,7 +195,7 @@ def test_enable_reports_a_log_that_cannot_be_written(
 
 @pytest.fixture
 def apis(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
-    """열 서비스의 대역을 출구에 끼우고, 환경 변수의 키를 지운다."""
+    """모든 서비스의 대역을 출구에 끼우고, 환경 변수의 키를 지운다."""
 
     def refuse(*_args: object, **_kwargs: object) -> None:
         raise AssertionError("테스트에서 네트워크를 쓰려 했습니다.")
@@ -275,6 +275,20 @@ def test_the_sec_contact_is_called_a_contact(
     assert "미국 SEC EDGAR 연락처를 지웠습니다" in capsys.readouterr().out
 
 
+def test_the_sec_connections_share_one_contact(
+    apis: FakeApis, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _type_key(monkeypatch, CONTACT)
+    assert main(["key", "set", "sec_www"]) == 0
+    assert "미국 SEC EDGAR 연락처를 보관했습니다: ****\n" in capsys.readouterr().out
+    assert main(["key", "status", "--json"]) == 0
+    found = {key["connection"]: key["source"] for key in _json(capsys)["keys"]}
+    assert (found["sec"], found["sec_www"]) == ("saved", "saved")
+    assert main(["key", "remove", "sec_www"]) == 0
+    assert "미국 SEC EDGAR 연락처를 지웠습니다" in capsys.readouterr().out
+    assert KeyStore().find("sec") is None
+
+
 def test_key_set_says_that_the_environment_comes_first(
     apis: FakeApis, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -350,7 +364,7 @@ def test_the_example_of_a_description_can_be_run(
     assert found["terms"] == connection.terms
     ConnectionStore().enable(connection.name)
     if connection.key_env is not None:
-        KeyStore().save(connection.name, CONTACT if connection.name == "sec" else KEY)
+        KeyStore().save(connection.name, CONTACT if connection.key_label == "연락처" else KEY)
     assert main(shlex.split(found["example"])[1:]) == 0
 
 

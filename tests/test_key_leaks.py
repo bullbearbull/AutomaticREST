@@ -27,7 +27,7 @@ from automaticrest import outbound
 from automaticrest.catalog import CATALOG
 from automaticrest.cli import main
 from automaticrest.collect.client import CollectError, RateLimiter
-from automaticrest.connections import CONNECTIONS, ConnectionStore
+from automaticrest.connections import CONNECTIONS, ConnectionStore, get_key_connection
 from automaticrest.keys import KeyStore
 from automaticrest.runner import collect
 from tests.fake_apis import FakeApis
@@ -42,7 +42,8 @@ SHORT_KEY = "zqxwvkj"
 #: 키 대신 받는 이메일.
 CONTACT = "zq7xk2wv9mj4ht@6rp3ny8gs5lu0.ozqxw"
 KEYS = {name: SYMBOL_KEY for name, found in CONNECTIONS.items() if found.key_env is not None}
-KEYS |= {"fred": PLAIN_KEY, "krx": PLAIN_KEY, "law": SHORT_KEY, "sec": CONTACT}
+KEYS |= {"fred": PLAIN_KEY, "krx": PLAIN_KEY, "law": SHORT_KEY}
+KEYS |= {"sec": CONTACT, "sec_www": CONTACT}
 PIECE = 5
 
 #: 연결하지 못하는 여러 모양. 오류의 글에는 주소와 키가 들어 있다.
@@ -85,7 +86,7 @@ def no_network(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def apis(monkeypatch: pytest.MonkeyPatch) -> FakeApis:
-    """열 서비스의 대역을 출구에 끼운다."""
+    """모든 서비스의 대역을 출구에 끼운다."""
     fake = FakeApis()
     monkeypatch.setattr(outbound, "_OPENER", fake)
     return fake
@@ -108,7 +109,8 @@ def _assert_hidden(content: bytes, key: str, where: str) -> None:
 def _assert_files_hide(folder: Path, key: str, name: str) -> None:
     """키를 담는 파일 하나를 뺀 모든 파일의 이름과 내용을 본다."""
     files = [path for path in folder.rglob("*") if path.is_file()]
-    key_file = folder / "automaticrest-home" / "config" / "keys" / f"{name}.key"
+    key_file = folder / "automaticrest-home" / "config" / "keys"
+    key_file /= f"{get_key_connection(name).name}.key"
     assert files
     for path in files:
         relative = path.relative_to(folder).as_posix()
@@ -166,7 +168,7 @@ def test_only_the_key_commands_show_the_last_four(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     key = KEYS[name]
-    shown = "****" if name in ("law", "sec") else f"****{key[-4:]}"
+    shown = "****" if name in ("law", "sec", "sec_www") else f"****{key[-4:]}"
     monkeypatch.setattr("sys.stdin", _Terminal())
     monkeypatch.setattr("getpass.getpass", lambda *_args, **_kwargs: key)
     for action in ("set", "set", "status", "remove"):

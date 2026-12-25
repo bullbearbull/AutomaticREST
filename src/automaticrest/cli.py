@@ -19,7 +19,13 @@ from typing import Any
 from automaticrest.audit import AuditLog, AuditLogError, AuditRecord
 from automaticrest.catalog import CATALOG, Collection, Condition
 from automaticrest.collect.client import ApiLimitExceeded, CollectError, MissingApiKeyError
-from automaticrest.connections import CONNECTIONS, Connection, ConnectionStore, get_connection
+from automaticrest.connections import (
+    CONNECTIONS,
+    Connection,
+    ConnectionStore,
+    get_connection,
+    get_key_connection,
+)
 from automaticrest.console import (
     Output,
     OutputClosedError,
@@ -388,7 +394,7 @@ def _need_terminal(message: str) -> None:
 
 def _key_set(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     """터미널에서 키를 물어보고 보관한다. 입력하는 키는 화면에 나오지 않는다."""
-    connection = get_connection(args.name)
+    connection = get_key_connection(args.name)
     if connection.key_env is None:
         raise ValueError(f"{connection.title} 연결에는 API 키가 필요 없습니다.")
     _need_terminal(
@@ -456,7 +462,7 @@ def _key_status(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
             }
         )
     if failures:
-        raise CommandError(KeyStoreError.__name__, "\n".join(failures))
+        raise CommandError(KeyStoreError.__name__, "\n".join(dict.fromkeys(failures)))
     out.result({"keys": found})
     return EXIT_OK
 
@@ -473,7 +479,7 @@ def _key_state(connection: Connection, found: FoundKey | None) -> str:
 
 def _key_remove(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     """보관한 키를 지운다. 확인을 받지 않는다."""
-    connection = get_connection(args.name)
+    connection = get_key_connection(args.name)
     store = KeyStore(audit=audit)
     try:
         removed = store.remove(connection.name)
