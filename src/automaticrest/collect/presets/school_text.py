@@ -29,6 +29,7 @@ from automaticrest.collect.presets.law_go_kr import (
     KEY_ENV_VAR,
     SERVICE,
     _envelope_text,
+    _xml_envelope_text,
 )
 
 OUTPUT_TYPE = "JSON"
@@ -70,6 +71,8 @@ PART_FIELDS = frozenset(
     }
 )
 _NAMED_FIELDS = frozenset(RULE_FIELDS) | PART_FIELDS | PERSONAL_FIELDS
+_CONTAINER_FIELDS = frozenset({"조문", "부칙", "별표", "개정문", "제개정이유"})
+_ADDENDUM_FIELDS = ("부칙공포일자", "부칙공포번호", "부칙내용")
 
 
 class MissingSchoolRulesError(ApiError):
@@ -186,6 +189,9 @@ def _payload(body: bytes, status: int) -> Mapping[str, Any]:
         message = None if payload is None else _envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
+        message = _xml_envelope_text(body)
+        if message is not None:
+            raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
         raise _invalid(status)
     message = _envelope_text(payload)
     if message is not None:
@@ -234,7 +240,7 @@ def _rows_for_payload(target: str, payload: Mapping[str, Any], status: int) -> l
     for name in RULE_FIELDS:
         base[name] = _cell(rule.get(name))
     for name, value in rule.items():
-        if name not in _NAMED_FIELDS and name not in base:
+        if name not in _NAMED_FIELDS and name not in _CONTAINER_FIELDS and name not in base:
             base[name] = _cell(value)
 
     parts: list[dict[str, Any]] = []
@@ -288,7 +294,7 @@ def _part(
 
 def _article_parts(value: object, status: int) -> list[dict[str, Any]]:
     """조문내용의 각 항목을 한 행으로 만든다."""
-    if value is None:
+    if value is None or value == "":
         return []
     if isinstance(value, str):
         return [_part("조문", content=value)]
@@ -297,29 +303,43 @@ def _article_parts(value: object, status: int) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
     for item in value:
         if isinstance(item, str):
-            parts.append(_part("조문", content=item))
+            if item != "":
+                parts.append(_part("조문", content=item))
         elif isinstance(item, list) and all(isinstance(text, str) for text in item):
-            parts.append(_part("조문", content="\n".join(item)))
+            content = "\n".join(item)
+            if content != "":
+                parts.append(_part("조문", content=content))
         else:
             raise _invalid(status)
     return parts
 
 
 def _addendum_parts(payload: Mapping[str, Any], status: int) -> list[dict[str, Any]]:
-    values = {
-        name: _find_values(payload, name) for name in ("부칙공포일자", "부칙공포번호", "부칙내용")
-    }
-    if not any(values.values()):
-        return []
-    count = max(len(items) for items in values.values())
     parts: list[dict[str, Any]] = []
-    for index in range(count):
-        data = {
-            name: items[index] if index < len(items) else None for name, items in values.items()
-        }
-        content = _join_text(data["부칙내용"], status)
-        parts.append(_part("부칙", content=content, extra=data))
+    for node in _iter_objects(payload):
+        if not any(name in node for name in _ADDENDUM_FIELDS):
+            continue
+        for source in _split_columns(node, _ADDENDUM_FIELDS):
+            data = {name: source.get(name) for name in _ADDENDUM_FIELDS}
+            if all(_blank(value) for value in data.values()):
+                continue
+            content = _join_text(data["부칙내용"], status)
+            parts.append(_part("부칙", content=content, extra=data))
     return parts
+
+
+def _split_columns(source: Mapping[str, Any], names: tuple[str, ...]) -> list[Mapping[str, Any]]:
+    """필드마다 나란한 목록을 같은 자리끼리 묶어 나눈다."""
+    columns = [source[name] for name in names if name in source]
+    if len(columns) < 2 or not all(isinstance(column, list) for column in columns):
+        return [source]
+    size = len(columns[0])
+    if size == 0 or any(len(column) != size for column in columns):
+        return [source]
+    return [
+        {**source, **{name: source[name][at] for name in names if name in source}}
+        for at in range(size)
+    ]
 
 
 def _table_parts(payload: Mapping[str, Any], status: int) -> list[dict[str, Any]]:
@@ -327,6 +347,8 @@ def _table_parts(payload: Mapping[str, Any], status: int) -> list[dict[str, Any]
     parts: list[dict[str, Any]] = []
     for item in objects:
         extra = {name: value for name, value in item.items() if name.startswith("별표")}
+        if all(_blank(value) for value in extra.values()):
+            continue
         parts.append(
             _part(
                 "별표",
@@ -343,9 +365,12 @@ def _table_parts(payload: Mapping[str, Any], status: int) -> list[dict[str, Any]
 def _single_parts(
     payload: Mapping[str, Any], field: str, kind: str, status: int
 ) -> list[dict[str, Any]]:
-    return [
-        _part(kind, content=_join_text(value, status)) for value in _find_values(payload, field)
-    ]
+    parts: list[dict[str, Any]] = []
+    for value in _find_values(payload, field):
+        content = _join_text(value, status)
+        if content != "":
+            parts.append(_part(kind, content=content))
+    return parts
 
 
 def _join_text(value: object, status: int) -> str:
@@ -375,7 +400,12 @@ def _find_part_objects(root: object, prefix: str) -> list[Mapping[str, Any]]:
             nested.extend(_find_part_objects(value, prefix))
         if nested:
             return nested
-        if any(isinstance(name, str) and name.startswith(prefix) for name in root):
+        if any(
+            isinstance(name, str)
+            and name.startswith(prefix)
+            and name not in (prefix, f"{prefix}단위")
+            for name in root
+        ):
             return [root]
         return []
     if isinstance(root, list):
@@ -384,6 +414,17 @@ def _find_part_objects(root: object, prefix: str) -> list[Mapping[str, Any]]:
             objects.extend(_find_part_objects(item, prefix))
         return objects
     return []
+
+
+def _blank(value: object) -> bool:
+    """값이 비었는지 본다."""
+    if value is None or value == "":
+        return True
+    if isinstance(value, list):
+        return all(_blank(item) for item in value)
+    if isinstance(value, Mapping):
+        return all(_blank(item) for item in value.values())
+    return False
 
 
 def _cell(value: object) -> object:

@@ -148,10 +148,13 @@ class EcosClient:
             end = start + ROWS_PER_REQUEST - 1
             chunk, total = self._fetch(service, start, end, args)
             rows.extend(chunk)
-            if total is None or end >= total or not chunk:
+            if not chunk or (total is not None and end >= total):
+                return rows
+            if total is None and len(chunk) < ROWS_PER_REQUEST:
                 return rows
             next_page = end // ROWS_PER_REQUEST + 1
-            check_page_limit(SERVICE, next_page, pages_for(total, ROWS_PER_REQUEST))
+            last_page = None if total is None else pages_for(total, ROWS_PER_REQUEST)
+            check_page_limit(SERVICE, next_page, last_page)
             start = end + 1
 
     def _fetch(
@@ -201,14 +204,16 @@ def _rows_from_body(
         raise _error_from_body(payload, status)
     if payload is None:
         raise ApiError(SERVICE, "invalid-response", "응답이 JSON 객체가 아닙니다.", status=status)
-    result = payload.get("RESULT")
-    if isinstance(result, dict):
+    result = _result(payload)
+    if result is not None:
         return _result_rows(result, status)
     section = payload.get(service)
     if not isinstance(section, dict):
         raise ApiError(SERVICE, "invalid-response", "응답에 서비스 결과가 없습니다.", status=status)
     total = _int_field(section, "list_total_count")
     row = section.get("row")
+    if isinstance(row, dict):
+        row = [row]
     if total != 0 and not isinstance(row, list):
         raise ApiError(
             SERVICE, "invalid-response", "행이 있어야 하는데 row가 목록이 아닙니다.", status=status
@@ -236,12 +241,20 @@ def _code_error(code: str, message: str, status: int) -> ApiError:
 
 def _error_from_body(payload: dict[str, Any] | None, status: int) -> ApiError:
     """HTTP 오류에서 본문의 결과 코드를 먼저 쓰고, 없으면 HTTP 상태로 오류를 만든다."""
-    result = None if payload is None else payload.get("RESULT")
-    if isinstance(result, dict):
+    result = None if payload is None else _result(payload)
+    if result is not None:
         code = _text(result.get("CODE"))
         if code:
             return _code_error(code, _text(result.get("MESSAGE")), status)
     return ApiError(SERVICE, str(status), "응답을 해석하지 못했습니다.", status=status)
+
+
+def _result(payload: dict[str, Any]) -> dict[str, Any] | None:
+    """`RESULT`를 꺼낸다. 객체 하나를 담은 목록으로 와도 같은 객체로 본다."""
+    result = payload.get("RESULT")
+    if isinstance(result, list) and len(result) == 1:
+        result = result[0]
+    return result if isinstance(result, dict) else None
 
 
 def _quote(value: str) -> str:

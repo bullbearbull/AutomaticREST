@@ -19,6 +19,7 @@ from automaticrest.collect.client import (
     pages_for,
     write_rows_csv,
 )
+from automaticrest.collect.presets.html_text import clean_value
 from automaticrest.collect.presets.law_go_kr import (
     _UNREADABLE_RESPONSE,
     ACCESS_DENIED,
@@ -52,10 +53,13 @@ class DetcClient(LawClient):
     ) -> list[dict[str, Any]]:
         """결정례 목록을 모든 쪽에 걸쳐 모은다."""
         params: dict[str, str] = {"target": "detc", "type": "JSON", "display": "100"}
+        cleaned_query: str | None = None
         if query is not None:
             if not isinstance(query, str):
                 raise ValueError("검색어는 문자열이어야 합니다.")
-            params["query"] = query
+            cleaned_query = query.strip() or None
+        if cleaned_query is not None:
+            params["query"] = cleaned_query
             if search_scope is not None:
                 params["search"] = str(_check_scope(search_scope))
         elif search_scope is not None:
@@ -98,7 +102,7 @@ class DetcClient(LawClient):
             decision = next(
                 (item for item in objects if set(DECISION_FIELDS).intersection(item)), None
             )
-            if decision is None:
+            if decision is None or not _same_number(decision.get("헌재결정례일련번호"), number):
                 raise ApiError(SERVICE, "invalid-response", _UNREADABLE_RESPONSE, status=200)
             row = _decision_row(decision)
         return mask_secret_in_rows([row], self._api_key.secret)[0]
@@ -173,6 +177,15 @@ def _number(value: object) -> str:
     return token.lstrip("0") or "0"
 
 
+def _same_number(value: object, expected: str) -> bool:
+    token = (
+        str(value).strip() if isinstance(value, (str, int)) and not isinstance(value, bool) else ""
+    )
+    if re.fullmatch(r"[0-9]+", token, re.ASCII) is None:
+        return False
+    return (token.lstrip("0") or "0") == (expected.lstrip("0") or "0")
+
+
 def _date(value: str) -> str:
     token = value.strip() if isinstance(value, str) else ""
     try:
@@ -213,7 +226,7 @@ def _decision_row(decision: dict[str, Any]) -> dict[str, Any]:
     def cell(value: object) -> object:
         return "" if value is None else value
 
-    row = {name: cell(decision.get(name)) for name in DECISION_FIELDS}
+    row = {name: clean_value(cell(decision.get(name))) for name in DECISION_FIELDS}
     row["재판부"] = TRIAL_NAMES.get(str(row["재판부구분코드"]), "")
     body = row["전문"]
     has_body = (
@@ -226,6 +239,6 @@ def _decision_row(decision: dict[str, Any]) -> dict[str, Any]:
     row["본문상태"] = "있음" if has_body else "없음"
     for name, value in decision.items():
         if name not in row:
-            row[name] = cell(value)
+            row[name] = clean_value(cell(value))
     row["출처"] = "법제처 국가법령정보센터"
     return row

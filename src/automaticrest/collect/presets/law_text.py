@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import urllib.parse
+import xml.etree.ElementTree as ElementTree
 from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
@@ -11,15 +12,18 @@ from typing import Any
 from automaticrest.collect.client import (
     MASK,
     ApiError,
+    DtdDeclarationError,
     RateLimiter,
     Transport,
     decode_json_object,
     mask_secret_in_rows,
     masked_errors,
+    reject_dtd_declarations,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
 )
+from automaticrest.collect.presets.html_text import clean_text
 from automaticrest.collect.presets.law_go_kr import (
     ACCESS_DENIED,
     BASE_URL,
@@ -38,6 +42,7 @@ ID_PARAM = "ID"
 LAW_TARGET = "eflaw"
 SOURCE = "법제처 국가법령정보센터"
 _UNREADABLE = "응답을 해석하지 못했습니다."
+_DENIED = "인증에 실패했습니다."
 _LAW_ID = re.compile(r"\d{6}", re.ASCII)
 _NUMBER = {"항": "항번호", "호": "호번호", "목": "목번호"}
 #: 가지번호의 칸. 호번호가 `1의6.`처럼 한 칸으로 오면 비어 있다.
@@ -139,6 +144,48 @@ def _envelope(payload: Mapping[str, Any] | None) -> str | None:
     return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE
 
 
+def _response_envelope(body: bytes, payload: Mapping[str, Any] | None) -> str | None:
+    """HTTP 200 인증 오류 응답이면 안내 글을 돌려주고, 아니면 `None`."""
+    if payload is not None:
+        envelope = _envelope(payload)
+        if envelope is not None:
+            return envelope
+        nested = payload.get("Response")
+        return _envelope(nested) if isinstance(nested, Mapping) else None
+    if _error_page(body):
+        return _DENIED
+    root = _xml_root(body)
+    if root is None or root.tag != "Response":
+        return None
+    result = root.findtext("result")
+    msg = root.findtext("msg")
+    if not isinstance(result, str) or not isinstance(msg, str):
+        return None
+    return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE
+
+
+def _xml_root(body: bytes) -> ElementTree.Element | None:
+    """본문이 XML 문서면 뿌리 요소를 돌려준다."""
+    text = body.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if not text.startswith(b"<"):
+        return None
+    try:
+        reject_dtd_declarations(text)
+        return ElementTree.fromstring(text)
+    except (DtdDeclarationError, ElementTree.ParseError):
+        return None
+
+
+def _error_page(body: bytes) -> bool:
+    """응답이 브라우저용 오류 문서인지 본다."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
+    if text.startswith("<!doctype html"):
+        return True
+    return text.startswith(("<html>", "<html ")) and any(
+        marker in text for marker in ("<head", "<body", "error500")
+    )
+
+
 def _invalid(message: str, status: int) -> ApiError:
     """응답 모양이 정해진 것과 다를 때의 오류를 만든다."""
     return ApiError(SERVICE, INVALID_RESPONSE, message, status=status)
@@ -149,11 +196,11 @@ def _rows_from_body(body: bytes, status: int, law_id: str) -> list[dict[str, Any
     payload = decode_json_object(body)
     if status != HTTP_OK:
         raise ApiError(SERVICE, str(status), _envelope(payload) or _UNREADABLE, status=status)
-    if payload is None:
-        raise _invalid(_UNREADABLE, status)
-    envelope = _envelope(payload)
+    envelope = _response_envelope(body, payload)
     if envelope is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
+    if payload is None:
+        raise _invalid(_UNREADABLE, status)
     root = payload.get("법령")
     if not isinstance(root, dict):
         raise _invalid("응답에 법령 정보가 없습니다.", status)
@@ -207,7 +254,7 @@ def _scalar(value: Any, status: int) -> str:
     if value is None:
         return ""
     if isinstance(value, str):
-        return value
+        return clean_text(value)
     if isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     if isinstance(value, dict):
@@ -215,7 +262,7 @@ def _scalar(value: Any, status: int) -> str:
         if content is None:
             return ""
         if isinstance(content, str):
-            return content
+            return clean_text(content)
     raise _invalid("값의 모양이 정해진 것과 다릅니다.", status)
 
 
@@ -224,7 +271,7 @@ def _text(value: Any, status: int) -> str:
     if value is None:
         return ""
     if isinstance(value, str):
-        return value
+        return clean_text(value)
     if isinstance(value, list):
         return "\n".join(_text(item, status) for item in value)
     raise _invalid("본문의 모양이 정해진 것과 다릅니다.", status)
