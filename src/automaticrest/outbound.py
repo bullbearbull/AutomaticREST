@@ -29,7 +29,7 @@ from automaticrest.collect.client import (
     read_capped,
     read_limited,
 )
-from automaticrest.connections import ConnectionStore, get_connection
+from automaticrest.connections import LOOPBACK, ConnectionStore, get_connection
 from automaticrest.limits import MAX_WAIT, LimitStore, RequestCounter, moment, retry_text
 
 #: 다시 보내기 전에 기다리는 시간(초). 이 수만큼만 다시 보낸다.
@@ -112,13 +112,38 @@ class Outbound:
         reply = self._send_once(url, timeout, headers, len(RETRY_DELAYS) + 1)
         return reply.status, reply.body
 
+    def post(
+        self, path: str, body: bytes, timeout: float, headers: Mapping[str, str]
+    ) -> tuple[int, bytes]:
+        """연결의 주소에 본문을 실어 보내고 (상태 코드, 본문)을 돌려준다.
+
+        한 번만 보낸다. 다시 보내는 때는 부른 쪽이 정한다. 응답이 도중에 끊긴 것도
+        `ApiConnectionError`다.
+        """
+        url = f"{self._store.address(self._connection.name)}{path}"
+        try:
+            reply = self._send_once(url, timeout, headers, 1, body)
+        except (BadStatusLine, IncompleteRead) as exc:
+            error = ApiConnectionError(f"응답이 도중에 끊겼습니다({type(exc).__name__}).")
+            error.cause = type(exc).__name__
+            raise error from None
+        return reply.status, reply.body
+
     def _send_once(
-        self, url: str, timeout: float, headers: Mapping[str, str] | None, attempt: int
+        self,
+        url: str,
+        timeout: float,
+        headers: Mapping[str, str] | None,
+        attempt: int,
+        body: bytes | None = None,
     ) -> _Reply:
         """한도 안에서 요청을 한 번 보낸다. 다시 보내는 것도 여기에서 똑같이 세고 기록한다."""
         connection = self._connection
         self._require_enabled()
-        request = _build_request(url, host=connection.host, headers=headers)
+        address = urllib.parse.urlsplit(self._store.address(connection.name))
+        request = _build_request(
+            url, host=address.netloc, headers=headers, scheme=address.scheme, body=body
+        )
         scope = connection.counted_as(urllib.parse.urlsplit(url).path)
         self._counter.take(scope, self._limits.get(connection.name), connection.title)
         # 한도를 지키려고 기다리는 동안 껐을 수 있다.
@@ -130,8 +155,10 @@ class Outbound:
             key_param=connection.key_param,
             key_segment=connection.key_segment,
         )
+        if body is not None:
+            content = b"\n\n".join((content, body))
         sent = self._audit.request_started(
-            connection.name, connection.host, content, piece=self._piece, attempt=attempt
+            connection.name, address.netloc, content, piece=self._piece, attempt=attempt
         )
         try:
             reply = _send(request, timeout)
@@ -150,7 +177,8 @@ class Outbound:
         connection = self._connection
         if self._store.is_enabled(connection.name):
             return
-        self._audit.request_blocked(connection.name, connection.host, piece=self._piece)
+        host = self._store.host(connection.name)
+        self._audit.request_blocked(connection.name, host, piece=self._piece)
         raise ConnectionDisabledError(
             f"{connection.title} 연결이 꺼져 있어 요청을 보내지 않았습니다. "
             f"켜려면 터미널에서 automaticrest connection enable {connection.name} 명령을 "
@@ -188,22 +216,29 @@ class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
 
 #: 리다이렉트를 따라가지 않는 오프너. 3xx 응답은 `HTTPError`로 돌아온다.
 _OPENER = urllib.request.build_opener(_NoRedirectHandler())
+#: 이 PC로 보낼 때 쓰는 오프너. 컴퓨터에 프록시가 정해져 있어도 거치지 않는다.
+_LOCAL_OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirectHandler())
 
 
 def _build_request(
-    url: str, *, host: str, headers: Mapping[str, str] | None = None
+    url: str,
+    *,
+    host: str,
+    headers: Mapping[str, str] | None = None,
+    scheme: str = "https",
+    body: bytes | None = None,
 ) -> urllib.request.Request:
-    """`host`에 보낼 GET 요청을 만든다. `headers`는 요청 헤더에 더한다.
+    """`host`에 보낼 요청을 만든다. `body`가 있으면 POST이고, `headers`는 요청 헤더에 더한다.
 
-    HTTPS가 아니거나 호스트가 `host`와 다른 주소는 `ValueError`로 거부한다.
+    스킴이 `scheme`과 다르거나 호스트가 `host`와 다른 주소는 `ValueError`로 거부한다.
     """
-    scheme = urllib.parse.urlsplit(url).scheme.lower()
-    if scheme != "https":
-        raise ValueError(f"https 주소만 보낼 수 있습니다(받은 스킴: {scheme or '없음'}).")
+    received = urllib.parse.urlsplit(url).scheme.lower()
+    if received != scheme:
+        raise ValueError(f"{scheme} 주소만 보낼 수 있습니다(받은 스킴: {received or '없음'}).")
     request_headers = {"User-Agent": USER_AGENT}
     if headers is not None:
         request_headers.update(headers)
-    request = urllib.request.Request(url, headers=request_headers)
+    request = urllib.request.Request(url, data=body, headers=request_headers)
     if request.host != host:
         raise ValueError(f"이 연결로는 {host}에만 요청을 보낼 수 있습니다.")
     return request
@@ -220,8 +255,9 @@ def _send(
     성공 응답은 `max_bytes`를 넘으면 오류지만, HTTP 오류 응답의 본문은 `max_bytes`와
     `MAX_ERROR_BODY_BYTES` 가운데 작은 값까지만 잘라 돌려준다.
     """
+    local = urllib.parse.urlsplit(request.full_url).hostname in LOOPBACK
     try:
-        with _OPENER.open(request, timeout=timeout) as response:
+        with (_LOCAL_OPENER if local else _OPENER).open(request, timeout=timeout) as response:
             return _Reply(int(response.status), read_limited(response, max_bytes), None)
     except urllib.error.HTTPError as exc:
         with exc:

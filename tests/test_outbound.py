@@ -43,7 +43,7 @@ from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.limits import LimitStore, RequestLimitReached
 from automaticrest.outbound import ConnectionDisabledError, Outbound
-from tests.conftest import FakeTime, openfiscal_request
+from tests.conftest import FakeTime, database_request, openfiscal_request
 
 #: 모든 프리셋이 받는 모양의 지어낸 키(영문 소문자·숫자 32자).
 TEST_KEY = "testkey1234567890testkey12345678"
@@ -55,6 +55,7 @@ REQUESTS: dict[str, Callable[[Outbound | None, RateLimiter], object]] = {
     "data.go.kr": lambda out, limiter: apt_trades(
         "11110", "202401", api_key=TEST_KEY, transport=out, limiter=limiter
     ),
+    "db": lambda out, _limiter: database_request(TEST_KEY, out or Outbound("db")),
     "ecos": lambda out, limiter: EcosClient(
         TEST_KEY, transport=out, limiter=limiter
     ).key_statistic_list(),
@@ -182,6 +183,7 @@ def opener(monkeypatch: pytest.MonkeyPatch) -> _FakeOpener:
     monkeypatch.setattr(socket.socket, "connect", refuse)
     fake = _FakeOpener(error=urllib.error.URLError("연결하지 않음"))
     monkeypatch.setattr(outbound, "_OPENER", fake)
+    monkeypatch.setattr(outbound, "_LOCAL_OPENER", fake)
     return fake
 
 
@@ -199,7 +201,7 @@ def test_a_fresh_install_sends_nothing(name: str, opener: _FakeOpener, fresh_hom
     assert not (fresh_home / "config" / "connections").exists()
 
 
-@pytest.mark.parametrize("name", list(REQUESTS))
+@pytest.mark.parametrize("name", [name for name in REQUESTS if name != "db"])
 def test_a_collector_without_an_outbound_sends_nothing(name: str, opener: _FakeOpener) -> None:
     ConnectionStore().enable(name)
     with pytest.raises(OutboundRequiredError):
@@ -310,6 +312,7 @@ def answer(monkeypatch: pytest.MonkeyPatch) -> Callable[..., _Answers]:
     def use(*answers: int | tuple[int, str] | Exception) -> _Answers:
         fake = _Answers(*answers)
         monkeypatch.setattr(outbound, "_OPENER", fake)
+        monkeypatch.setattr(outbound, "_LOCAL_OPENER", fake)
         return fake
 
     return use

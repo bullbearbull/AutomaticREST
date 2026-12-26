@@ -39,7 +39,7 @@ from automaticrest.collect.presets.twse import TwseClient
 from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.outbound import Outbound
-from tests.conftest import openfiscal_request
+from tests.conftest import database_request, openfiscal_request
 
 #: 가짜 키의 알맹이 — 어떤 형태로 남아도 이 글자가 보이면 키가 남은 것이다.
 KEY_HEAD = "fakekey0fakekey1"
@@ -61,6 +61,7 @@ REQUESTS: dict[str, tuple[str, Callable[[Outbound], object]]] = {
             "11110", "202401", api_key=SYMBOL_KEY, transport=out, limiter=RateLimiter(0.0)
         ),
     ),
+    "db": (SYMBOL_KEY, lambda out: database_request(SYMBOL_KEY, out)),
     "ecos": (
         SYMBOL_KEY,
         lambda out: EcosClient(
@@ -225,11 +226,17 @@ def _assert_no_key(home: Path, key: str) -> None:
             assert text not in content.lower()
 
 
+def _use(opener: object, monkeypatch: pytest.MonkeyPatch) -> None:
+    """실제로 보내는 자리를 대역으로 바꾼다."""
+    monkeypatch.setattr(outbound, "_OPENER", opener)
+    monkeypatch.setattr(outbound, "_LOCAL_OPENER", opener)
+
+
 def _run(name: str, ending: str, monkeypatch: pytest.MonkeyPatch) -> tuple[str, _Opener]:
     """연결로 요청을 한 번 보내고, 어떤 오류로 끝나도 넘어간다."""
     key, send = REQUESTS[name]
     opener = _Opener(key, ENDINGS[ending])
-    monkeypatch.setattr(outbound, "_OPENER", opener)
+    _use(opener, monkeypatch)
     with contextlib.suppress(Exception, KeyboardInterrupt):
         send(Outbound(name))
     return key, opener
@@ -281,8 +288,8 @@ def test_the_log_does_not_keep_the_address_or_the_conditions(
             return _Response(b"")
 
     ConnectionStore().enable(name)
-    monkeypatch.setattr(outbound, "_OPENER", _Recorder())
-    with pytest.raises(Exception):  # noqa: B017 - 빈 응답이라 프리셋마다 다른 오류가 난다.
+    _use(_Recorder(), monkeypatch)
+    with contextlib.suppress(Exception):  # 빈 응답이라 프리셋마다 다른 오류가 난다.
         REQUESTS[name][1](Outbound(name))
     path, _, query = sent[0].selector.partition("?")
     kept = b"\n".join(_files(fresh_home).values())

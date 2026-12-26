@@ -14,6 +14,7 @@ import pytest
 from automaticrest import limits, outbound
 from automaticrest.collect.client import Transport, urllib_transport
 from automaticrest.collect.presets import openfiscal
+from automaticrest.outbound import Outbound
 from automaticrest.settings import HOME_ENV_VAR
 
 #: 기본 정수 자릿수 제한 — 5,000자리 정수가 풀리지 않는 값.
@@ -27,6 +28,12 @@ def openfiscal_request(key: str, transport: Transport | None, year: str = "2026"
     url = f"{openfiscal.BASE_URL}/ExpenditureBudgetInit5?{urllib.parse.urlencode(pairs)}"
     _status, body = send(url, 10.0)
     return json.loads(body)
+
+
+def database_request(key: str, out: Outbound) -> object:
+    """데이터베이스 서버로 조각을 보내는 자리에 요청 하나를 보낸다."""
+    headers = {"Authorization": f"Bearer {key}"}
+    return out.post("/v1/batches/pieces", b'{"zebra777":1}\n', 5.0, headers)
 
 
 @pytest.fixture(autouse=True)

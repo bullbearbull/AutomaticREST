@@ -21,10 +21,12 @@ from automaticrest.catalog import CATALOG, Collection, Condition
 from automaticrest.collect.client import ApiLimitExceeded, CollectError, MissingApiKeyError
 from automaticrest.connections import (
     CONNECTIONS,
+    DATABASE,
     Connection,
     ConnectionStore,
     get_connection,
     get_key_connection,
+    with_particle,
 )
 from automaticrest.console import (
     Output,
@@ -37,9 +39,26 @@ from automaticrest.console import (
 )
 from automaticrest.keys import FoundKey, KeyStore, KeyStoreError
 from automaticrest.limits import MAX_LIMIT, UNITS, LimitStore, RequestLimitReached
-from automaticrest.load import DataStore, Loaded, RunInUseError, RunRecord
+from automaticrest.load import (
+    PENDING,
+    WAITING,
+    Answer,
+    DataStore,
+    Loaded,
+    RunInUseError,
+    RunRecord,
+)
 from automaticrest.outbound import ConnectionDisabledError
 from automaticrest.runner import Progress, ResumeError, collect, resume
+from automaticrest.sending import (
+    CONFLICT,
+    DONE,
+    PROBLEMS,
+    TOO_LARGE,
+    PieceSender,
+    Sent,
+    is_sendable,
+)
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -68,6 +87,9 @@ _AUDIT_LABELS = {
     ("audit.mark", "missing"): "마지막 표시 없음",
     ("audit.mark", "mismatch"): "마지막 표시와 다름",
 }
+
+#: 서버가 넣지 않은 조각의 까닭을 화면에 보여 주는 말.
+_PROBLEM_LABELS = {CONFLICT: "번호가 같은데 내용이 다름", TOO_LARGE: "너무 큼"}
 
 _Command = Callable[[argparse.Namespace, Output, AuditLog], int]
 
@@ -220,6 +242,26 @@ def _parser() -> Parser:
     export.add_argument("path", type=Path, metavar="경로", help="만들 CSV 파일")
     export.add_argument("--overwrite", action="store_true", help="이미 있는 파일을 바꾼다")
 
+    actions = _group(commands, DATABASE, "모은 데이터를 데이터베이스 서버로 보낸다")
+    _leaf(actions, "status", "주소와 토큰, 보낼 조각과 보낸 조각의 수를 본다", _db_status)
+    _leaf(actions, "address", "서버의 주소를 보거나 바꾼다", _db_address).add_argument(
+        "address",
+        nargs="?",
+        metavar="주소",
+        help="예: http://localhost:8710. 없으면 지금 주소를 본다",
+    )
+    send = _leaf(actions, "send", "아직 보내지 않은 조각을 모두 보낸다", _db_send)
+    send.add_argument(
+        "datasets",
+        nargs="*",
+        type=_dataset_name,
+        metavar="데이터셋",
+        help="보낼 데이터셋. 없으면 모두",
+    )
+    send.add_argument(
+        "--from-start", action="store_true", help="이미 보낸 조각도 처음부터 다시 보낸다"
+    )
+
     actions = _group(commands, "audit", "감사 로그를 보고 검사한다")
     _add_limit(_leaf(actions, "show", "마지막 기록을 본다", _audit_show), 20, "볼 기록의 수")
     _leaf(actions, "verify", "기록이 빠지거나 바뀌지 않았는지 검사한다", _audit_verify)
@@ -318,12 +360,13 @@ def _connection_list(args: argparse.Namespace, out: Output, audit: AuditLog) -> 
     for connection in CONNECTIONS.values():
         enabled = store.is_enabled(connection.name)
         state = "켜짐" if enabled else "꺼짐"
-        out.line(f"{state}  {connection.name:<12}  {connection.host:<22}  {connection.title}")
+        host = store.host(connection.name)
+        out.line(f"{state}  {connection.name:<12}  {host:<22}  {connection.title}")
         found.append(
             {
                 "name": connection.name,
                 "title": connection.title,
-                "host": connection.host,
+                "host": host,
                 "enabled": enabled,
             }
         )
@@ -341,7 +384,14 @@ def _connection_enable(args: argparse.Namespace, out: Output, audit: AuditLog) -
         out.result(result)
         return EXIT_OK
     _need_terminal("연결을 켜는 일은 터미널에서 직접 확인해야 합니다.")
-    out.guide(f"{connection.title} 연결을 켜면 {connection.host}에 요청을 보낼 수 있습니다.")
+    if connection.address is None:
+        out.guide(f"{connection.title} 연결을 켜면 {connection.host}에 요청을 보낼 수 있습니다.")
+    else:
+        address = store.address(connection.name)
+        out.guide(
+            f"{connection.title} 연결을 켜면 모은 데이터를 {address}로 보냅니다. "
+            "켠 뒤에 모으는 것은 이어서 가고, 그 데이터셋에서 전에 모은 것도 함께 갑니다."
+        )
     question = "켤까요? [y/N] "
     if out.as_json:
         out.guide(question)
@@ -398,7 +448,7 @@ def _key_set(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     if connection.key_env is None:
         raise ValueError(f"{connection.title} 연결에는 API 키가 필요 없습니다.")
     _need_terminal(
-        f"{connection.key_label}는 터미널에서 직접 넣어야 합니다. "
+        f"{with_particle(connection.key_label, '은는')} 터미널에서 직접 넣어야 합니다. "
         f"{connection.key_env} 환경 변수로도 줄 수 있습니다."
     )
     if connection.terms:
@@ -407,11 +457,12 @@ def _key_set(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         f"{connection.title} {connection.key_label}(입력해도 화면에 보이지 않습니다): "
     )
     if not value.strip():
-        out.declined(f"{connection.key_label}를 넣지 않았습니다.")
+        out.declined(f"{with_particle(connection.key_label, '을를')} 넣지 않았습니다.")
         return EXIT_FAILED
     store = KeyStore(audit=audit)
     shown = connection.masked(store.save(connection.name, value))
-    out.line(f"{connection.title} {connection.key_label}를 보관했습니다: {shown}")
+    label = with_particle(connection.key_label, "을를")
+    out.line(f"{connection.title} {label} 보관했습니다: {shown}")
     _note_environment(connection, store, out)
     out.result({"connection": connection.name, "masked": shown})
     return EXIT_OK
@@ -485,10 +536,11 @@ def _key_remove(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         removed = store.remove(connection.name)
     except AuditLogError as exc:
         raise CommandError(
-            type(exc).__name__, f"{connection.title} {connection.key_label}는 지웠습니다. {exc}"
+            type(exc).__name__,
+            f"{connection.title} {with_particle(connection.key_label, '은는')} 지웠습니다. {exc}",
         ) from None
-    text = "를 지웠습니다." if removed else "는 보관하고 있지 않습니다."
-    out.line(f"{connection.title} {connection.key_label}{text}")
+    pair, text = ("을를", "지웠습니다.") if removed else ("은는", "보관하고 있지 않습니다.")
+    out.line(f"{connection.title} {with_particle(connection.key_label, pair)} {text}")
     _note_environment(connection, store, out)
     out.result({"connection": connection.name, "removed": removed})
     return EXIT_OK
@@ -633,6 +685,7 @@ def _collect(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
             audit=audit,
             on_start=watch.start,
             on_piece=watch.report,
+            on_send=watch.report_send,
         )
     out.line(f"모았습니다: {found.dataset.name}, {_counts(result.loaded)}")
     if not result.loaded.received:
@@ -657,6 +710,7 @@ class _Watch:
         self._out = out
         self._piece_count = piece_count
         self._done = done
+        self._told: list[str] = []
 
     def start(self, run_id: str) -> None:
         """시작한 수집의 번호를 적어 둔다."""
@@ -668,6 +722,22 @@ class _Watch:
         self._out.note(
             f"{progress.piece_no}/{progress.piece_count} 저장함: {_counts(progress.loaded)}"
         )
+
+    def report_send(self, found: Sent | CollectError) -> None:
+        """데이터베이스로 보낸 조각이나, 보내지 못한 까닭을 알린다. 같은 까닭은 한 번만 적는다."""
+        if isinstance(found, Sent):
+            lines = _sent_lines(found)
+            if found.done:
+                self._told = []
+        else:
+            lines = [
+                "데이터베이스로 보내지 못했습니다. 수집은 이어서 하고, 못 보낸 조각은 나중에 다시 "
+                f"보냅니다. 까닭: {masked(str(found))}"
+            ]
+        if lines != self._told:
+            for line in lines:
+                self._out.note(line)
+        self._told = lines
 
     def __enter__(self) -> _Watch:
         """수집을 시작한다."""
@@ -735,7 +805,11 @@ def _run_resume(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     with _Watch(out, count, done) as watch:
         watch.start(record.run_id)
         result = resume(
-            record.run_id, keys=KeyStore(audit=audit), audit=audit, on_piece=watch.report
+            record.run_id,
+            keys=KeyStore(audit=audit),
+            audit=audit,
+            on_piece=watch.report,
+            on_send=watch.report_send,
         )
     if done != count:
         out.line(f"모았습니다: {record.dataset}, {_counts(result.loaded)}")
@@ -806,6 +880,137 @@ def _data_export(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     out.line(f"내보냈습니다: {path}")
     out.result({"dataset": args.dataset, "path": str(path.absolute())})
     return EXIT_OK
+
+
+# db
+
+
+def _db_status(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """연결, 주소, 토큰의 상태와 데이터셋마다 보낼 조각과 보낸 조각의 수를 적는다."""
+    connection = get_connection(DATABASE)
+    connections = ConnectionStore(audit=audit)
+    enabled, address = connections.is_enabled(DATABASE), connections.address(DATABASE)
+    key = KeyStore(audit=audit).find(DATABASE)
+    store = DataStore()
+    reasons = {name: answer.message for name, answer in store.sent_as([WAITING], 1000)}
+    out.line(f"연결: {'켜짐' if enabled else '꺼짐'}, {address}")
+    out.line(f"토큰: {_key_state(connection, key)}")
+    datasets = []
+    for name, counts in store.sending_counts().items():
+        found = {
+            "dataset": name,
+            "sendable": name in CATALOG and is_sendable(CATALOG[name].dataset),
+            "left": counts.get(PENDING, 0) + counts.get(WAITING, 0),
+            "done": sum(counts.get(status, 0) for status in DONE),
+            "problems": sum(counts.get(status, 0) for status in PROBLEMS),
+            "waiting": reasons.get(name),
+        }
+        datasets.append(found)
+        if not found["sendable"]:
+            out.line(f"{name:<30}  아직 보낼 수 없는 데이터셋")
+            continue
+        text = f"{name:<30}  보낼 조각 {found['left']:,}  보낸 조각 {found['done']:,}"
+        if found["problems"]:
+            text += f"  보내지 못한 조각 {found['problems']:,}"
+        out.line(text)
+        if found["waiting"]:
+            out.line(f"  서버에서 확인을 기다림: {_one_line(str(found['waiting']))}")
+    problems = store.sent_as(PROBLEMS, 20)
+    if problems:
+        out.line("보내지 못한 조각(마지막 20개까지):")
+    for name, answer in problems:
+        out.line(f"  {name} {answer.run_id} 조각 {answer.piece_no}: {_problem_text(answer)}")
+    out.result(
+        {
+            "enabled": enabled,
+            "address": address,
+            "has_token": key is not None,
+            "datasets": datasets,
+            "problems": [{"dataset": name, **asdict(answer)} for name, answer in problems],
+        }
+    )
+    return EXIT_OK
+
+
+def _db_address(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """서버의 주소를 보여 주거나 바꾼다. 바꾸면 연결이 꺼지므로 다시 켜야 한다."""
+    connections = ConnectionStore(audit=audit)
+    if args.address is not None:
+        was_enabled = connections.is_enabled(DATABASE)
+        try:
+            connections.move(DATABASE, args.address)
+        except OSError as exc:
+            raise _state_error(exc) from None
+        if was_enabled and not connections.is_enabled(DATABASE):
+            out.note(
+                "주소가 바뀌어 연결을 껐습니다. automaticrest connection enable db 명령으로 다시 "
+                "켜세요. 다른 데이터베이스로 바꾼 것이면 automaticrest db send --from-start로 "
+                "처음부터 보냅니다."
+            )
+    address = connections.address(DATABASE)
+    out.line(address)
+    out.result({"address": address, "enabled": connections.is_enabled(DATABASE)})
+    return EXIT_OK
+
+
+def _db_send(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """아직 보내지 않은 조각을 데이터셋마다 차례로 모두 보낸다."""
+    store = DataStore()
+    names = list(dict.fromkeys(args.datasets)) or [
+        name
+        for name in store.sending_counts()
+        if name in CATALOG and is_sendable(CATALOG[name].dataset)
+    ]
+    results = []
+    for name in names:
+        dataset = CATALOG[name].dataset
+        sender = PieceSender(dataset, store=store, keys=KeyStore(audit=audit), audit=audit)
+        with store.sending(dataset, 0.0) as mine:
+            if not mine:
+                raise CommandError(
+                    "SendingElsewhere", f"지금 다른 곳에서 보내고 있는 데이터셋입니다: {name}"
+                )
+            if args.from_start:
+                store.send_again(dataset)
+            total = Sent(name)
+            for sent in sender.send_all():
+                total += sent
+                for line in _sent_lines(sent):
+                    out.note(line)
+        out.line(f"{name}: 조각 {total.done:,}개를 보냈습니다.")
+        results.append(asdict(total))
+    if not names:
+        out.line("보낼 데이터가 없습니다.")
+    out.result({"datasets": results})
+    return EXIT_OK
+
+
+def _sent_lines(sent: Sent) -> list[str]:
+    """요청 하나의 결과를 사람이 읽는 말로 적는다."""
+    lines = []
+    if sent.done:
+        lines.append(f"데이터베이스로 보냄: {sent.dataset} 조각 {sent.done:,}개")
+    if sent.left_out:
+        lines.append(f"데이터베이스가 틀렸다고 뺀 행: {sent.dataset} {sent.left_out:,}개")
+    if sent.waiting:
+        lines.append(
+            f"데이터베이스에서 확인을 기다림: {sent.dataset}, {_one_line(sent.waiting)}. "
+            "데이터베이스 화면에서 확인한 뒤 automaticrest db send로 보내세요. 다음에 모을 때도 "
+            "이어서 갑니다."
+        )
+    lines += [
+        f"보내지 못한 조각: {sent.dataset} {answer.run_id} 조각 {answer.piece_no}, "
+        f"{_problem_text(answer)}"
+        for answer in sent.problems
+    ]
+    lines += [f"데이터베이스의 알림: {_one_line(note)}" for note in sent.notes]
+    return [masked(line) for line in lines]
+
+
+def _problem_text(answer: Answer) -> str:
+    """조각을 보내지 못한 까닭."""
+    text = _PROBLEM_LABELS.get(answer.status, answer.status)
+    return f"{text}. {_one_line(answer.message)}" if answer.message else text
 
 
 # audit

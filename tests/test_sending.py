@@ -1,0 +1,691 @@
+"""보내기 테스트 — 이 PC에서 형식대로 만든 서버를 켜고, 저장한 조각을 실제 HTTP로 보낸다."""
+
+from __future__ import annotations
+
+import http.client
+import json
+import sqlite3
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from automaticrest import outbound, runner, sending
+from automaticrest.audit import AuditLog
+from automaticrest.cli import _Watch, main
+from automaticrest.collect.client import (
+    ApiConnectionError,
+    ApiError,
+    CollectError,
+    MissingApiKeyError,
+)
+from automaticrest.connections import ConnectionStore, check_address
+from automaticrest.console import Output
+from automaticrest.datasets import Dataset, Piece, Plan
+from automaticrest.keys import KeyStore
+from automaticrest.load import DataStore
+from automaticrest.outbound import ConnectionDisabledError
+from automaticrest.sending import NotSendableError, PieceSender, Sent, column_names
+from tests.fake_database import TOKEN, FakeDatabase, running
+
+DISCLOSURE = Dataset("opendart_disclosure", "opendart", key=("rcept_no", "corp_code"))
+TRADES = Dataset("apt_trade", "data.go.kr", key=("lawd_cd", "deal_ymd"), unique=False)
+START = datetime(2026, 12, 24, 9, 0, tzinfo=timezone(timedelta(hours=9)))
+
+Row = dict[str, Any]
+
+
+@pytest.fixture
+def database() -> Iterator[FakeDatabase]:
+    """켜 둔 서버와, 그 서버로 보내도록 켠 연결. 끝나면 형식에 맞지 않은 것이 없었는지 본다."""
+    fake = FakeDatabase()
+    with running(fake):
+        _connect(fake)
+        yield fake
+    assert fake.problems == []
+
+
+def _connect(fake: FakeDatabase) -> None:
+    KeyStore().save("db", TOKEN)
+    ConnectionStore().move("db", fake.address)
+    ConnectionStore().enable("db")
+
+
+def _row(number: int, name: str = "사업보고서", **more: object) -> Row:
+    return {"rcept_no": f"2026{number:010}", "corp_code": "00126380", "report_nm": name, **more}
+
+
+def _save(rows: Sequence[Row], minute: int = 0, dataset: Dataset = DISCLOSURE, **given: str) -> str:
+    """조각 하나짜리 수집을 저장하고 그 번호를 돌려준다. `minute`은 받기 시작한 시각이다."""
+    store = DataStore()
+    run_id = f"run_{minute}"
+    store.start_run(dataset, run_id, {}, 1)
+    started = START + timedelta(minutes=minute)
+    conditions = given or {"day": str(minute)}
+    store.load_piece(dataset, run_id, 1, conditions, rows, collected_at=started)
+    return run_id
+
+
+def _send() -> list[Sent]:
+    return list(PieceSender(DISCLOSURE).send_all())
+
+
+def _plan(*pieces: Sequence[Row], dataset: Dataset = DISCLOSURE) -> Plan:
+    """요청을 보내지 않고 정해 둔 행을 돌려주는 수집 계획."""
+
+    def fetch(rows: Sequence[Row]) -> Callable[..., list[Row]]:
+        return lambda *_args: list(rows)
+
+    found = [Piece({"day": str(number)}, fetch(rows)) for number, rows in enumerate(pieces)]
+    return Plan(dataset, {}, found)
+
+
+def _collect(plan: Plan) -> list[Sent | CollectError]:
+    """모으면서 이어서 보낸 결과."""
+    told: list[Sent | CollectError] = []
+    runner.collect(plan, on_send=told.append)
+    return told
+
+
+def _sorted(rows: Sequence[Row]) -> list[str]:
+    return sorted(json.dumps(row, sort_keys=True) for row in rows)
+
+
+def _assert_same(database: FakeDatabase, dataset: Dataset = DISCLOSURE) -> None:
+    """서버의 표와 이 PC의 저장소에 같은 행이 있는지 본다."""
+    assert _sorted(database.rows(dataset.name)) == _sorted(DataStore().rows(dataset))
+
+
+def _query(sql: str) -> list[tuple[Any, ...]]:
+    with closing(sqlite3.connect(DataStore().path)) as db:
+        return db.execute(sql).fetchall()
+
+
+@pytest.fixture
+def no_opendart_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore().save("opendart", "a" * 40)
+
+
+pytestmark = pytest.mark.usefixtures("no_opendart_key")
+
+
+# 켜고 끄기
+
+
+def test_nothing_is_sent_until_the_connection_is_on(fresh_home: Path) -> None:
+    assert _collect(_plan([_row(1)])) == []
+    assert _query("SELECT name FROM sqlite_master WHERE name = 'sendings'") == []
+    KeyStore().save("db", TOKEN)
+    with pytest.raises(ConnectionDisabledError, match="connection enable db"):
+        _send()
+
+
+def test_collecting_sends_each_piece(database: FakeDatabase, monkeypatch: Any) -> None:
+    monkeypatch.setattr(sending, "SEND_EVERY", 0.0)
+    told = _collect(_plan([_row(1), _row(2)], [_row(3)], [_row(3), _row(4, rm="정")]))
+    assert told == [Sent(DISCLOSURE.name, 1)] * 3
+    assert [len(batch) for batch in database.batches] == [1, 1, 1]
+    assert len(database.rows(DISCLOSURE.name)) == 4
+    _assert_same(database)
+
+
+def test_pieces_are_gathered_between_sendings(database: FakeDatabase) -> None:
+    told = _collect(_plan(*([_row(number)] for number in range(250))))
+    # 첫 조각은 바로, 나머지는 끝난 뒤에 100개씩 보낸다.
+    assert [len(batch) for batch in database.batches] == [1, 100, 100, 49]
+    assert sum(sent.done for sent in told if isinstance(sent, Sent)) == 250
+    _assert_same(database)
+
+
+def test_collecting_goes_on_while_the_database_is_off() -> None:
+    database = FakeDatabase()
+    with running(database):
+        _connect(database)
+    # 첫 조각에서 보내지 못하면 쉬었다가, 끝날 때 한 번 더 해 본다.
+    told = _collect(_plan([_row(1)], [_row(2)], [_row(3)]))
+    assert [type(each) for each in told] == [ApiConnectionError] * 2
+    assert DataStore().sending_counts() == {DISCLOSURE.name: {"pending": 3}}
+    with running(database):
+        # 앞에서 보내지 못한 조각부터 차례로 간다.
+        _collect(_plan([_row(4)]))
+        assert [len(batch) for batch in database.batches] == [1, 3]
+        _assert_same(database)
+    assert database.problems == []
+
+
+@pytest.mark.parametrize("reply", [(503, None), (500, {"ok": False}), (200, {"ok": True})])
+def test_collecting_goes_on_when_the_answer_is_wrong(
+    reply: tuple[int, dict[str, Any] | None], database: FakeDatabase
+) -> None:
+    database.failing = reply
+    told = _collect(_plan([_row(1)], [_row(2)]))
+    assert all(isinstance(each, ApiError) for each in told)
+    assert told
+    assert DataStore().sending_counts() == {DISCLOSURE.name: {"pending": 2}}
+    database.failing = None
+    _send()
+    _assert_same(database)
+
+
+def test_a_failure_is_tried_again_later_each_time(
+    database: FakeDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1000.0
+    monkeypatch.setattr("time.monotonic", lambda: now)
+    database.failing = (503, None)
+    store = DataStore()
+    live = sending.LiveSending(PieceSender(DISCLOSURE), DISCLOSURE, store=store)
+    _save([_row(1)])
+    tried = []
+    for second in range(2000):
+        now = 1000.0 + second
+        before = len(database.headers)
+        live.piece_saved()
+        if len(database.headers) > before:
+            tried.append(second)
+    assert tried == [0, 60, 180, 420, 900, 1500]
+    database.failing = None
+    now += 600
+    live.piece_saved()
+    _save([_row(2)], 1)
+    live.piece_saved()
+    assert len(database.batches) == 1
+    now += 10
+    live.piece_saved()
+    assert len(database.batches) == 2
+
+
+def test_a_missing_token_does_not_stop_collecting(database: FakeDatabase) -> None:
+    KeyStore().remove("db")
+    told = _collect(_plan([_row(1)]))
+    assert {type(each) for each in told} == {MissingApiKeyError}
+    assert "automaticrest key set db" in str(told[0])
+    assert database.headers == []
+
+
+def test_a_wrong_token_tells_what_to_do(database: FakeDatabase) -> None:
+    KeyStore().save("db", "wrongtoken")
+    _save([_row(1)])
+    with pytest.raises(ApiError, match="automaticrest key set db") as info:
+        _send()
+    assert (info.value.status, info.value.code) == (401, "not_authenticated")
+    assert DataStore().sending_counts() == {DISCLOSURE.name: {"pending": 1}}
+
+
+def test_an_old_server_tells_to_check_it(database: FakeDatabase) -> None:
+    database.failing = (404, None)
+    _save([_row(1)])
+    with pytest.raises(ApiError, match="서버의 판을 확인하세요"):
+        _send()
+
+
+# 같은 조각은 한 번만
+
+
+def test_a_lost_answer_sends_the_same_piece_again(database: FakeDatabase) -> None:
+    for minute in range(3):
+        _save([_row(minute), _row(minute + 10)], minute)
+    database.lost_replies = 1
+    with pytest.raises(ApiConnectionError):
+        _send()
+    # 그 사이에 값이 바뀌고 칸이 늘어도, 이미 보낸 조각은 처음과 같은 내용으로 간다.
+    _save([_row(0, "기재정정", pblntf_ty="A")], 5)
+    _send()
+    first, again = database.bodies[:2]
+    assert _without_anchor(first) == _without_anchor(again)
+    assert DataStore().sending_counts() == {DISCLOSURE.name: {"loaded": 4}}
+    _assert_same(database)
+
+
+def _without_anchor(body: bytes) -> list[Any]:
+    lines = [json.loads(line) for line in body.splitlines()]
+    for line in lines:
+        if isinstance(line, dict):
+            del line["source"]["anchor"]
+    return lines
+
+
+def test_a_sent_piece_is_not_sent_again(database: FakeDatabase) -> None:
+    _collect(_plan([_row(1)]))
+    # 값이 같은 것을 다시 받으면 보낼 행이 없다.
+    assert _collect(_plan([_row(1)])) == [Sent(DISCLOSURE.name)]
+    assert _send() == []
+    assert len(database.batches) == 1
+    assert DataStore().sending_counts() == {DISCLOSURE.name: {"loaded": 1, "empty": 1}}
+
+
+def test_only_one_place_sends_a_dataset(database: FakeDatabase) -> None:
+    with DataStore().sending(DISCLOSURE, 0.0) as mine:
+        assert mine
+        with DataStore().sending(DISCLOSURE, 0.0) as other:
+            assert not other
+        live = sending.LiveSending(PieceSender(DISCLOSURE), DISCLOSURE, store=DataStore())
+        _save([_row(1)])
+        live.piece_saved()
+        assert database.batches == []
+    live.piece_saved()
+    assert len(database.batches) == 1
+
+
+# 처음부터 보내기
+
+
+def test_earlier_data_is_sent_from_the_beginning(database: FakeDatabase) -> None:
+    _save([_row(1, "처음"), _row(2), _row(3)], 0)
+    _save([_row(1, "고침")], 1)
+    _save([_row(1, "또 고침", rm="코"), _row(4)], 2)
+    assert _send() == [Sent(DISCLOSURE.name, 1), Sent(DISCLOSURE.name, 2)]
+    assert [name for batch in database.batches for name, _ in batch] == ["run_0", "run_1", "run_2"]
+    rows = [
+        [json.loads(line) for line in body.splitlines() if line.startswith(b"[")]
+        for body in database.bodies
+    ]
+    # 조각마다 그때의 값이 간다. 뒤에 생긴 칸은 비어 있다.
+    assert [row[2:] for row in rows[0]] == [["처음", None], ["사업보고서", None], [*rows[0][2][2:]]]
+    assert [row[2:] for row in rows[1]] == [
+        ["고침", None],
+        ["또 고침", "코"],
+        ["사업보고서", None],
+    ]
+    _assert_same(database)
+
+
+def test_everything_can_be_sent_to_another_database(database: FakeDatabase) -> None:
+    for minute in range(3):
+        _save([_row(1, f"{minute}번째"), _row(minute + 2)], minute)
+    _send()
+    other = FakeDatabase()
+    with running(other):
+        ConnectionStore().move("db", other.address)
+        assert not ConnectionStore().is_enabled("db")
+        ConnectionStore().enable("db")
+        assert _send() == []
+        DataStore().send_again(DISCLOSURE)
+        _send()
+        _assert_same(other)
+        # 같은 서버로 다시 보내도 두 번 들어가지 않는다.
+        DataStore().send_again(DISCLOSURE)
+        _send()
+        _assert_same(other)
+    assert other.problems == []
+
+
+def test_an_older_piece_saved_late_does_not_go_over_the_newer(database: FakeDatabase) -> None:
+    _save([_row(1, "새것")], 5)
+    _send()
+    _save([_row(1, "옛것"), _row(2)], 1)
+    _send()
+    _assert_same(database)
+    assert {row["report_nm"] for row in database.rows(DISCLOSURE.name)} == {"새것", "사업보고서"}
+
+
+def test_pieces_with_the_same_conditions_go_one_after_another(database: FakeDatabase) -> None:
+    for minute in range(4):
+        _save([_row(minute)], minute, day="1" if minute else "0")
+    _send()
+    assert [len(batch) for batch in database.batches] == [1, 1, 1, 1]
+    _assert_same(database)
+
+
+# 사람의 확인을 기다리기
+
+
+def test_a_new_table_waits_until_a_person_confirms(database: FakeDatabase) -> None:
+    database.confirms_at_once = False
+    for minute in range(3):
+        _save([_row(minute)], minute)
+    (sent,) = _send()
+    assert sent.done == 0
+    assert sent.waiting == "처음 보낸 자료라 표의 모양을 정해야 합니다"
+    _send()
+    # 기다리는 동안에는 맨 앞의 조각 하나만 보내 본다.
+    assert database.batches == [[("run_0", 1)], [("run_0", 1)]]
+    assert DataStore().sending_counts() == {DISCLOSURE.name: {"waiting": 1, "pending": 2}}
+    database.confirm()
+    _send()
+    assert [len(batch) for batch in database.batches[2:]] == [1, 2]
+    _save([_row(9, new_column="값")], 9)
+    (sent,) = _send()
+    assert sent.waiting == "처음 보는 컬럼이 있어 표의 모양을 다시 정해야 합니다(컬럼: new_column)"
+    database.confirm()
+    _send()
+    assert len(database.rows(DISCLOSURE.name)) == 4
+
+
+@pytest.mark.parametrize("state", ["outdated", "rolled_back", "refused"])
+def test_a_piece_the_database_keeps_out_is_finished(state: str, database: FakeDatabase) -> None:
+    database.forced = {1: {"state": state, "reasons": [], "columns": [], "report": None}}
+    _save([_row(1)])
+    assert _send() == [Sent(DISCLOSURE.name, 1)]
+    assert _send() == []
+
+
+def test_rows_left_out_by_the_database_are_told(database: FakeDatabase) -> None:
+    report = {"rejected": {"not_null_violation": 2, "cast_error": 1}}
+    database.forced = {1: {"state": "loaded", "report": report}}
+    database.notes = [{"code": "token_expiring", "message": "토큰의 기한이 3일 남았습니다."}]
+    _save([_row(1)])
+    notes = ["토큰의 기한이 3일 남았습니다."]
+    assert _send() == [Sent(DISCLOSURE.name, 1, left_out=3, notes=notes)]
+
+
+# 받지 않은 조각
+
+
+def test_a_refused_piece_does_not_lose_the_others(database: FakeDatabase) -> None:
+    _save([_row(0)])
+    _send()
+    pieces = [[_row(number)] for number in range(1, 4)]
+    error = {"code": "unavailable", "message": "잠시 바쁩니다.", "what_to_do": "", "retry": "later"}
+    database.forced = {2: {"error": error}}
+    ConnectionStore().disable("db")
+    _collect(_plan(*pieces))
+    ConnectionStore().enable("db")
+    with pytest.raises(ApiError, match="잠시 바쁩니다"):
+        _send()
+    assert DataStore().sending_counts() == {DISCLOSURE.name: {"loaded": 3, "pending": 1}}
+    database.forced = {}
+    _send()
+    _assert_same(database)
+
+
+def test_a_conflict_is_kept_and_told(database: FakeDatabase) -> None:
+    error = {"code": "conflict", "message": "내용이 다릅니다.", "what_to_do": "확인하세요."}
+    database.forced = {1: {"error": error}}
+    _save([_row(1)])
+    (sent,) = _send()
+    assert [(each.status, each.message) for each in sent.problems] == [
+        ("conflict", "내용이 다릅니다. 확인하세요.")
+    ]
+    assert _send() == []
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"state": "open"},
+        {"state": "new_state"},
+        {"state": "loaded", "piece_no": 7},
+        {"state": "loaded", "run_id": None},
+    ],
+)
+def test_an_unknown_answer_is_not_taken_as_done(
+    answer: dict[str, Any], database: FakeDatabase
+) -> None:
+    database.forced = {1: answer}
+    _save([_row(1)])
+    with pytest.raises(ApiError, match="알아볼 수 없습니다"):
+        _send()
+    assert DataStore().sending_counts() == {DISCLOSURE.name: {"pending": 1}}
+
+
+def test_a_request_that_is_too_large_is_split(database: FakeDatabase) -> None:
+    _save([_row(0)])
+    _send()
+    names = [f"{number * 7919 % 100003:05}" * 40 for number in range(40)]
+    for minute, name in enumerate(names, start=1):
+        _save([_row(minute, name)], minute)
+    database.most_bytes = 1500
+    _send()
+    assert len(database.batches) > 3
+    _assert_same(database)
+
+
+@pytest.mark.parametrize("told_by", ["database", "sender"])
+def test_a_piece_that_is_too_large_is_set_aside(
+    told_by: str, database: FakeDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    if told_by == "sender":
+        monkeypatch.setattr(sending, "MAX_BODY_BYTES", 1500)
+    else:
+        database.most_bytes = 1500
+    _save([_row(1, "".join(chr(0xAC00 + n * 7919 % 11172) for n in range(3000)))], 0)
+    _save([_row(2)], 1)
+    first, second = _send()
+    assert [each.status for each in first.problems] == ["too_large"]
+    assert second.done == 1
+    assert [row["rcept_no"] for row in database.rows(DISCLOSURE.name)] == ["20260000000002"]
+
+
+def test_rows_are_split_over_requests_by_size(
+    database: FakeDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _save([_row(0)])
+    _send()
+    monkeypatch.setattr(sending, "MAX_ROW_BYTES", 100)
+    for minute in range(1, 6):
+        _save([_row(minute)], minute)
+    _send()
+    assert [len(batch) for batch in database.batches] == [1, 2, 2, 1]
+
+
+def test_a_dataset_without_a_row_number_stays_here(database: FakeDatabase) -> None:
+    _save([{"lawd_cd": "11110", "deal_ymd": "202511", "amount": "1"}], dataset=TRADES)
+    with pytest.raises(NotSendableError, match="apt_trade"):
+        list(PieceSender(TRADES).send_all())
+    assert database.headers == []
+
+
+# 묶음의 모양
+
+
+def test_a_long_condition_is_sent_as_a_hash(database: FakeDatabase) -> None:
+    _save([_row(1)], corp_codes=",".join(f"{number:08}" for number in range(100)))
+    _send()
+    source = json.loads(database.bodies[0].splitlines()[0])["source"]
+    assert source["slice"].startswith("sha256:")
+    assert len(source["slice"]) == 71
+
+
+def test_the_bundle_tells_where_the_rows_came_from(database: FakeDatabase) -> None:
+    _save([_row(1, rm=None)], bgn_de="20261201", a="한글")
+    _send()
+    bundle, row = [json.loads(line) for line in database.bodies[0].splitlines()]
+    assert row == ["20260000000001", "00126380", "사업보고서", None]
+    assert bundle["notes"].startswith("OpenDART.")
+    source = bundle["source"]
+    assert source["slice"] == '{"a":"한글","bgn_de":"20261201"}'
+    assert source["collected_at"] == "2026-12-24T00:00:00.000+00:00"
+    (table,) = bundle["tables"]
+    assert table["target_table"] == "opendart_disclosure"
+    assert table["primary_key"] == table["upsert_keys"] == ["rcept_no", "corp_code"]
+    assert [column["nullable"] for column in table["columns"]] == [False, False, True, True]
+
+
+def test_names_become_names_a_database_can_use() -> None:
+    names = ["STAT_CODE", "elementId", "公司代號", "2026", "법령ID", "a.b", "a_b", "x" * 80, "__"]
+    found = column_names(names)
+    assert found[:2] == ["stat_code", "element_id"]
+    assert found[3] == "c_2026"
+    assert found[5] == "a_b"
+    assert found[6].startswith("a_b_")
+    assert len(set(found)) == len(found)
+    assert all(len(name) <= 63 and name[0].isalpha() and name.isascii() for name in found)
+    # 뒤에 칸이 늘어도 앞의 이름은 그대로다.
+    assert column_names([*names, "stat_code"])[:-1] == found
+
+
+# 주소와 감사 로그
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("https://db.example.com", "https://db.example.com"),
+        ("https://DB.example.com:8443/", "https://db.example.com:8443"),
+        ("http://localhost:8710", "http://localhost:8710"),
+        (" http://127.0.0.1:9000\n", "http://127.0.0.1:9000"),
+        ("http://[::1]:8710", "http://[::1]:8710"),
+    ],
+)
+def test_an_address_is_kept_in_one_form(text: str, expected: str) -> None:
+    assert check_address(text) == expected
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "",
+        "localhost:8710",
+        "http://db.example.com",
+        "http://192.168.0.10:8710",
+        "http://localhost.example.com",
+        "http://localhost@example.com",
+        "https://user:secret@db.example.com",
+        "https://db.example.com/v1",
+        "https://db.example.com?a=1",
+        "https://db.example.com:99999",
+        "ftp://localhost",
+        "https://db example.com",
+    ],
+)
+def test_other_addresses_are_refused(text: str) -> None:
+    with pytest.raises(ValueError) as info:
+        check_address(text)
+    assert "secret" not in str(info.value)
+
+
+def test_another_address_turns_the_connection_off() -> None:
+    store = ConnectionStore()
+    store.enable("db")
+    store.move("db", "http://localhost:8710")
+    assert store.is_enabled("db")
+    store.move("db", "http://localhost:9000")
+    assert (store.is_enabled("db"), store.address("db")) == (False, "http://localhost:9000")
+    with pytest.raises(ValueError, match="바꿀 수 없습니다"):
+        store.move("opendart", "https://example.com")
+
+
+def test_a_broken_address_stops_only_the_sending(database: FakeDatabase, fresh_home: Path) -> None:
+    (fresh_home / "config" / "connections" / "db.address").write_text("http://evil.example\n")
+    error, _again = _collect(_plan([_row(1)]))
+    assert "automaticrest db address" in str(error)
+    assert len(DataStore().rows(DISCLOSURE)) == 1
+
+
+def test_a_redirect_is_not_followed(database: FakeDatabase) -> None:
+    database.failing = (307, None)
+    _save([_row(1)])
+    with pytest.raises(ApiError, match="HTTP 307"):
+        _send()
+    assert len(database.headers) == 1
+
+
+def test_a_proxy_is_not_used_for_this_computer(
+    database: FakeDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("http_proxy", "http://127.0.0.1:1")
+    monkeypatch.delenv("no_proxy", raising=False)
+    monkeypatch.delenv("NO_PROXY", raising=False)
+    _save([_row(1)])
+    assert _send() == [Sent(DISCLOSURE.name, 1)]
+
+
+def test_the_log_keeps_the_sending_without_what_was_sent(
+    database: FakeDatabase, fresh_home: Path
+) -> None:
+    _save([_row(1, "눈에띄는이름")], keyword="눈에띄는조건")
+    _send()
+    read = AuditLog().read(100)
+    records = [json.loads(record.body) for record in read]
+    requests = [record for record in records if record["action"] == "request"]
+    assert [record["result"] for record in requests] == ["sending", "received"]
+    assert {record["connection"] for record in requests} == {"db"}
+    assert requests[0]["sent_bytes"] > 0
+    kept = b"".join(path.read_bytes() for path in (fresh_home / "audit").iterdir())
+    for text in ("눈에띄는이름", "눈에띄는조건", TOKEN, "/v1/batches"):
+        assert text.encode() not in kept
+    # 보낼 때마다 그때까지의 기록이 어디에서 끝났는지 함께 맡긴다.
+    (anchor,) = database.anchors
+    assert anchor is not None
+    assert anchor["seq"] == max(record.seq for record in read) - len(requests)
+    assert main(["audit", "verify"]) == 0
+
+
+def test_a_broken_answer_is_a_connection_error(
+    database: FakeDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class _Broken:
+        def open(self, *_args: object, **_kwargs: object) -> None:
+            raise http.client.BadStatusLine("?")
+
+    monkeypatch.setattr(outbound, "_LOCAL_OPENER", _Broken())
+    _save([_row(1)])
+    with pytest.raises(ApiConnectionError, match="도중에 끊겼습니다"):
+        _send()
+
+
+# 명령
+
+
+def test_the_commands_from_setting_up_to_sending(
+    database: FakeDatabase, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _save([_row(1)], 0)
+    _save([{"lawd_cd": "11110", "deal_ymd": "202511", "amount": "1"}], 1, dataset=TRADES)
+    database.confirms_at_once = False
+    assert main(["db", "send"]) == 0
+    output = capsys.readouterr()
+    assert output.out == "opendart_disclosure: 조각 0개를 보냈습니다.\n"
+    assert "처음 보낸 자료라" in output.err
+    assert "apt_trade" not in output.err
+    assert main(["db", "status"]) == 0
+    text = capsys.readouterr().out
+    assert f"연결: 켜짐, {database.address}" in text
+    assert f"****{TOKEN[-4:]}" in text
+    assert "보낼 조각 1  보낸 조각 0" in text
+    assert "서버에서 확인을 기다림: 처음 보낸 자료라" in text
+    assert "아직 보낼 수 없는 데이터셋" in text
+    database.confirm()
+    assert main(["db", "send", "opendart_disclosure", "--json"]) == 0
+    (found,) = json.loads(capsys.readouterr().out)["datasets"]
+    assert (found["dataset"], found["done"], found["waiting"]) == ("opendart_disclosure", 1, "")
+    assert main(["db", "send", "--from-start"]) == 0
+    assert "조각 1개를 보냈습니다" in capsys.readouterr().out
+    assert main(["db", "status", "--json"]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["has_token"]
+    assert {each["dataset"]: (each["left"], each["done"]) for each in status["datasets"]} == {
+        "opendart_disclosure": (0, 1),
+        "apt_trade": (1, 0),
+    }
+    assert main(["db", "send", "apt_trade"]) == 1
+    assert "아직 데이터베이스로 보낼 수 없습니다" in capsys.readouterr().err
+
+
+def test_the_commands_before_setting_up(capsys: pytest.CaptureFixture[str]) -> None:
+    assert main(["db", "status"]) == 0
+    assert "연결: 꺼짐, http://localhost:8710" in capsys.readouterr().out
+    assert main(["db", "send"]) == 0
+    assert "보낼 데이터가 없습니다" in capsys.readouterr().out
+    _save([_row(1)])
+    assert main(["db", "send"]) == 4
+    KeyStore().save("db", TOKEN)
+    assert main(["db", "send"]) == 3
+    capsys.readouterr()
+    assert main(["db", "address", "http://db.example.com"]) == 2
+    assert "https" in capsys.readouterr().err
+    ConnectionStore().enable("db")
+    assert main(["db", "address", "https://db.example.com"]) == 0
+    output = capsys.readouterr()
+    assert output.out == "https://db.example.com\n"
+    assert "주소가 바뀌어 연결을 껐습니다" in output.err
+
+
+def test_collecting_tells_what_was_sent(
+    database: FakeDatabase, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    database.failing = (503, {"error": {"message": f"토큰 {TOKEN}이 늦습니다."}})
+    monkeypatch.setattr(sending, "FIRST_PAUSE", 0.0)
+    plan = _plan([_row(1)], [_row(2)], [_row(3)])
+    watch = _Watch(Output(as_json=False), 3)
+    runner.collect(plan, on_send=watch.report_send)
+    error = capsys.readouterr().err
+    assert error.count("데이터베이스로 보내지 못했습니다") == 1
+    assert TOKEN not in error
+    database.failing = None
+    runner.collect(_plan([_row(4)]), on_send=watch.report_send)
+    assert "데이터베이스로 보냄: opendart_disclosure 조각 3개" in capsys.readouterr().err

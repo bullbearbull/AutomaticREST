@@ -13,6 +13,7 @@ from automaticrest.connections import CONNECTIONS, ConnectionStore
 def test_connections_and_their_hosts() -> None:
     assert {name: connection.host for name, connection in CONNECTIONS.items()} == {
         "data.go.kr": "apis.data.go.kr",
+        "db": "localhost:8710",
         "ecos": "ecos.bok.or.kr",
         "edinet": "api.edinet-fsa.go.jp",
         "edinet_dl": "disclosure2dl.edinet-fsa.go.jp",
