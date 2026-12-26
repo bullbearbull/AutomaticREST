@@ -106,7 +106,7 @@ class TwseClient:
             entry: dict[str, Any] = {}
             for key, value in row.items():
                 column: str = key.strip()
-                text = _decoded(_trimmed(value))
+                text = _trimmed(_decoded(value))
                 entry[column] = _fixed_time(text) if column == SPEAKER_TIME else text
             cleaned.append(entry)
         return cleaned

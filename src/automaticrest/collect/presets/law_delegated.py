@@ -64,6 +64,7 @@ COUNT_FIELD = "위임법령후보수"
 SEPARATOR = " | "
 #: 위임받은 쪽의 조문을 담는 칸의 끝 글자(`위임법령조문정보`, `위임행정규칙조문정보`).
 _PART_SUFFIX = "조문정보"
+_LINK_FAMILIES = ("위임법령", "위임행정규칙", "위임자치법규", "위임규정", "조약")
 _LAW_ID = re.compile(r"[0-9]{6}")
 
 
@@ -161,7 +162,7 @@ def _links(entry: dict[str, Any]) -> list[dict[str, Any]]:
     links = []
     for family, part in parts:
         # 법령과 행정규칙의 조문이 함께 오면, 다른 쪽의 제목과 번호는 물려주지 않는다.
-        others = tuple(name for name, _ in parts if name != family)
+        others = tuple(name for name in _LINK_FAMILIES if name != family)
         kept = {name: value for name, value in own.items() if not name.startswith(others)}
         links.append({**kept, **{name: _scalar(value) for name, value in part.items()}})
     return links

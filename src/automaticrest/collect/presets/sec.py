@@ -115,13 +115,15 @@ class SecClient:
 
     def company(self, cik: str) -> dict[str, Any]:
         """회사나 사람 하나의 이름, 종목 기호, 업종, 주소를 읽는다. 없는 CIK면 빈 사전이다."""
-        payload = self._get(_submissions_path(cik_code(cik)))
+        code = cik_code(cik)
+        payload = self._get(_submissions_path(code))
         if payload is None:
             return {}
         row: dict[str, Any] = {}
         for name, value in payload.items():
             if name != "filings":
                 _add_cells(row, name, value)
+        row["cik"] = code
         return self._masked([row])[0]
 
     def filings(

@@ -10,6 +10,7 @@ import re
 import sqlite3
 import tempfile
 import zipfile
+import zlib
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -77,9 +78,12 @@ def _date(value: date | str) -> date:
 def _url(value: str) -> str:
     if not isinstance(value, str) or not value or value != value.strip():
         raise ValueError("주소가 올바르지 않습니다.")
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in value):
+        raise ValueError("주소가 올바르지 않습니다.")
     try:
         parts = urlsplit(value)
         hostname = parts.hostname
+        _ = parts.port
     except ValueError:
         raise ValueError("주소가 올바르지 않습니다.") from None
     if parts.scheme.lower() != "https" or not hostname:
@@ -113,9 +117,18 @@ def _zip_bytes(value: bytes) -> bytes:
     data = bytes(value)
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            archive.infolist()
-    except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError):
+            bad_member = archive.testzip()
+    except (
+        zipfile.BadZipFile,
+        zipfile.LargeZipFile,
+        EOFError,
+        RuntimeError,
+        NotImplementedError,
+        zlib.error,
+    ):
         raise ValueError("ZIP 파일이 올바르지 않습니다.") from None
+    if bad_member is not None:
+        raise ValueError("ZIP 파일이 올바르지 않습니다.")
     return data
 
 

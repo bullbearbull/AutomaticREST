@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 import urllib.parse
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
@@ -143,12 +143,11 @@ class FinlifeClient:
         page_no = 1
         while True:
             page = self._fetch(name, code, company, page_no)
-            check_page_echo(
-                SERVICE, "now_page_no", page_no, page.now_page_no, has_rows=bool(page.base)
-            )
+            has_rows = bool(page.base or page.options)
+            check_page_echo(SERVICE, "now_page_no", page_no, page.now_page_no, has_rows=has_rows)
             base.extend(page.base)
             options.extend(page.options)
-            if not page.base or page.max_page_no is None or page_no >= page.max_page_no:
+            if not has_rows or page.max_page_no is None or page_no >= page.max_page_no:
                 return FinlifeRows(base=base, options=options)
             check_page_limit(SERVICE, page_no + 1, page.max_page_no)
             page_no += 1
@@ -202,11 +201,16 @@ def default_groups(service: str) -> tuple[str, ...]:
     return COMMON_GROUPS
 
 
-def _group_codes(groups: str | Sequence[str] | None, service: str) -> tuple[str, ...]:
+def _group_codes(groups: object, service: str) -> tuple[str, ...]:
     """저장 함수의 `groups` 인자를 검사한 권역 코드 목록으로 바꾼다."""
     if groups is None:
         return default_groups(service)
-    items = [groups] if isinstance(groups, str) else list(groups)
+    if isinstance(groups, str):
+        items: list[Any] = [groups]
+    elif isinstance(groups, (bytes, bytearray, Mapping)) or not isinstance(groups, Iterable):
+        raise ValueError("권역 코드는 문자열 또는 문자열 목록이어야 합니다.")
+    else:
+        items = list(groups)
     codes = _unique([_check_group(item) for item in items])
     if not codes:
         raise ValueError("권역 코드 목록이 비어 있습니다.")
