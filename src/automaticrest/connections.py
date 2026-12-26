@@ -19,6 +19,7 @@ from automaticrest.collect.presets import (
     krx,
     law_go_kr,
     opendart,
+    openfiscal,
     sec,
     twse,
     worldbank,
@@ -242,6 +243,20 @@ CONNECTIONS: Mapping[str, Connection] = {
             client=opendart.OpenDartClient,
             # 분당 1,000회 이상이면 IP를 한 시간 막는다.
             limits=Limits(second=_PER_SECOND, minute=1_000, day=20_000),
+        ),
+        # 데이터를 모으는 클라이언트가 아직 없다. 키의 모양은 모든 키에 쓰는 규칙으로만 본다.
+        _connection(
+            openfiscal.SERVICE,
+            "열린재정",
+            openfiscal.BASE_URL,
+            key_param=openfiscal.KEY_PARAM,
+            key_env=openfiscal.KEY_ENV_VAR,
+            client=ApiKey,
+            terms="상업적으로도 쓸 수 있고, 출처(기획예산처 공공데이터)를 표시해야 합니다. "
+            "인증키는 다른 사람에게 주거나 함께 쓸 수 없습니다.",
+            # API마다 하루에 보낼 수 있는 수. 경로의 첫 조각이 API 하나다.
+            limits=Limits(second=_PER_SECOND, day=1_000),
+            api_segments=1,
         ),
         # 키가 없는 서비스다. 연락처를 User-Agent에 실으므로 주소에는 자리가 없다.
         _connection(

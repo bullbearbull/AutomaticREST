@@ -44,6 +44,10 @@ CONTACT = "zq7xk2wv9mj4ht@6rp3ny8gs5lu0.ozqxw"
 KEYS = {name: SYMBOL_KEY for name, found in CONNECTIONS.items() if found.key_env is not None}
 KEYS |= {"fred": PLAIN_KEY, "krx": PLAIN_KEY, "law": SHORT_KEY}
 KEYS |= {"sec": CONTACT, "sec_www": CONTACT}
+#: 키는 넣을 수 있지만 모을 데이터셋이 아직 없는 연결.
+WITHOUT_DATASETS = {"openfiscal"}
+#: 키를 써서 데이터를 모으는 연결.
+COLLECTED = [name for name in KEYS if name not in WITHOUT_DATASETS]
 PIECE = 5
 
 #: 연결하지 못하는 여러 모양. 오류의 글에는 주소와 키가 들어 있다.
@@ -147,8 +151,9 @@ def _datasets(connection: str) -> list[str]:
     return [name for name, found in CATALOG.items() if found.dataset.connection == connection]
 
 
-def test_every_connection_has_a_dataset() -> None:
-    assert {found.dataset.connection for found in CATALOG.values()} == set(CONNECTIONS)
+def test_every_other_connection_has_a_dataset() -> None:
+    collected = {found.dataset.connection for found in CATALOG.values()}
+    assert collected == set(CONNECTIONS) - WITHOUT_DATASETS
 
 
 def test_the_search_finds_a_piece_of_the_key() -> None:
@@ -182,7 +187,7 @@ def test_only_the_key_commands_show_the_last_four(
 
 
 @pytest.mark.parametrize("ending", ENDINGS)
-@pytest.mark.parametrize("name", list(KEYS))
+@pytest.mark.parametrize("name", COLLECTED)
 def test_nothing_keeps_the_key_after_collecting(
     name: str,
     ending: str,
@@ -253,7 +258,7 @@ def _shown_and_exported(
     return shown
 
 
-@pytest.mark.parametrize("name", list(KEYS))
+@pytest.mark.parametrize("name", COLLECTED)
 def test_a_blocked_request_does_not_show_the_key(
     name: str,
     tmp_path: Path,
@@ -340,7 +345,7 @@ def test_a_key_typed_as_a_condition_is_refused_before_it_is_kept(
 
 
 @pytest.mark.parametrize("ending", ["api-error", "url-error"])
-@pytest.mark.parametrize("name", list(KEYS))
+@pytest.mark.parametrize("name", COLLECTED)
 def test_an_error_in_python_does_not_show_the_key(name: str, ending: str, apis: FakeApis) -> None:
     KeyStore().save(name, KEYS[name])
     ConnectionStore().enable(name)

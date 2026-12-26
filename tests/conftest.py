@@ -2,18 +2,31 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import time
+import urllib.parse
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
 from automaticrest import limits, outbound
+from automaticrest.collect.client import Transport, urllib_transport
+from automaticrest.collect.presets import openfiscal
 from automaticrest.settings import HOME_ENV_VAR
 
 #: 기본 정수 자릿수 제한 — 5,000자리 정수가 풀리지 않는 값.
 INT_DIGIT_LIMIT = 4300
+
+
+def openfiscal_request(key: str, transport: Transport | None, year: str = "2026") -> object:
+    """열린재정에 요청을 한 번 보내 응답을 읽는다. 데이터를 모으는 코드가 아직 없어 직접 보낸다."""
+    send = urllib_transport if transport is None else transport
+    pairs = {openfiscal.KEY_PARAM: key, "Type": "json", "pIndex": 1, "pSize": 100, "FSCL_YY": year}
+    url = f"{openfiscal.BASE_URL}/ExpenditureBudgetInit5?{urllib.parse.urlencode(pairs)}"
+    _status, body = send(url, 10.0)
+    return json.loads(body)
 
 
 @pytest.fixture(autouse=True)

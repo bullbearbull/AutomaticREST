@@ -39,6 +39,7 @@ from automaticrest.collect.presets.twse import TwseClient
 from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.outbound import Outbound
+from tests.conftest import openfiscal_request
 
 #: 가짜 키의 알맹이 — 어떤 형태로 남아도 이 글자가 보이면 키가 남은 것이다.
 KEY_HEAD = "fakekey0fakekey1"
@@ -108,6 +109,7 @@ REQUESTS: dict[str, tuple[str, Callable[[Outbound], object]]] = {
             "00126380"
         ),
     ),
+    "openfiscal": (SYMBOL_KEY, lambda out: openfiscal_request(SYMBOL_KEY, out, WORD)),
     "sec": (
         CONTACT,
         lambda out: SecClient(CONTACT, transport=out, limiter=RateLimiter(0.0)).facts(
@@ -285,7 +287,8 @@ def test_the_log_does_not_keep_the_address_or_the_conditions(
     path, _, query = sent[0].selector.partition("?")
     kept = b"\n".join(_files(fresh_home).values())
     assert CONNECTIONS[name].host.encode() in kept
-    assert path.encode() not in kept
+    # 요청을 API마다 세는 서비스는 센 횟수 옆에 API의 이름을 적는다.
+    assert path.encode() not in kept.replace(CONNECTIONS[name].counted_as(path).encode(), b"")
     assert WORD.encode() not in kept
     for pair in query.split("&"):
         if pair:

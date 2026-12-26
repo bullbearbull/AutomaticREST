@@ -43,7 +43,7 @@ from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.limits import LimitStore, RequestLimitReached
 from automaticrest.outbound import ConnectionDisabledError, Outbound
-from tests.conftest import FakeTime
+from tests.conftest import FakeTime, openfiscal_request
 
 #: 모든 프리셋이 받는 모양의 지어낸 키(영문 소문자·숫자 32자).
 TEST_KEY = "testkey1234567890testkey12345678"
@@ -76,6 +76,7 @@ REQUESTS: dict[str, Callable[[Outbound | None, RateLimiter], object]] = {
     "opendart": lambda out, limiter: OpenDartClient(
         TEST_KEY, transport=out, limiter=limiter
     ).company("00126380"),
+    "openfiscal": lambda out, _limiter: openfiscal_request(TEST_KEY, out),
     "sec": lambda out, limiter: SecClient(
         f"{TEST_KEY}@example.com", transport=out, limiter=limiter
     ).company("320193"),
@@ -214,6 +215,15 @@ def test_only_the_enabled_connection_sends(name: str, opener: _FakeOpener) -> No
         with pytest.raises(expected):
             REQUESTS[other](Outbound(other), RateLimiter(0.0))
     assert {request.host for request in opener.request_objects} == {CONNECTIONS[name].host}
+
+
+def test_the_address_in_an_error_hides_the_openfiscal_key(opener: _FakeOpener) -> None:
+    ConnectionStore().enable("openfiscal")
+    with pytest.raises(ApiConnectionError) as info:
+        openfiscal_request(TEST_KEY, Outbound("openfiscal"))
+    assert TEST_KEY in opener.requests[0]
+    assert "Key=****&" in str(info.value)
+    assert TEST_KEY not in str(info.value)
 
 
 def test_disabling_while_collecting_stops_the_next_request(

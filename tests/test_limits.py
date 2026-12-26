@@ -58,6 +58,7 @@ def test_the_limits_of_every_connection() -> None:
         "krx": Limits(second=1, day=10_000, korean_day=True),
         "law": Limits(second=1),
         "opendart": Limits(second=1, minute=1_000, day=20_000),
+        "openfiscal": Limits(second=1, day=1_000),
         "sec": Limits(second=9),
         "sec_www": Limits(second=9),
         "twse": Limits(second=1),
@@ -76,10 +77,11 @@ def test_both_sec_hosts_together_stay_within_eight_a_second(fake_time: FakeTime)
     assert sent[8:] == pytest.approx([1.0] * 4)
 
 
-def test_only_the_portal_counts_each_api_apart() -> None:
+def test_the_portal_and_openfiscal_count_each_api_apart() -> None:
     path = "/1613000/RTMSDataSvcAptTradeDev/getRTMSDataSvcAptTradeDev"
     counted = {name: connection.counted_as(path) for name, connection in CONNECTIONS.items()}
     assert counted.pop("data.go.kr") == "data.go.kr/1613000/RTMSDataSvcAptTradeDev"
+    assert counted.pop("openfiscal") == "openfiscal/1613000"
     # SEC의 두 연결은 합쳐서 셀 이름으로 돌아온다.
     assert counted.pop("sec_www") == counted.pop("sec") == "sec"
     assert counted == {name: name for name in counted}
