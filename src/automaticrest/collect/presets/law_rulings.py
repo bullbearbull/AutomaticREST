@@ -48,7 +48,8 @@ _UNREADABLE = "응답을 해석하지 못했습니다."
 _INVALID = "응답 형식이 올바르지 않습니다."
 _DENIED = "인증에 실패했습니다."
 _NO_ITEM_KEY = "Law"
-_NO_ITEM_NOTICE = re.compile(r"일치하는\s*.{0,10}(?:이|가)\s*없습니다")
+# 가운데에 기관과 자료의 이름이 온다. "해양안전심판원 특별행정심판재결례"처럼 길 수 있다.
+_NO_ITEM_NOTICE = re.compile(r"일치하는\s*[^.]{0,40}(?:이|가)\s*없습니다")
 _HTML_BLOCK = (
     "br",
     "p",

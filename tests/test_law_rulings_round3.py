@@ -119,6 +119,22 @@ def test_missing_number_notice_returns_none(body: bytes) -> None:
     assert _client(transport).ruling("moelCgmExpc", 2) is None
 
 
+@pytest.mark.parametrize(
+    ("target", "name"),
+    [
+        ("moelCgmExpc", "고용노동부 법령해석"),
+        ("molitCgmExpc", "국토교통부 법령해석"),
+        ("ttSpecialDecc", "조세심판원 특별행정심판재결례"),
+        ("kmstSpecialDecc", "해양안전심판원 특별행정심판재결례"),
+    ],
+)
+def test_missing_number_notice_with_the_agency_name_returns_none(target: str, name: str) -> None:
+    """안내에 기관과 자료의 이름이 길게 와도 없는 번호로 읽는다."""
+    notice = {"Law": f"일치하는 {name}이 없습니다.  이름을 확인하여 주십시오."}
+    transport = FakeTransport([_json(notice)])
+    assert _client(transport).ruling(target, 999999999) is None
+
+
 def test_long_texts_drop_html_tags_and_turn_breaks_into_lines() -> None:
     """긴 글 안의 HTML 태그와 줄바꿈 표기를 글로 다듬는다."""
     record = _record(
