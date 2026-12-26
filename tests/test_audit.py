@@ -52,13 +52,14 @@ from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.limits import LimitError
 from automaticrest.outbound import ConnectionDisabledError, Outbound
-from tests.conftest import openfiscal_request
+from tests.conftest import database_request, openfiscal_request
 
 SECRET = bytes(range(32))
 URL = "https://api.worldbank.org/v2/country/KOR/indicator/SP.POP.TOTL?format=json&page=1"
 
 #: 연결마다 (방법, 호스트, 경로, 조건) 말고는 키만 다른 요청을 보내는 호출.
 REQUESTS: dict[str, Callable[[str, Outbound], object]] = {
+    "db": database_request,
     "data.go.kr": lambda key, out: apt_trades(
         "11110", "202401", api_key=key, transport=out, limiter=RateLimiter(0.0)
     ),
@@ -136,6 +137,7 @@ def use_opener(monkeypatch: pytest.MonkeyPatch) -> Callable[[_Opener], _Opener]:
 
     def use(opener: _Opener) -> _Opener:
         monkeypatch.setattr(outbound, "_OPENER", opener)
+        monkeypatch.setattr(outbound, "_LOCAL_OPENER", opener)
         return opener
 
     return use
@@ -606,7 +608,7 @@ def test_the_chain_has_a_fixed_shape() -> None:
 def _content_of(name: str, request: urllib.request.Request) -> bytes:
     connection = CONNECTIONS[name]
     return request_content(
-        "GET",
+        request.get_method(),
         request.host,
         request.selector,
         key_param=connection.key_param,

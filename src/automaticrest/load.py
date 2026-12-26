@@ -1,4 +1,4 @@
-"""적재 — 받은 조각을 저장소에 넣고, 저장한 데이터를 CSV로 내보낸다.
+"""적재 — 받은 조각을 저장소에 넣고, 저장한 데이터를 CSV로 내보내거나 보낼 조각으로 꺼낸다.
 
 저장소는 데이터 폴더의 SQLite 파일 하나다. 어디에 어떻게 저장하는지는 이 모듈만 안다.
 """
@@ -8,7 +8,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections import defaultdict
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -44,6 +44,25 @@ _SCHEMA = (
     "run_id TEXT NOT NULL, piece_no INTEGER NOT NULL, "
     "replaced_by_run_id TEXT NOT NULL, replaced_by_piece_no INTEGER NOT NULL)",
 )
+
+#: 데이터베이스로 보내기 시작할 때 만드는 표. 보내지 않으면 만들지 않는다.
+_SENDING_SCHEMA = (
+    # 보낼 조각과 그 결과. `piece_row`는 `pieces`에 적힌 차례이고, `columns`는 처음 보낼 때의
+    # 열이다. 그 뒤에 표에 열이 늘어도 같은 조각은 같은 모양으로 다시 보낸다.
+    "CREATE TABLE IF NOT EXISTS sendings (run_id TEXT NOT NULL, piece_no INTEGER NOT NULL, "
+    "dataset TEXT NOT NULL, collected_at TEXT NOT NULL, piece_row INTEGER NOT NULL, "
+    "status TEXT NOT NULL, columns TEXT, batch_id TEXT, message TEXT, "
+    "PRIMARY KEY (run_id, piece_no))",
+    "CREATE INDEX IF NOT EXISTS sendings_left ON sendings (dataset, collected_at, piece_row) "
+    "WHERE status IN ('pending', 'waiting')",
+    "CREATE INDEX IF NOT EXISTS sendings_row ON sendings (dataset, piece_row)",
+    "CREATE INDEX IF NOT EXISTS replaced_rows_origin ON replaced_rows (dataset, run_id, piece_no)",
+)
+#: 아직 보내지 않은 조각과, 보냈지만 받는 쪽에서 사람의 확인을 기다리는 조각.
+PENDING = "pending"
+WAITING = "waiting"
+#: 보낼 행이 없어 보내지 않은 조각.
+EMPTY = "empty"
 
 _Cells = dict[str, str | None]
 
@@ -94,6 +113,33 @@ class RunRecord:
     loaded: Loaded
 
 
+@dataclass(frozen=True)
+class SavedPiece:
+    """저장한 조각 하나와, 그 조각이 새로 넣거나 바꾼 행. 언제 다시 꺼내도 내용이 같다."""
+
+    dataset: str
+    run_id: str
+    piece_no: int
+    conditions: dict[str, Any]
+    collected_at: str
+    columns: list[str]
+    rows: list[_Cells]
+
+
+@dataclass(frozen=True)
+class Answer:
+    """보낸 조각 하나에 대한 답."""
+
+    run_id: str
+    piece_no: int
+    status: str
+    batch_id: str | None = None
+    message: str | None = None
+
+
+_Pieces = Generator[SavedPiece, None, None]
+
+
 class DataStore:
     """이 PC의 저장소. 데이터셋마다 표가 하나씩 있다.
 
@@ -115,12 +161,7 @@ class DataStore:
         수집마다 있는 빈 파일을 잠그므로, 프로그램이 갑자기 끝나도 운영체제가 잠금을 푼다. 파일은
         수집을 끝까지 마치면 지운다.
         """
-        path = self._locks / run_id
-        with self._errors("저장소에 쓰지"):
-            path.parent.mkdir(parents=True, exist_ok=True)
-            if not path.exists():
-                path.touch(mode=0o600)
-            lock = lock_file(path, _RUN_LOCK_TIMEOUT)
+        lock = self._lock(run_id, _RUN_LOCK_TIMEOUT)
         if lock is None:
             raise RunInUseError(
                 f"지금 다른 곳에서 돌고 있는 수집입니다: {run_id}. "
@@ -129,7 +170,16 @@ class DataStore:
         with closing(lock):
             yield
         with suppress(OSError):
-            path.unlink()
+            (self._locks / run_id).unlink()
+
+    def _lock(self, name: str, timeout: float) -> sqlite3.Connection | None:
+        """이름마다 있는 빈 파일을 잠근다. 다른 곳에서 잠그고 있으면 `None`이다."""
+        path = self._locks / name
+        with self._errors("저장소에 쓰지"):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            if not path.exists():
+                path.touch(mode=0o600)
+            return lock_file(path, timeout)
 
     def start_run(
         self, dataset: Dataset, run_id: str, conditions: Mapping[str, object], piece_count: int
@@ -237,6 +287,94 @@ class DataStore:
         query = "SELECT piece_no, conditions FROM pieces WHERE run_id = ?"
         with self._errors("저장소를 읽지"), closing(self._connect()) as db:
             return {number: json.loads(text) for number, text in db.execute(query, (run_id,))}
+
+    @contextmanager
+    def sending(self, dataset: Dataset, timeout: float) -> Iterator[bool]:
+        """데이터셋을 보내는 동안 잠가 둔다. 다른 곳에서 보내고 있어 잠그지 못하면 거짓이다."""
+        lock = self._lock(f"sending-{dataset.name}", timeout)
+        if lock is None:
+            yield False
+            return
+        with closing(lock):
+            yield True
+
+    def unsent(self, dataset: Dataset, limit: int, *, careful: bool) -> _Pieces:
+        """아직 보내지 않은 조각을 받은 차례대로 `limit`개까지 꺼낸다.
+
+        보내기를 켜기 전에 모은 조각도 나온다. `careful`이 참이면, 맨 앞의 조각이 확인을 기다리고
+        있거나 아직 하나도 넣지 않은 데이터셋에서 하나만 꺼낸다. 받지 않을 행을 되풀이해 보내지
+        않으려는 것이다.
+        """
+        if not self.path.is_file():
+            return
+        with self._errors("저장소에 쓰지"), self._transaction() as db:
+            columns = _data_columns(db, dataset)
+            _prepare_sending(db, dataset, columns)
+            if careful and _is_unconfirmed(db, dataset):
+                limit = 1
+            pieces = _freeze_columns(db, dataset, columns, limit)
+        with self._errors("저장소를 읽지"), closing(self._connect()) as db:
+            # 읽는 도중에 다른 곳에서 행을 옮기지 못하도록 한 트랜잭션에서 읽는다.
+            db.execute("BEGIN")
+            for run_id, piece_no, collected_at, frozen, conditions in pieces:
+                names = json.loads(frozen)
+                rows = _rows_of_piece(db, dataset, names, (run_id, piece_no)) if names else []
+                given = json.loads(conditions)
+                yield SavedPiece(dataset.name, run_id, piece_no, given, collected_at, names, rows)
+
+    def settle(self, answers: Sequence[Answer]) -> None:
+        """보낸 조각의 답을 적는다."""
+        with self._errors("저장소에 쓰지"), self._transaction() as db:
+            db.executemany(
+                "UPDATE sendings SET status = ?, batch_id = ?, message = ? "
+                "WHERE run_id = ? AND piece_no = ?",
+                [(a.status, a.batch_id, a.message, a.run_id, a.piece_no) for a in answers],
+            )
+
+    def send_again(self, dataset: Dataset) -> None:
+        """이미 보낸 조각도 다시 보내게 한다. 받는 쪽은 같은 조각을 두 번 넣지 않는다."""
+        if not self.path.is_file():
+            return
+        with self._errors("저장소에 쓰지"), self._transaction() as db:
+            if _has_table(db, "sendings"):
+                db.execute(
+                    "UPDATE sendings SET status = ?, batch_id = NULL, message = NULL "
+                    "WHERE dataset = ?",
+                    (PENDING, dataset.name),
+                )
+
+    def sending_counts(self) -> dict[str, dict[str, int]]:
+        """데이터셋마다, 조각이 보내는 일의 어디에 있는지 센다. 이름은 답의 `status`와 같다."""
+        if not self.path.is_file():
+            return {}
+        with self._errors("저장소를 읽지"), closing(self._connect()) as db:
+            status, join = "?", ""
+            if _has_table(db, "sendings"):
+                status = "COALESCE(s.status, ?)"
+                join = "LEFT JOIN sendings s ON s.run_id = p.run_id AND s.piece_no = p.piece_no"
+            query = (
+                f"SELECT r.dataset, {status} AS state, COUNT(*) FROM pieces p "
+                f"JOIN runs r ON r.run_id = p.run_id {join} GROUP BY r.dataset, state "
+                "ORDER BY r.dataset"
+            )
+            counts: dict[str, dict[str, int]] = defaultdict(dict)
+            for name, state, count in db.execute(query, (PENDING,)):
+                counts[name][state] = count
+            return dict(counts)
+
+    def sent_as(self, statuses: Sequence[str], limit: int) -> list[tuple[str, Answer]]:
+        """답이 `statuses` 가운데 하나인 조각을 나중에 받은 것부터 데이터셋 이름과 함께 읽는다."""
+        if not self.path.is_file():
+            return []
+        with self._errors("저장소를 읽지"), closing(self._connect()) as db:
+            if not _has_table(db, "sendings"):
+                return []
+            marks = ", ".join("?" * len(statuses))
+            query = (
+                "SELECT dataset, run_id, piece_no, status, batch_id, message FROM sendings "
+                f"WHERE status IN ({marks}) ORDER BY collected_at DESC, piece_row DESC LIMIT ?"
+            )
+            return [(name, Answer(*rest)) for name, *rest in db.execute(query, (*statuses, limit))]
 
     def _runs(self, having: str, values: tuple[str, ...], limit: int) -> list[RunRecord]:
         """조건에 맞는 수집을 마지막에 시작한 것부터 읽는다."""
@@ -462,6 +600,84 @@ def _keep_old(
         "INSERT INTO replaced_rows VALUES (?, ?, ?, ?, ?, ?)",
         (dataset.name, _json(old), *saved[len(columns) :], *origin),
     )
+
+
+def _prepare_sending(db: sqlite3.Connection, dataset: Dataset, columns: Sequence[str]) -> None:
+    """보내는 데 쓰는 표와 색인을 만들고, 새로 저장한 조각을 보낼 목록에 더한다."""
+    for statement in _SENDING_SCHEMA:
+        db.execute(statement)
+    if columns:
+        index = _name(f"{dataset.name}__origin")
+        db.execute(
+            f"CREATE INDEX IF NOT EXISTS {index} ON {_name(dataset.name)} ({_names(_ORIGIN)})"
+        )
+    # `pieces`의 차례는 늘 커지므로, 목록에 있는 것보다 뒤의 조각만 보면 된다.
+    db.execute(
+        "INSERT INTO sendings (run_id, piece_no, dataset, collected_at, piece_row, status) "
+        "SELECT p.run_id, p.piece_no, r.dataset, p.collected_at, p.rowid, ? "
+        "FROM pieces p JOIN runs r ON r.run_id = p.run_id WHERE r.dataset = ? AND p.rowid > "
+        "(SELECT COALESCE(MAX(piece_row), 0) FROM sendings WHERE dataset = ?)",
+        (PENDING, dataset.name, dataset.name),
+    )
+
+
+#: 보낼 차례대로 고른 조각. 조건은 색인 `sendings_left`와 같아야 한다.
+_LEFT = (
+    "FROM sendings WHERE dataset = ? AND status IN ('pending', 'waiting') "
+    "ORDER BY collected_at, piece_row LIMIT ?"
+)
+
+
+def _is_unconfirmed(db: sqlite3.Connection, dataset: Dataset) -> bool:
+    """받는 쪽이 이 데이터셋의 모양을 아직 확인하지 않았을 수 있는지 본다."""
+    first = db.execute(f"SELECT status {_LEFT}", (dataset.name, 1)).fetchone()
+    if first is not None and first[0] == WAITING:
+        return True
+    query = "SELECT 1 FROM sendings WHERE dataset = ? AND status = 'loaded' LIMIT 1"
+    return db.execute(query, (dataset.name,)).fetchone() is None
+
+
+def _freeze_columns(
+    db: sqlite3.Connection, dataset: Dataset, columns: Sequence[str], limit: int
+) -> list[tuple[Any, ...]]:
+    """앞에서부터 `limit`개의 조각을 고르고, 처음 보내는 조각이면 지금의 열을 적어 둔다."""
+    pieces = db.execute(f"SELECT run_id, piece_no {_LEFT}", (dataset.name, limit)).fetchall()
+    db.executemany(
+        "UPDATE sendings SET columns = ? WHERE run_id = ? AND piece_no = ? AND columns IS NULL",
+        [(json.dumps(columns, ensure_ascii=False), *piece) for piece in pieces],
+    )
+    query = (
+        "SELECT s.run_id, s.piece_no, s.collected_at, s.columns, p.conditions "
+        "FROM sendings s JOIN pieces p ON p.run_id = s.run_id AND p.piece_no = s.piece_no "
+        "WHERE s.run_id = ? AND s.piece_no = ?"
+    )
+    return [db.execute(query, piece).fetchone() for piece in pieces]
+
+
+def _rows_of_piece(
+    db: sqlite3.Connection, dataset: Dataset, columns: Sequence[str], piece: tuple[str, int]
+) -> list[_Cells]:
+    """조각이 넣은 행. 그 뒤에 다른 조각이 바꾼 것도 그 조각이 넣은 값으로 돌려준다."""
+    query = (
+        f"SELECT {_names(columns)} FROM {_name(dataset.name)} "
+        f"WHERE {_ORIGIN[0]} = ? AND {_ORIGIN[1]} = ?"
+    )
+    rows = [dict(zip(columns, row, strict=True)) for row in db.execute(query, piece)]
+    query = "SELECT row FROM replaced_rows WHERE dataset = ? AND run_id = ? AND piece_no = ?"
+    rows += [_only(text, columns) for (text,) in db.execute(query, (dataset.name, *piece))]
+    return rows
+
+
+def _only(text: str, columns: Sequence[str]) -> _Cells:
+    """JSON으로 남긴 옛 행에서 정한 열만 꺼낸다."""
+    row = json.loads(text)
+    return {name: row.get(name) for name in columns}
+
+
+def _has_table(db: sqlite3.Connection, name: str) -> bool:
+    """저장소에 그런 표가 있는지 본다."""
+    query = "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?"
+    return db.execute(query, (name,)).fetchone() is not None
 
 
 def _is_finished(db: sqlite3.Connection, run_id: str, piece_no: int) -> bool:

@@ -102,6 +102,19 @@ class AuditCheck:
 
 
 @dataclass(frozen=True)
+class Anchor:
+    """로그가 어디까지 적혔는지. 마지막 기록의 번호와 해시, 그것을 읽은 시각이다.
+
+    로그와 떨어진 곳에 맡겨 두면, 나중에 로그의 끝이 잘리거나 바뀌었는지 견줘 볼 수 있다.
+    """
+
+    log_id: str
+    seq: int
+    chain: str
+    read_at: str
+
+
+@dataclass(frozen=True)
 class _Mark:
     """마지막 표시 — 로그의 이름, 마지막 번호, 그 기록의 해시."""
 
@@ -197,6 +210,22 @@ class AuditLog:
         return [
             AuditRecord(seq, bytes(body).decode("utf-8", "replace")) for seq, body in rows[::-1]
         ]
+
+    def anchor(self) -> Anchor | None:
+        """로그가 지금 어디까지 적혔는지 읽는다. 아직 기록이 없으면 `None`이다.
+
+        쓰기 잠금 안에서 시각까지 함께 읽으므로, 더 늦게 읽은 것의 번호가 더 작을 수 없다.
+        """
+        with self._errors("읽지"):
+            if not self._path.is_file():
+                return None
+            with closing(self._connect()) as db, _write_lock(db):
+                log_id = _log_id(db)
+                if log_id is None:
+                    return None
+                seq, chain = _last(db)
+                read_at = datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+                return Anchor(log_id, seq, chain.hex(), read_at)
 
     def verify(self) -> AuditCheck:
         """기록이 처음부터 끝까지 이어지고 마지막 표시와 맞는지 검사한다. 기록은 남기지 않는다."""

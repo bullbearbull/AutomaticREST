@@ -44,8 +44,8 @@ CONTACT = "zq7xk2wv9mj4ht@6rp3ny8gs5lu0.ozqxw"
 KEYS = {name: SYMBOL_KEY for name, found in CONNECTIONS.items() if found.key_env is not None}
 KEYS |= {"fred": PLAIN_KEY, "krx": PLAIN_KEY, "law": SHORT_KEY}
 KEYS |= {"sec": CONTACT, "sec_www": CONTACT}
-#: 키는 넣을 수 있지만 모을 데이터셋이 아직 없는 연결.
-WITHOUT_DATASETS = {"openfiscal"}
+#: 키는 넣을 수 있지만 모을 데이터셋이 없는 연결.
+WITHOUT_DATASETS = {"db", "openfiscal"}
 #: 키를 써서 데이터를 모으는 연결.
 COLLECTED = [name for name in KEYS if name not in WITHOUT_DATASETS]
 PIECE = 5
