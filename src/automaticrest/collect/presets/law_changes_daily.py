@@ -12,6 +12,7 @@ import urllib.parse
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from automaticrest.collect.client import (
     MASK,
@@ -257,6 +258,9 @@ def _page_from_body(
     if status != HTTP_OK:
         raise _http_error(mapping, status)
     if payload is None:
+        envelope = _xml_envelope_text(body)
+        if envelope is not None:
+            raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
         raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
     envelope = None if mapping is None else _envelope_text(mapping)
     if envelope is not None:
@@ -271,6 +275,19 @@ def _page_from_body(
         raise ApiError(SERVICE, INVALID_RESPONSE, "응답에 목록 필드가 없습니다.", status=status)
     rows = [_normalise_row(row, fields) for row in raw_rows]
     return rows, page_no, total
+
+
+def _xml_envelope_text(body: bytes) -> str | None:
+    """XML 오류 응답의 `result`·`msg`를 읽는다."""
+    try:
+        root = ElementTree.fromstring(body)
+    except (ElementTree.ParseError, ValueError, LookupError):
+        return None
+    result = root.findtext(".//result")
+    msg = root.findtext(".//msg")
+    if result is None or msg is None:
+        return None
+    return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE_RESPONSE
 
 
 def _find_section(payload: object) -> dict[str, Any] | None:

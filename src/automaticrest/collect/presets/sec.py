@@ -176,7 +176,10 @@ class SecClient:
         code = cik_code(cik)
         number = _accession_code(accession)
         folder = f"/Archives/edgar/data/{int(code)}/{number}"
-        payload = _object(self._get(f"{folder}/index.json", WWW_URL))
+        raw_index = self._get(f"{folder}/index.json", WWW_URL)
+        if raw_index is None:
+            return {}
+        payload = _object(raw_index)
         directory = _object(payload.get("directory"))
         names = [
             item["name"]

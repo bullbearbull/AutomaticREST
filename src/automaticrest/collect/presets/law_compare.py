@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from itertools import zip_longest
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from automaticrest.collect.client import (
     ApiError,
@@ -127,11 +128,27 @@ def _payload(body: bytes, status: int) -> dict[str, Any]:
         message = None if payload is None else _envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
+        message = _xml_envelope_text(body)
+        if message is not None:
+            raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
         raise _invalid(status)
     message = _envelope_text(payload)
     if message is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
     return payload
+
+
+def _xml_envelope_text(body: bytes) -> str | None:
+    """XML 오류 응답의 `result`·`msg`를 읽는다."""
+    try:
+        root = ElementTree.fromstring(body)
+    except (ElementTree.ParseError, ValueError, LookupError):
+        return None
+    result = root.findtext(".//result")
+    msg = root.findtext(".//msg")
+    if result is None or msg is None:
+        return None
+    return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE_RESPONSE
 
 
 def _invalid(status: int = HTTP_OK) -> ApiError:

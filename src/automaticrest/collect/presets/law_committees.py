@@ -299,7 +299,9 @@ def _normalise_record(record: Mapping[str, Any], target: str, status: int) -> di
         ):
             continue
         row[field] = _value(value)
-    if any(field in known for field in FOOTNOTE_FIELDS):
+    if any(field in known for field in FOOTNOTE_FIELDS) or any(
+        field in record for field in FOOTNOTE_FIELDS
+    ):
         row["각주"] = _footnotes(record, status)
     row["출처"] = SOURCE
     return row

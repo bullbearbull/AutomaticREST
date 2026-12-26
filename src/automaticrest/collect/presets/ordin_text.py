@@ -7,6 +7,7 @@ import urllib.parse
 from collections.abc import Iterable, Iterator
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from automaticrest.collect.client import (
     ApiError,
@@ -146,6 +147,19 @@ def _numbers(values: Iterable[str | int]) -> list[str]:
     return list(dict.fromkeys(_number(item) for item in items))
 
 
+def _xml_envelope_text(body: bytes) -> str | None:
+    """XML 오류 응답의 `result`·`msg`를 읽는다."""
+    try:
+        root = ElementTree.fromstring(body)
+    except (ElementTree.ParseError, ValueError, LookupError):
+        return None
+    result = root.findtext(".//result")
+    msg = root.findtext(".//msg")
+    if result is None or msg is None:
+        return None
+    return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE_RESPONSE
+
+
 def _dicts(value: object) -> Iterator[dict[str, Any]]:
     """JSON 객체를 깊이 우선 순서로 모두 찾는다."""
     if isinstance(value, dict):
@@ -164,6 +178,9 @@ def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
         message = None if payload is None else _envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
+        message = _xml_envelope_text(body)
+        if message is not None:
+            raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
         raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
     message = _envelope_text(payload)
     if message is not None:

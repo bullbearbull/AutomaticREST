@@ -175,6 +175,8 @@ class EdinetClient:
         with masked_errors(self._api_key.secret):
             status, body = self._get(f"documents/{number}", {"type": _CSV})
             if status != HTTP_OK or not _looks_like_zip(body):
+                if status == HTTP_OK and _looks_like_pdf(body):
+                    return []
                 payload = decode_json_object(body)
                 if _status_code(payload) == _NOT_FOUND:
                     return []
@@ -331,6 +333,11 @@ def _looks_like_zip(body: bytes) -> bool:
     return body.startswith(b"PK")
 
 
+def _looks_like_pdf(body: bytes) -> bool:
+    """PDF 파일 시그니처(`%PDF`)로 시작하는지 본다."""
+    return body.startswith(b"%PDF")
+
+
 def _csv_files(service: str, body: bytes) -> Iterator[tuple[str, bytes]]:
     """ZIP 안의 CSV마다 (폴더를 뺀 이름, 내용)을 준다. 푼 크기의 합에 상한이 있다."""
     left = MAX_UNZIPPED_BYTES
@@ -374,8 +381,9 @@ def _named_rows(
     service: str, table: list[list[str]], columns: Mapping[str, str], needed: str
 ) -> list[dict[str, str]]:
     """첫 줄을 칸 이름으로 삼아 행을 만든다. 이름을 모르는 칸은 받은 이름 그대로 둔다."""
-    header = [unicodedata.normalize("NFKC", name) for name in table[0]] if table else []
-    if needed not in header or any(len(cells) != len(header) for cells in table):
+    received = table[0] if table else []
+    header = [unicodedata.normalize("NFKC", name) for name in received]
+    if needed not in header or any(len(cells) != len(received) for cells in table):
         raise _invalid(service, "CSV의 칸이 알려진 모양과 다릅니다.")
-    names = [columns.get(name, name) for name in header]
+    names = [columns.get(name, original) for name, original in zip(header, received, strict=True)]
     return [dict(zip(names, cells, strict=True)) for cells in table[1:]]

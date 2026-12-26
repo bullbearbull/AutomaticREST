@@ -9,6 +9,7 @@ import urllib.parse
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from automaticrest.collect.client import (
     MASK,
@@ -178,6 +179,9 @@ def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
     if status != HTTP_OK:
         raise _http_error(payload, status)
     if payload is None:
+        envelope = _xml_envelope_text(body)
+        if envelope is not None:
+            raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
         raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
     envelope = _envelope_text(payload)
     if envelope is not None:
@@ -187,6 +191,19 @@ def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
         message = "응답에서 행정규칙 정보를 찾지 못했습니다."
         raise ApiError(SERVICE, INVALID_RESPONSE, message, status=status)
     return _rows_for_rule(rule, payload, status)
+
+
+def _xml_envelope_text(body: bytes) -> str | None:
+    """XML 오류 응답의 `result`·`msg`를 읽는다."""
+    try:
+        root = ElementTree.fromstring(body)
+    except (ElementTree.ParseError, ValueError, LookupError):
+        return None
+    result = root.findtext(".//result")
+    msg = root.findtext(".//msg")
+    if result is None or msg is None:
+        return None
+    return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE_RESPONSE
 
 
 def _iter_objects(root: object) -> Iterator[Mapping[str, Any]]:

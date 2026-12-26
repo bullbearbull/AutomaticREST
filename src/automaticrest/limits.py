@@ -12,7 +12,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from automaticrest.collect.client import CollectError
-from automaticrest.connections import Limits, get_connection
+from automaticrest.connections import Connection, Limits, get_connection
 from automaticrest.files import write_private
 from automaticrest.settings import config_dir
 
@@ -51,10 +51,19 @@ class RequestLimitReached(CollectError):
     """한도에 닿아 요청을 보내지 않고 멈췄을 때. `retry_at`에 다시 할 수 있는 시각이 있다."""
 
 
+def _limit_connection(name: str) -> Connection:
+    """이 연결의 한도를 쓰는 연결. 다른 연결과 함께 세지 않으면 자기 자신이다."""
+    connection = get_connection(name)
+    if connection.counted_with is None:
+        return connection
+    return get_connection(connection.counted_with)
+
+
 class LimitStore:
     """사용자가 자기 키에 맞게 고친 한도를 설정 폴더에 둔다.
 
-    연결마다 파일이 하나 있고, 고친 단위만 담는다. 고치지 않은 단위는 연결에 정해진 수를 쓴다.
+    연결마다 파일이 하나 있고, 한도를 함께 쓰는 연결은 그 파일을 같이 쓴다. 고친 단위만 담으며,
+    고치지 않은 단위는 연결에 정해진 수를 쓴다.
     """
 
     def __init__(self, folder: Path | None = None) -> None:
@@ -63,7 +72,7 @@ class LimitStore:
 
     def get(self, name: str) -> Limits:
         """지금 쓰는 한도. 고친 단위가 있으면 그 수를 쓴다."""
-        limits = get_connection(name).limits
+        limits = _limit_connection(name).limits
         first: dict[str, int | None] = {unit: getattr(limits, unit) for unit in UNITS}
         now = {**first, **self.changed(name)}
         return Limits(
@@ -107,7 +116,7 @@ class LimitStore:
 
     def _path(self, name: str) -> Path:
         """연결 하나의 한도 파일 경로. 목록에 있는 이름만 받는다."""
-        return self._folder / f"{get_connection(name).name}.json"
+        return self._folder / f"{_limit_connection(name).name}.json"
 
 
 class RequestCounter:
@@ -142,7 +151,9 @@ class RequestCounter:
     def pause(self, scope: str, seconds: float) -> float:
         """서비스가 알려 준 시간만큼 멈추고, 기존 대기보다 짧아지지 않게 종료 시각을 돌려준다."""
         with self._transaction() as db:
-            until = time.time() + min(max(seconds, 0.0), _DAY)
+            now = time.time()
+            _drop_old(db, scope, now)
+            until = now + min(max(seconds, 0.0), _DAY)
             db.execute(
                 "INSERT INTO paused (scope, until) VALUES (?, ?) "
                 "ON CONFLICT(scope) DO UPDATE SET until = MAX(paused.until, excluded.until)",
