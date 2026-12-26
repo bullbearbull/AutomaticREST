@@ -52,6 +52,7 @@ from automaticrest.collect.presets.worldbank import WorldBankClient
 from automaticrest.connections import CONNECTIONS, ConnectionStore
 from automaticrest.limits import LimitError
 from automaticrest.outbound import ConnectionDisabledError, Outbound
+from tests.conftest import openfiscal_request
 
 SECRET = bytes(range(32))
 URL = "https://api.worldbank.org/v2/country/KOR/indicator/SP.POP.TOTL?format=json&page=1"
@@ -82,6 +83,7 @@ REQUESTS: dict[str, Callable[[str, Outbound], object]] = {
     "opendart": lambda key, out: OpenDartClient(
         key, transport=out, limiter=RateLimiter(0.0)
     ).company("00126380"),
+    "openfiscal": openfiscal_request,
     "sec": lambda key, out: SecClient(
         f"{key}@example.com", transport=out, limiter=RateLimiter(0.0)
     ).company("320193"),

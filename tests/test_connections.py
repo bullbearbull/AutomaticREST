@@ -22,6 +22,7 @@ def test_connections_and_their_hosts() -> None:
         "krx": "data-dbg.krx.co.kr",
         "law": "www.law.go.kr",
         "opendart": "opendart.fss.or.kr",
+        "openfiscal": "openapi.openfiscaldata.go.kr",
         "sec": "data.sec.gov",
         "sec_www": "www.sec.gov",
         "twse": "openapi.twse.com.tw",

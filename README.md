@@ -90,6 +90,7 @@ automaticrest collect ecos_key_statistic
 | [KRX](https://openapi.krx.co.kr) | `krx` | 한국거래소 시세와 지수 등 31종 | `AUTOMATICREST_KRX_AUTH_KEY` |
 | [국가법령정보](https://open.law.go.kr) | `law` | 법령, 판례, 행정규칙, 자치법규, 법령해석례 목록, 법령의 현재 전문 | `AUTOMATICREST_LAW_OC` |
 | [OpenDART](https://opendart.fss.or.kr) | `opendart` | 기업 개황, 공시 목록, 재무제표 | `AUTOMATICREST_OPENDART_API_KEY` |
+| [열린재정](https://www.openfiscaldata.go.kr/mo/ko/ds/UOPKODSA01) | `openfiscal` | 아직 없음(키를 넣고 연결을 켜는 것만 됨) | `AUTOMATICREST_OPENFISCAL_API_KEY` |
 | [미국 SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | `sec` | 미국 회사 정보, 공시 목록, 재무제표의 값(XBRL) | `AUTOMATICREST_SEC_CONTACT`([연락처](#sec에-알리는-연락처)) |
 | [미국 SEC 기업 목록](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) | `sec_www` | 종목 기호가 있는 회사의 이름, 종목 기호, 거래소, CIK 번호 | `sec`과 같음 |
 | [대만 증권거래소](https://openapi.twse.com.tw) | `twse` | 대만 상장사 목록, 재무제표, 월 매출, 중대 공시 | 필요 없음 |
@@ -105,6 +106,7 @@ automaticrest collect ecos_key_statistic
 * [KOSIS](https://kosis.kr/serviceInfo/applicationClause.do): 출처를 표시해야 하고, 받은 그대로 제3자에게 유료로 제공할 수 없습니다.
 * [한국은행 ECOS](https://ecos.bok.or.kr) (첫 화면 아래의 통계정보이용지침): 출처를 표시해야 합니다. 한국은행이 아닌 기관이 만든 통계는 상업적으로 쓰려면 그 기관의 승인을 받아야 합니다.
 * [국가법령정보](https://open.law.go.kr/LSO/information/guide.do): 출처를 표시해야 합니다. 요청을 보내는 IP나 도메인을 등록해야 합니다.
+* 열린재정([이용약관](https://www.openfiscaldata.go.kr/mo/ko/cn/UOPKOCNA09), [공공데이터 이용정책](https://www.openfiscaldata.go.kr/mo/ko/cn/UOPKOCNA10)): 상업적으로도 쓸 수 있고, "기획예산처 공공데이터"를 썼다고 표시해야 합니다. 저작권이 다른 곳에 있는 데이터는 그곳의 조건을 따릅니다. 인증키는 다른 사람에게 주거나 함께 쓸 수 없습니다.
 * 공공데이터포털: 데이터마다 이용허락범위가 다릅니다. [기상청 단기예보](https://www.data.go.kr/data/15084084/openapi.do)는 출처를 표시해야 합니다.
 * [일본 EDINET](https://disclosure2dl.edinet-fsa.go.jp/guide/static/disclosure/WZEK0030.html): 상업적으로도 쓸 수 있습니다. 출처(EDINET 사이트의 주소와 PDL1.0)를 표시해야 하고, 고치거나 가공해서 쓰면 그 사실도 적어야 합니다. 짧은 시간에 많이 접속하는 것은 금지합니다.
 * [미국 SEC EDGAR](https://www.sec.gov/privacy): 허락 없이 복제하고 나눠 줄 수 있고, 출처를 SEC로 적어 달라고 합니다.
@@ -149,6 +151,7 @@ automaticrest key set sec
 | `kosis` | 1분 200건 | [개발 가이드](https://kosis.kr/openapi/file/openApi_manual_v1.0.pdf) 1.4.2 |
 | `krx` | 하루 10,000건(한국 시간 0시~24시) | [이용약관](https://openapi.krx.co.kr/contents/OPP/INFO/OPPINFO002.jsp) 제8조 |
 | `opendart` | 1분 1,000건, 하루 20,000건 | [자주 묻는 질문](https://opendart.fss.or.kr/cop/bbs/selectArticleList.do?bbsId=B0000000000000000002) |
+| `openfiscal` | API마다 하루 1,000건 | [월별 국가채무](https://www.openfiscaldata.go.kr/op/ko/sd/UOPKOSDA01) 등 두 API의 명세(일별 요청제한 횟수) |
 | `sec`, `sec_www` | 둘을 합쳐 1초 10건(여러 컴퓨터에서 보내도 합쳐서 셈) | [개발자 안내](https://www.sec.gov/about/developer-resources) |
 | `ecos`, `edinet`, `edinet_dl`, `law`, `twse`, `worldbank` | 알리는 숫자를 찾지 못함 | |
 
@@ -168,7 +171,7 @@ automaticrest limit set worldbank --second 5 --minute none
 automaticrest limit reset data.go.kr
 ```
 
-`--second`, `--minute`, `--hour`, `--day`에 서비스가 알려 준 한도를 그대로 넣습니다. 고친 한도도 90%까지만 씁니다. 준 단위만 바뀌고, `none`을 주면 그 단위로는 세지 않습니다. `data.go.kr`에서 고친 한도는 모든 API에 똑같이 쓰고, 세는 것은 API마다 따로입니다.
+`--second`, `--minute`, `--hour`, `--day`에 서비스가 알려 준 한도를 그대로 넣습니다. 고친 한도도 90%까지만 씁니다. 준 단위만 바뀌고, `none`을 주면 그 단위로는 세지 않습니다. `data.go.kr`과 `openfiscal`에서 고친 한도는 모든 API에 똑같이 쓰고, 세는 것은 API마다 따로입니다.
 
 ## 데이터 모으기
 

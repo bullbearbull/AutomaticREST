@@ -53,6 +53,7 @@ SECRET_PARAM_NAMES = (
     "api_key",
     "apiKey",
     "Subscription-Key",
+    "Key",
 )
 
 _ValueT = TypeVar("_ValueT")
