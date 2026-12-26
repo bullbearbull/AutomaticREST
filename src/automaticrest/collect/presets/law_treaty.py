@@ -145,6 +145,15 @@ def _row_from_body(body: bytes, status: int) -> dict[str, Any]:
     return row
 
 
+def _has_field_object(value: Any) -> bool:
+    """값이나 목록 안에 조약 필드를 가진 객체가 있는지 본다."""
+    if isinstance(value, dict):
+        return any(name in value for name in FIELD_NAMES)
+    if isinstance(value, list):
+        return any(_has_field_object(item) for item in value)
+    return False
+
+
 def _objects(payload: Mapping[str, Any], status: int) -> tuple[dict[str, Any], bool]:
     """조약 필드를 가진 객체들을 찾아 필드를 모으고 충돌을 검사한다.
 
@@ -160,7 +169,7 @@ def _objects(payload: Mapping[str, Any], status: int) -> tuple[dict[str, Any], b
             if any(name in node for name in FIELD_NAMES):
                 found = True
                 for raw_name, raw_value in node.items():
-                    if isinstance(raw_value, dict) and any(n in raw_value for n in FIELD_NAMES):
+                    if _has_field_object(raw_value):
                         continue
                     name = str(raw_name)
                     # 추가정보의 빈 칸은 글자 "null"로 온다.

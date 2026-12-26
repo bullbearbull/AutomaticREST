@@ -122,7 +122,11 @@ class OpenDartClient:
                 rows = _parse_corp_codes(_zip_xml(body, max_bytes=max_bytes))
                 return mask_secret_in_rows(rows, self._api_key.secret)
             payload = _decode_error_payload(body)
-            if payload is not None and _text(payload.get("status")) == STATUS_NO_DATA:
+            if (
+                status == HTTP_OK
+                and payload is not None
+                and _text(payload.get("status")) == STATUS_NO_DATA
+            ):
                 return []
             raise _error_from_body(body, status)
 
@@ -404,10 +408,12 @@ def _error_from_body(body: bytes, http_status: int) -> ApiError:
 
 
 def _rows(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """응답의 `list`를 행 목록으로 꺼낸다. 데이터 없음(013)은 빈 목록."""
+    """응답의 `list`를 행 목록으로 꺼낸다. 객체 하나도 행 하나로 받는다."""
     if _text(payload.get("status")) == STATUS_NO_DATA:
         return []
     raw = payload.get("list")
+    if isinstance(raw, dict):
+        raw = [raw]
     if not isinstance(raw, list):
         return []
     return [

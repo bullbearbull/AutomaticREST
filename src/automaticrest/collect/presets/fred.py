@@ -225,9 +225,9 @@ def collect_fred(
 
 def _row_with_series_id(name: str, row: dict[str, Any]) -> dict[str, Any]:
     """행에 이미 `series_id` 칸이 있어도 요청한 ID가 그 칸의 값이 되게 한다(자리는 그대로)."""
-    merged = {SERIES_ID_COLUMN: name, **row}
-    merged[SERIES_ID_COLUMN] = name
-    return merged
+    if SERIES_ID_COLUMN in row:
+        return {**row, SERIES_ID_COLUMN: name}
+    return {SERIES_ID_COLUMN: name, **row}
 
 
 def collect_fred_search(
@@ -339,7 +339,14 @@ def _check_max_rows(value: object) -> int | None:
 
 def _series_id_list(series_ids: str | Iterable[str]) -> list[str]:
     """저장 함수의 `series_ids`를 모두 검사해 순서를 지킨 목록으로 바꾼다."""
-    items = [series_ids] if isinstance(series_ids, str) else list(series_ids)
+    if isinstance(series_ids, str):
+        items: list[object] = [series_ids]
+    elif isinstance(series_ids, (bytes, bytearray, Mapping)) or not isinstance(
+        series_ids, Iterable
+    ):
+        raise ValueError("시계열 ID는 문자열 또는 문자열 목록이어야 합니다.")
+    else:
+        items = list(series_ids)
     names = _unique([_check_series_id(item) for item in items])
     if not names:
         raise ValueError("시계열 ID 목록이 비어 있습니다.")

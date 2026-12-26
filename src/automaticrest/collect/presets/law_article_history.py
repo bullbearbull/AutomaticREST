@@ -205,14 +205,15 @@ def collect_article_history(
     if isinstance(articles, (str, bytes)):
         raise ValueError("(법령 ID, 조문) 목록이어야 합니다.")
     requests: list[tuple[int | str, int | str]] = []
-    seen: set[tuple[str, str]] = set()
+    seen: set[tuple[int, str]] = set()
     for pair in articles:
         if not isinstance(pair, (tuple, list)) or len(pair) != 2:
             raise ValueError("(법령 ID, 조문) 쌍이어야 합니다.")
         law_id, article = pair
         identifier = _law_id(law_id)
         jo = _article_code(article, 0)
-        key = (identifier, jo)
+        # "001971"과 1971은 같은 법령이므로 한 번만 요청한다. 요청하는 글자는 받은 그대로다.
+        key = (int(identifier), jo)
         if key not in seen:
             seen.add(key)
             requests.append((law_id, article))

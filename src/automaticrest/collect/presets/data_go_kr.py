@@ -340,9 +340,21 @@ def _xml_items(body: ElementTree.Element | None) -> list[dict[str, Any]]:
     items = body.find("items")
     if items is None:
         return []
-    return [
-        {child.tag: (child.text or "").strip() for child in node} for node in items.findall("item")
-    ]
+    return [_xml_row(node) for node in items.findall("item")]
+
+
+def _xml_row(node: ElementTree.Element) -> dict[str, Any]:
+    """항목 하나를 읽고 같은 이름의 태그는 순서대로 목록으로 남긴다."""
+    row: dict[str, Any] = {}
+    for child in node:
+        text = (child.text or "").strip()
+        if child.tag not in row:
+            row[child.tag] = text
+        elif isinstance(row[child.tag], list):
+            row[child.tag].append(text)
+        else:
+            row[child.tag] = [row[child.tag], text]
+    return row
 
 
 def _dict_rows(values: list[Any]) -> list[dict[str, Any]]:

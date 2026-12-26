@@ -32,6 +32,7 @@ from automaticrest.collect.presets.law_go_kr import (
     _int_field,
     _Page,
     _positive,
+    _xml_envelope_text,
 )
 
 FIELDS = (
@@ -76,7 +77,7 @@ class LawTableClient(LawClient):
             "display": "100",
         }
         if kind is not None:
-            if isinstance(kind, bool) or kind not in (1, 2, 3, 4, 5):
+            if isinstance(kind, bool) or not isinstance(kind, int) or kind not in (1, 2, 3, 4, 5):
                 raise ValueError("종류는 1부터 5까지의 정수여야 합니다.")
             params["knd"] = str(kind)
         limit = None if max_rows is None else _positive(max_rows, "max_rows")
@@ -243,6 +244,9 @@ def _payload(body: bytes, status: int) -> dict[str, Any]:
         message = None if payload is None else _envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
+        envelope = _xml_envelope_text(body)
+        if envelope is not None:
+            raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
         raise _invalid()
     message = _envelope_text(payload)
     if message is not None:

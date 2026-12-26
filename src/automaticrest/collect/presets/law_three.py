@@ -221,7 +221,7 @@ def _row(
         row[f"법률{name}"] = _cell(law.get(name))
     row["하위구분"] = kind
     if lower is not None:
-        row["하위법령명"] = _cell(lower.get("하위법령명", lower.get("법령명", "")))
+        row["하위법령명"] = _cell(lower.get("하위법령명") or lower.get("법령명", ""))
         for name in ARTICLE_FIELDS:
             row[f"하위{name}"] = _cell(lower.get(name))
     if parent is not None:

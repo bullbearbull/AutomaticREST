@@ -296,9 +296,11 @@ def _status_code(payload: Mapping[str, Any] | None) -> int | None:
     """응답 안의 상태 코드. EDINET은 오류도 HTTP 200으로 보내고 코드를 본문에 적는다."""
     if payload is None:
         return None
-    # 키나 한도의 오류는 모양이 다르다.
+    # 키나 한도의 오류는 모양이 다르다. 대소문자가 다른 statusCode도 함께 읽는다.
     if "StatusCode" in payload:
         return read_int(payload["StatusCode"])
+    if "statusCode" in payload:
+        return read_int(payload["statusCode"])
     metadata = payload.get("metadata")
     return read_int(metadata.get("status")) if isinstance(metadata, dict) else None
 
@@ -350,7 +352,7 @@ def _csv_files(service: str, body: bytes) -> Iterator[tuple[str, bytes]]:
                 with archive.open(name) as handle:
                     content = read_limited(handle, left)
                 left -= len(content)
-                yield name.rsplit("/", 1)[-1], content
+                yield name.replace("\\", "/").rsplit("/", 1)[-1], content
     except (zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError):
         raise _invalid(service, "ZIP을 열 수 없습니다.") from None
 
