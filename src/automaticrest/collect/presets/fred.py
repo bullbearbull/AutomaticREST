@@ -347,12 +347,13 @@ def _series_id_list(series_ids: str | Iterable[str]) -> list[str]:
 
 
 def _unique(names: list[str]) -> list[str]:
-    """같은 ID가 두 번 나오면 처음 것만 남긴다."""
+    """대소문자를 무시하고 같은 ID가 두 번 나오면 처음 것만 남긴다."""
     seen: set[str] = set()
     unique: list[str] = []
     for name in names:
-        if name not in seen:
-            seen.add(name)
+        key = name.casefold()
+        if key not in seen:
+            seen.add(key)
             unique.append(name)
     return unique
 

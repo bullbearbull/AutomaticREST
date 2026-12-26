@@ -170,7 +170,7 @@ def _number(value: object) -> str:
     )
     if re.fullmatch(r"[0-9]+", token, re.ASCII) is None:
         raise ValueError("결정 번호가 올바르지 않습니다.")
-    return token
+    return token.lstrip("0") or "0"
 
 
 def _date(value: str) -> str:

@@ -7,6 +7,7 @@ import json
 import os
 import re
 import tempfile
+import threading
 import time
 import traceback
 import urllib.parse
@@ -484,16 +485,18 @@ class RateLimiter:
         self._clock = clock
         self._sleep = sleep
         self._last: float | None = None
+        self._lock = threading.Lock()
 
     def wait(self) -> None:
         """다음 요청을 보내기 전에 필요한 만큼 기다린다."""
-        now = self._clock()
-        if self._last is not None:
-            remaining = self._min_interval - (now - self._last)
-            if remaining > 0:
-                self._sleep(remaining)
-                now = self._clock()
-        self._last = now
+        with self._lock:
+            now = self._clock()
+            if self._last is not None:
+                remaining = self._min_interval - (now - self._last)
+                if remaining > 0:
+                    self._sleep(remaining)
+                    now = self._clock()
+            self._last = now
 
 
 def write_rows_csv(
