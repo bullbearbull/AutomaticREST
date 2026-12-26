@@ -91,7 +91,7 @@ def test_ftc_cleans_decision_and_details_html() -> None:
     client = FtcClient(
         KEY, transport=FakeTransport(_json({"x": decision})), limiter=RateLimiter(0.0)
     )
-    assert client.decision(123)["이유"] == "답변 본문"
+    assert client.decision(123)["이유"] == '답변 <img id="1"></img>본문'
     rows = client.details(123)
     assert [(row["이름"], row["내용"]) for row in rows] == [
         ("가", "내용 가"),

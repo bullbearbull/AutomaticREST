@@ -147,7 +147,7 @@ def test_long_texts_drop_html_tags_and_turn_breaks_into_lines() -> None:
     row = _client(transport).ruling("moelCgmExpc", 81823)
     assert row is not None
     assert row["질의요지"] == "첫 줄\n둘째 줄 끝"
-    assert row["회답"] == "답변 본문"
+    assert row["회답"] == '답변 <img id="1"></img>본문'
     assert row["이유"] == "근거 <개정 2020.1.1.> 보존"
 
 

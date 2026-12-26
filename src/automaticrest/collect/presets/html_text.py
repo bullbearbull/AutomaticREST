@@ -6,8 +6,9 @@ import html
 import re
 from typing import Any
 
+#: 그림(`img`)은 넣지 않는다. 계산식이나 기호가 그림으로만 올 때가 있어, 지우면 빠진 줄도 모른다.
 _BLOCK = r"br|p|div|li|tr|table|tbody|thead|tfoot|ul|ol|h[1-6]|hr|blockquote"
-_INLINE = r"img|span|a|b|i|u|em|strong|font|sup|sub|td|th|pre|code|small|center"
+_INLINE = r"span|a|b|i|u|em|strong|font|sup|sub|td|th|pre|code|small|center"
 _BLOCK_TAG = re.compile(rf"</?(?:{_BLOCK})\b[^>]*>", re.IGNORECASE)
 _TAG = re.compile(rf"</?(?:{_BLOCK}|{_INLINE})\b[^>]*>", re.IGNORECASE)
 _CELL_END = re.compile(r"</\s*t[dh]\s*>", re.IGNORECASE)
@@ -15,7 +16,7 @@ _ENTITY = re.compile(r"&(?:#\d+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);")
 
 
 def clean_text(value: str) -> str:
-    """알려진 HTML 태그와 줄바꿈 표기만 다듬는다. 표기가 없으면 그대로 돌려준다."""
+    """알려진 HTML 태그와 줄바꿈 표기만 다듬는다. 그림 태그와, 표기가 없는 글은 그대로 둔다."""
     if not (_TAG.search(value) or _ENTITY.search(value)):
         return value
     text = _BLOCK_TAG.sub("\n", value)

@@ -97,6 +97,26 @@ def test_law_text_drops_html_tags_and_turns_breaks_into_lines() -> None:
     assert rows[1]["내용"] == "부칙 <제12345호>\n이 법은 시행한다."
 
 
+def test_law_text_keeps_pictures_that_stand_for_formulas_and_signs() -> None:
+    """그림으로만 온 계산식과 기호는 지우지 않고 받은 그대로 둔다."""
+    link = "https://example.test/flDownload.do?flSeq="
+    formula = f'다음의 계산식에 따른다.<img src="{link}1"  alt="img1" >\n</img>'
+    sign = f'5. <img src="{link}2"  alt="img2" ></img>표를 하지 아니하고 문자를 기입한 것'
+    payload = {
+        "법령": {
+            "기본정보": {"법령ID": "001234", "법령명_한글": "가상법"},
+            "조문": {
+                "조문단위": [
+                    {"조문번호": "1", "조문여부": "조문", "조문내용": formula},
+                    {"조문번호": "2", "조문여부": "조문", "조문내용": sign},
+                ]
+            },
+        }
+    }
+    rows = _law_client(FakeTransport([_json(payload)])).text("001234")
+    assert [row["내용"] for row in rows] == [formula, sign]
+
+
 def test_prec_text_drops_html_tags_and_turns_breaks_into_lines() -> None:
     """판례 글 안의 HTML 태그와 줄바꿈 표기를 글로 다듬는다."""
     payload = {
@@ -111,7 +131,7 @@ def test_prec_text_drops_html_tags_and_turns_breaks_into_lines() -> None:
     }
     row = _prec_client(FakeTransport([_json(payload)])).text("123456")
     assert row["판시사항"] == "첫 줄\n둘째 줄 끝"
-    assert row["판결요지"] == "요지 본문"
+    assert row["판결요지"] == '요지 <img id="1"></img>본문'
     assert row["참조조문"] == "가상법 <개정 2024.1.1.>"
     assert row["판례내용"] == "본문"
 

@@ -71,8 +71,8 @@ _HTML_BLOCK = (
     "hr",
     "blockquote",
 )
+#: 그림(`img`)은 `html_text.py`처럼 지우지 않고 그대로 둔다.
 _HTML_INLINE = (
-    "img",
     "span",
     "a",
     "b",
