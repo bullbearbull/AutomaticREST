@@ -19,6 +19,8 @@ BASE_TIMES = ("0200", "0500", "0800", "1100", "1400", "1700", "2000", "2300")
 
 _DATE_PATTERN = re.compile(r"\d{8}", re.ASCII)
 _GRID_PATTERN = re.compile(r"\d+", re.ASCII)
+#: 단기예보 격자의 가로·세로 칸 수. 좌표는 1부터 이 값까지다.
+_GRID_LIMIT = {"nx": 149, "ny": 253}
 
 
 def village_forecast(
@@ -73,9 +75,9 @@ def _fetch(
     return client.get_items(SERVICE_PATH, params, data_type=DATA_TYPE)
 
 
-def _check_base_date(value: str) -> str:
+def _check_base_date(value: object) -> str:
     """발표일자가 `YYYYMMDD` 8자리 숫자이자 달력에 있는 날짜인지 확인한다."""
-    date = value.strip()
+    date = value.strip() if isinstance(value, str) else ""
     if _DATE_PATTERN.fullmatch(date) is None:
         raise ValueError("base_date는 YYYYMMDD 8자리 숫자여야 합니다.")
     try:
@@ -85,23 +87,25 @@ def _check_base_date(value: str) -> str:
     return date
 
 
-def _check_base_time(value: str) -> str:
+def _check_base_time(value: object) -> str:
     """발표시각이 문서의 여덟 시각 가운데 하나인지 확인한다."""
-    time = value.strip()
+    time = value.strip() if isinstance(value, str) else ""
     if time not in BASE_TIMES:
         raise ValueError(f"base_time은 {', '.join(BASE_TIMES)} 중 하나여야 합니다.")
     return time
 
 
 def _grid_value(value: int | str, name: str) -> int:
-    """격자 좌표를 0 이상의 정수로 바꾼다. 정수가 아니거나 음수면 `ValueError`."""
+    """격자 좌표를 격자 안의 정수로 바꾼다. 범위 밖이면 `ValueError`."""
+    limit = _GRID_LIMIT[name]
     if isinstance(value, bool):
         raise ValueError(f"{name}는 정수여야 합니다.")
     if isinstance(value, int):
-        if value < 0:
-            raise ValueError(f"{name}는 0 이상의 정수여야 합니다.")
-        return value
-    text = value.strip()
-    if _GRID_PATTERN.fullmatch(text) is None:
+        number = value
+    elif isinstance(value, str) and _GRID_PATTERN.fullmatch(value.strip()) is not None:
+        number = int(value.strip())
+    else:
         raise ValueError(f"{name}는 정수여야 합니다.")
-    return int(text)
+    if not 1 <= number <= limit:
+        raise ValueError(f"{name}는 1부터 {limit} 사이 정수여야 합니다.")
+    return number

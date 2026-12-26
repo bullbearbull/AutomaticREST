@@ -15,6 +15,7 @@ from automaticrest.collect.client import (
     masked_errors,
     write_rows_csv,
 )
+from automaticrest.collect.presets.html_text import clean_value
 from automaticrest.collect.presets.law_go_kr import (
     _UNREADABLE_RESPONSE,
     ACCESS_DENIED,
@@ -155,12 +156,15 @@ def _invalid() -> ApiError:
 
 
 def _row(decision: dict[str, Any], fields: tuple[str, ...], target: str) -> dict[str, Any]:
-    row = {name: decision.get(name) if decision.get(name) is not None else "" for name in fields}
+    row = {
+        name: clean_value(decision.get(name) if decision.get(name) is not None else "")
+        for name in fields
+    }
     main = ("회답",) if target == "expc" else ("주문", "이유")
     row["본문상태"] = "있음" if any(_has_text(row.get(name)) for name in main) else "없음"
     for name, value in decision.items():
         if name not in row:
-            row[name] = value if value is not None else ""
+            row[name] = clean_value(value if value is not None else "")
     row["출처"] = SOURCE
     return row
 

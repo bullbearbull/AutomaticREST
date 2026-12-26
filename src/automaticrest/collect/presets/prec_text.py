@@ -3,22 +3,26 @@
 from __future__ import annotations
 
 import urllib.parse
-from collections.abc import Iterable
+import xml.etree.ElementTree as ElementTree
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
 from automaticrest.collect.client import (
     MASK,
     ApiError,
+    DtdDeclarationError,
     RateLimiter,
     Transport,
     decode_json,
     mask_secret_in_rows,
     masked_errors,
+    reject_dtd_declarations,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
 )
+from automaticrest.collect.presets.html_text import clean_text
 from automaticrest.collect.presets.law_go_kr import (
     ACCESS_DENIED,
     BASE_URL,
@@ -36,6 +40,7 @@ from automaticrest.collect.presets.law_go_kr import (
 TARGET = "prec"
 SERVICE_PATH = "/lawService.do"
 SOURCE = "법제처 국가법령정보센터"
+_DENIED = "인증에 실패했습니다."
 #: 본문을 JSON으로 주지 않는 판례(국세청 판례 등)와 없는 번호에 오는 안내 글. 둘은 구분되지 않는다.
 _NO_TEXT_KEY = "Law"
 _NO_TEXT = "일치하는 판례가 없습니다"
@@ -129,10 +134,57 @@ def _find_decision(payload: object) -> dict[str, Any] | None:
     return best
 
 
-def _has_no_text(payload: object) -> bool:
+def _has_no_text(body: bytes, payload: object) -> bool:
     """본문 대신 안내 글만 온 응답인지 본다."""
-    text = payload.get(_NO_TEXT_KEY) if isinstance(payload, dict) else None
-    return isinstance(text, str) and _NO_TEXT in text
+    if isinstance(payload, dict):
+        text = payload.get(_NO_TEXT_KEY)
+        return isinstance(text, str) and _NO_TEXT in text
+    root = _xml_root(body)
+    if root is None or root.tag != _NO_TEXT_KEY or len(root) != 0:
+        return False
+    return _NO_TEXT in (root.text or "")
+
+
+def _response_envelope(body: bytes, payload: object) -> str | None:
+    """HTTP 200 인증 오류 응답이면 안내 글을 돌려주고, 아니면 `None`."""
+    if isinstance(payload, dict):
+        envelope = _envelope_text(payload)
+        if envelope is not None:
+            return envelope
+        nested = payload.get("Response")
+        return _envelope_text(nested) if isinstance(nested, Mapping) else None
+    if _error_page(body):
+        return _DENIED
+    root = _xml_root(body)
+    if root is None or root.tag != "Response":
+        return None
+    result = root.findtext("result")
+    msg = root.findtext("msg")
+    if not isinstance(result, str) or not isinstance(msg, str):
+        return None
+    return " ".join(part for part in (result.strip(), msg.strip()) if part) or _DENIED
+
+
+def _xml_root(body: bytes) -> ElementTree.Element | None:
+    """본문이 XML 문서면 뿌리 요소를 돌려준다."""
+    text = body.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if not text.startswith(b"<"):
+        return None
+    try:
+        reject_dtd_declarations(text)
+        return ElementTree.fromstring(text)
+    except (DtdDeclarationError, ElementTree.ParseError):
+        return None
+
+
+def _error_page(body: bytes) -> bool:
+    """응답이 브라우저용 오류 문서인지 본다."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
+    if text.startswith("<!doctype html"):
+        return True
+    return text.startswith(("<html>", "<html ")) and any(
+        marker in text for marker in ("<head", "<body", "error500")
+    )
 
 
 def _row_from_body(body: bytes, status: int, prec_id: str) -> dict[str, Any]:
@@ -140,17 +192,23 @@ def _row_from_body(body: bytes, status: int, prec_id: str) -> dict[str, Any]:
     payload = decode_json(body)
     if status != HTTP_OK:
         raise ApiError(SERVICE, str(status), "요청에 실패했습니다.", status=status)
-    if isinstance(payload, dict) and _envelope_text(payload) is not None:
-        raise ApiError(SERVICE, ACCESS_DENIED, "인증에 실패했습니다.", status=status)
-    if not isinstance(payload, (dict, list)):
+    if _response_envelope(body, payload) is not None:
+        raise ApiError(SERVICE, ACCESS_DENIED, _DENIED, status=status)
+    if not isinstance(payload, (dict, list)) and not _has_no_text(body, payload):
         raise ApiError(SERVICE, INVALID_RESPONSE, "응답을 해석하지 못했습니다.", status=status)
     decision = _find_decision(payload)
-    if decision is None and _has_no_text(payload):
+    if decision is None and _has_no_text(body, payload):
         decision = {"판례정보일련번호": prec_id}
     if decision is None:
         raise ApiError(SERVICE, INVALID_RESPONSE, "응답에 판례 정보가 없습니다.", status=status)
     result: dict[str, Any] = dict.fromkeys(FIELDS, "")
-    result.update({name: "" if value is None else value for name, value in decision.items()})
+    for name, value in decision.items():
+        if value is None:
+            result[name] = ""
+        elif isinstance(value, str):
+            result[name] = clean_text(value)
+        else:
+            result[name] = value
     content = result["판례내용"]
     if not isinstance(content, str):
         raise ApiError(SERVICE, INVALID_RESPONSE, "판례 본문이 문자열이 아닙니다.", status=status)

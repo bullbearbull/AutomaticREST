@@ -59,6 +59,8 @@ BASIC_FIELDS = (
 )
 CHILDREN_FIELD = "상하위법"
 BASIC_FIELD = "기본정보"
+#: 위아래 관계가 아닌 법령이 드는 칸. 아래 법령으로 잇지 않고 값을 그대로 둔다.
+RELATED_FIELD = "관련법령"
 RESERVED_FIELDS = frozenset(
     {
         "기준_법령일련번호",
@@ -185,6 +187,7 @@ def _rows_from_body(body: bytes, status: int, mst: str) -> list[dict[str, Any]]:
                 status=status,
             )
         basic = _basic_info(law)
+        children, branch_fields = _child_branches(law)
         row: dict[str, Any] = {
             "기준_법령일련번호": mst,
             "순서": len(rows) + 1,
@@ -195,20 +198,44 @@ def _rows_from_body(body: bytes, status: int, mst: str) -> list[dict[str, Any]]:
         for field in BASIC_FIELDS:
             row[field] = _value(basic.get(field))
         for field, value in basic.items():
-            if field not in BASIC_FIELDS and field not in RESERVED_FIELDS:
-                row[field] = _value(value)
+            if field in branch_fields or field in BASIC_FIELDS or field in RESERVED_FIELDS:
+                continue
+            row[field] = _value(value)
         for field, value in law.items():
-            if field not in BASIC_FIELDS and field not in RESERVED_FIELDS:
-                row[field] = _value(value)
+            if field in branch_fields or field in BASIC_FIELDS or field in RESERVED_FIELDS:
+                continue
+            row[field] = _value(value)
         row["출처"] = SOURCE
         rows.append(row)
-        children = law.get(CHILDREN_FIELD)
-        if children is not None:
-            for child_group, child in _iter_children(children):
-                visit(child, depth + 1, basic.get("법령일련번호"), child_group)
+        for child_group, child in children:
+            visit(child, depth + 1, basic.get("법령일련번호"), child_group)
 
     visit(root, 1, "", "")
     return rows
+
+
+def _child_branches(
+    law: Mapping[str, Any],
+) -> tuple[list[tuple[str, dict[str, Any]]], frozenset[str]]:
+    """법령 객체에서 하위 법령이 든 갈래와 그 필드 이름을 꺼낸다.
+
+    아래 법령은 `상하위법` 아래에만 있지 않고 법령 객체 자신의 `시행령`·`시행규칙` 같은
+    필드에 붙어 오기도 한다. 키 이름에 기대지 않고 법령 객체가 든 필드를 모두 잇는다.
+    """
+    children: list[tuple[str, dict[str, Any]]] = []
+    branch_fields: set[str] = set()
+    inside = law.get(CHILDREN_FIELD)
+    if inside is not None:
+        children.extend(_iter_children(inside))
+    for field, value in law.items():
+        if field in RESERVED_FIELDS or field in BASIC_FIELDS or field == RELATED_FIELD:
+            continue
+        found = _iter_children(value)
+        if not found:
+            continue
+        branch_fields.add(field)
+        children.extend((child_group or str(field), child) for child_group, child in found)
+    return children, frozenset(branch_fields)
 
 
 def _find_law(payload: object) -> dict[str, Any] | None:
@@ -279,5 +306,11 @@ def _has_basic_info(node: Mapping[str, Any]) -> bool:
 
 
 def _value(value: Any) -> Any:
-    """없거나 null인 필드만 빈 문자열로 바꾼다."""
-    return "" if value is None else value
+    """없거나 null인 필드는 빈 문자열로, `content`를 가진 값 객체는 그 글자로 바꾼다."""
+    if value is None:
+        return ""
+    if isinstance(value, Mapping):
+        content = value.get("content")
+        if isinstance(content, str):
+            return content
+    return value

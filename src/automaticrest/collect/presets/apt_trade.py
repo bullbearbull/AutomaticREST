@@ -61,18 +61,18 @@ def _fetch_month(client: DataGoKrClient, lawd_cd: str, deal_ymd: str) -> list[di
     return client.get_items(SERVICE_PATH, params)
 
 
-def _check_lawd_cd(value: str) -> str:
+def _check_lawd_cd(value: object) -> str:
     """법정동코드 앞 5자리(숫자)인지 확인하고 다듬은 값을 돌려준다."""
-    code = value.strip()
+    code = value.strip() if isinstance(value, str) else ""
     if _LAWD_CD_PATTERN.fullmatch(code) is None:
         raise ValueError("LAWD_CD는 숫자 5자리여야 합니다.")
     return code
 
 
-def _check_deal_ymd(value: str) -> str:
-    """계약년월이 `YYYYMM` 6자리이고 월이 01~12인지 확인한다."""
-    ymd = value.strip()
+def _check_deal_ymd(value: object) -> str:
+    """계약년월이 `YYYYMM` 6자리이고 연도가 1 이상, 월이 01~12인지 확인한다."""
+    ymd = value.strip() if isinstance(value, str) else ""
     match = _DEAL_YMD_PATTERN.fullmatch(ymd)
-    if match is None or not 1 <= int(match.group(2)) <= 12:
+    if match is None or int(match.group(1)) < 1 or not 1 <= int(match.group(2)) <= 12:
         raise ValueError("DEAL_YMD는 YYYYMM 6자리이고 월이 01~12여야 합니다.")
     return ymd
