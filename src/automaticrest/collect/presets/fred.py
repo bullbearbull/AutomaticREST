@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import datetime
 import re
-import sys
 import urllib.parse
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -60,8 +59,6 @@ ERROR_MESSAGE = "error_message"
 OBSERVATIONS_LIMIT = 100000
 #: 문서상 `series/search`의 한 쪽 상한.
 SEARCH_LIMIT = 1000
-#: `series/search`가 검색 결과로 열어 주는 최대 행 수.
-SEARCH_RESULT_LIMIT = 5000
 HTTP_OK = 200
 LIMIT_STATUS = 429
 #: 응답을 해석할 수 없거나 정해진 모양이 아닐 때의 오류 코드.
@@ -177,14 +174,14 @@ class FredClient:
         return _pages(fetch, None)
 
     def search(self, text: str, *, max_rows: int | None = None) -> list[dict[str, Any]]:
-        """`text`로 찾은 시계열을 모아 돌려준다(최대 `max_rows`행, 서비스가 열어 준 쪽까지)."""
+        """`text`로 찾은 시계열을 모아 돌려준다(최대 `max_rows`행)."""
         words = _check_text(text)
         limit = _check_max_rows(max_rows)
 
         def fetch(offset: int) -> _Page:
             return self._fetch(_search_url(self._api_key, words, offset), SERIESS_KEY)
 
-        return _pages(fetch, limit, max_offset=SEARCH_RESULT_LIMIT - SEARCH_LIMIT)
+        return _pages(fetch, limit)
 
     def _fetch(self, url: str, row_key: str) -> _Page:
         """한 쪽을 요청하고, 오류의 글과 받은 행에서 키 값을 가린다."""
@@ -404,16 +401,11 @@ def _add_if_present(params: dict[str, str], name: str, value: str | None) -> Non
         params[name] = value
 
 
-def _pages(
-    fetch: Callable[[int], _Page],
-    max_rows: int | None,
-    max_offset: int | None = None,
-) -> list[dict[str, Any]]:
+def _pages(fetch: Callable[[int], _Page], max_rows: int | None) -> list[dict[str, Any]]:
     """`offset` 0부터 쪽을 받아 이어 붙이고, 다 받거나 `max_rows`에 닿으면 멈춘다.
 
     받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 행이 있는 쪽의 `offset`이
-    요청한 값과 다르면 `ApiError`를 낸다. 다음 쪽의 `offset`이 `max_offset`을 넘으면
-    거기서 멈춘다.
+    요청한 값과 다르면 `ApiError`를 낸다.
     """
     rows: list[dict[str, Any]] = []
     offset = 0
@@ -428,13 +420,6 @@ def _pages(
             return rows
         next_offset = offset + len(page.rows)
         if page.count is None or next_offset >= page.count:
-            return rows
-        if max_offset is not None and next_offset > max_offset:
-            # 결과가 잘린 것을 모르고 지나가지 않게 알린다.
-            print(
-                f"검색 결과 {page.count}건 가운데 서비스가 열어 주는 {len(rows)}건만 받았습니다.",
-                file=sys.stderr,
-            )
             return rows
         check_page_limit(SERVICE, page_no + 1)
         offset = next_offset
