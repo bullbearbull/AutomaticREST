@@ -15,6 +15,7 @@ from automaticrest.collect.client import (
     masked_errors,
     write_rows_csv,
 )
+from automaticrest.collect.presets.html_text import clean_value
 from automaticrest.collect.presets.law_go_kr import (
     _UNREADABLE_RESPONSE,
     ACCESS_DENIED,
@@ -212,10 +213,13 @@ def _merged(decision: dict[str, Any], objects: list[dict[str, Any]]) -> dict[str
 
 
 def _decision_row(decision: dict[str, Any]) -> dict[str, Any]:
-    row = {name: decision.get(name) if decision.get(name) is not None else "" for name in FIELDS}
+    row = {
+        name: clean_value(decision.get(name) if decision.get(name) is not None else "")
+        for name in FIELDS
+    }
     for name, value in decision.items():
         if name not in row:
-            row[name] = value if value is not None else ""
+            row[name] = clean_value(value if value is not None else "")
     row["출처"] = SOURCE
     return row
 
@@ -230,8 +234,8 @@ def _detail_rows(objects: list[dict[str, Any]], decision_id: str) -> list[dict[s
                     "결정문일련번호": decision_id,
                     "순서": order,
                     "구분": group,
-                    "이름": name if name is not None else "",
-                    "내용": text if text is not None else "",
+                    "이름": clean_value(name if name is not None else ""),
+                    "내용": clean_value(text if text is not None else ""),
                     "출처": SOURCE,
                 }
             )
