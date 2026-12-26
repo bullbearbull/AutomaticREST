@@ -166,13 +166,17 @@ def collect_law_tables(
         row["파일오류"] = ""
     if files:
         directory = Path(out_dir) / "law_tables"
-        seen: set[str] = set()
+        results: dict[str, tuple[str, str]] = {}
         for row in rows:
             try:
                 number = _number(row.get("별표일련번호"))
-                if number in seen:
-                    continue
-                seen.add(number)
+            except ValueError as exc:
+                row["파일오류"] = str(exc)
+                continue
+            if number in results:
+                row["파일"], row["파일오류"] = results[number]
+                continue
+            try:
                 path = client.download(row, directory, pdf=pdf)
             except ApiError as exc:
                 if exc.code == ACCESS_DENIED:
@@ -182,6 +186,7 @@ def collect_law_tables(
                 row["파일오류"] = str(exc)
             else:
                 row["파일"] = path.relative_to(out_dir).as_posix()
+            results[number] = (row["파일"], row["파일오류"])
     return write_rows_csv(rows, Path(out_dir) / "law_tables.csv")
 
 

@@ -9,6 +9,7 @@ import urllib.parse
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from automaticrest.collect import client as c
 from automaticrest.collect.presets import law_go_kr as law
@@ -96,10 +97,26 @@ def _rows_from_body(body: bytes, status: int, term: str) -> list[dict[str, Any]]
     if status != law.HTTP_OK:
         raise c.ApiError(SERVICE, str(status), envelope or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
+        envelope = _xml_envelope_text(body)
+        if envelope is not None:
+            raise c.ApiError(SERVICE, law.ACCESS_DENIED, envelope, status=status)
         raise c.ApiError(SERVICE, law.INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
     if envelope is not None:
         raise c.ApiError(SERVICE, law.ACCESS_DENIED, envelope, status=status)
     return [_row(term, i, m) for i, m in enumerate(_meanings(payload, status), start=1)]
+
+
+def _xml_envelope_text(body: bytes) -> str | None:
+    """XML 오류 응답의 `result`·`msg`를 읽는다."""
+    try:
+        root = ElementTree.fromstring(body)
+    except (ElementTree.ParseError, ValueError, LookupError):
+        return None
+    result = root.findtext(".//result")
+    msg = root.findtext(".//msg")
+    if result is None or msg is None:
+        return None
+    return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE_RESPONSE
 
 
 def _meanings(payload: dict[str, Any], status: int) -> list[dict[str, Any]]:
