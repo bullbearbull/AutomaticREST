@@ -4,11 +4,15 @@ from __future__ import annotations
 
 import random
 import time
-from collections.abc import Mapping
+from collections import Counter
+from collections.abc import Callable, Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
+from itertools import pairwise
 
-from automaticrest.law_timeline import LawVersion, build_timeline
+import pytest
+
+from automaticrest.law_timeline import LawVersion, Timeline, build_timeline
 
 FIELDS = (
     "법령ID",
@@ -520,3 +524,119 @@ def test_known_at_counts_a_version_received_at_that_very_moment() -> None:
 
     assert timeline.as_of("2020-06-01", known_at=moment)
     assert not timeline.as_of("2020-06-01", known_at="2026-12-25T23:59:59Z")
+
+
+def _split_article(second: str = "둘째 항이다.") -> list[dict[str, str]]:
+    """항·호·목을 행으로 나눈 조 하나를 만든다."""
+    base = {"조문번호": "1", "조문제목": "목적"}
+    first = "① 다음 각 호의 것을 말한다. <개정 2020. 1. 1.>"
+    return [
+        _row("조", "제1조(목적)", **base),
+        _row("항", first, 항번호="①", **base),
+        _row("호", "1. 다음 각 목의 것", 항번호="①", 호번호="1.", **base),
+        _row("목", "가. 종이로 한다.", 항번호="①", 호번호="1.", 목번호="가.", **base),
+        _row("목", "나. 적는다. 다만 빼고 한다.", 항번호="①", 호번호="1.", 목번호="나.", **base),
+        _row("목", "다. 그 밖의 것", 항번호="①", 호번호="1.", 목번호="다.", **base),
+        _row("호", "2. 2020.1.1 뒤에 정한 것", 항번호="①", 호번호="2.", **base),
+        _row("항", f"② {second}", 항번호="②", **base),
+    ]
+
+
+def _block_article(second: str = "둘째 항이다.") -> list[dict[str, str]]:
+    """같은 조를 조 행 하나에 모두 적은 모양으로 만든다."""
+    rows = _split_article(second)
+    text = rows[0]["내용"].replace("(", " (") + " " + "".join(row["내용"] for row in rows[1:])
+    return [_row("조", text, 조문번호="1", 조문제목="목적")]
+
+
+def _rebuilt(timeline: Timeline, day: str) -> Counter[tuple[str, str]]:
+    """구간만으로 그날의 행(구분, 내용)을 다시 만든다."""
+    found: Counter[tuple[str, str]] = Counter()
+    for span in (*timeline.spans, *timeline.addenda):
+        if not span.valid_from <= day <= span.valid_to:
+            continue
+        if span.change == "deleted" and not span.certain:
+            continue
+        if any(first <= day <= last for first, last in span.folded):
+            continue
+        older = (v.text for v in span.variants if v.valid_from <= day <= v.valid_to)
+        found[(span.kind, next(older, span.text))] += 1
+    return found
+
+
+def _years(rows_by_year: list[list[dict[str, str]]]) -> list[LawVersion]:
+    """해마다의 행으로 판들을 만든다."""
+    return [
+        _version(
+            f"{2020 + step}-02-01",
+            rows,
+            number=str(100 + step),
+            promulgated=f"{2020 + step}-01-01",
+            mst=str(step + 1),
+        )
+        for step, rows in enumerate(rows_by_year)
+    ]
+
+
+@pytest.mark.parametrize(
+    "shapes",
+    [
+        (_split_article, _block_article, _split_article),
+        (_block_article, _split_article, _block_article),
+    ],
+)
+def test_the_same_text_in_one_block_is_not_a_change(
+    shapes: tuple[Callable[[], list[dict[str, str]]], ...],
+) -> None:
+    versions = _years([shape() for shape in shapes])
+    timeline = build_timeline(versions)
+
+    assert {span.valid_from for span in timeline.spans} == {"2020-02-01"}
+    assert len(timeline.spans) == len(_split_article())
+    for version in versions:
+        assert timeline.as_of(version.effective_on) == tuple(dict(row) for row in version.rows)
+        assert _rebuilt(timeline, version.effective_on) == Counter(
+            (row["구분"], row["내용"]) for row in version.rows
+        )
+
+
+def test_a_change_inside_one_block_is_placed_on_its_paragraph() -> None:
+    versions = _years([_split_article(), _block_article("둘째 항을 고쳤다.")])
+    timeline = build_timeline(versions)
+
+    changed = [(s.place, s.change) for s in timeline.spans if s.valid_from == "2021-02-01"]
+
+    assert changed == [("제1조제2항", "amended")]
+    assert _rebuilt(timeline, "2021-02-01") == Counter(
+        (row["구분"], row["내용"]) for row in versions[1].rows
+    )
+
+
+def test_collected_explanation_rows_are_left_out() -> None:
+    rows = [*_split_article(), _row("제개정이유", "고친 까닭이다."), _row("개정문", "고친 글이다.")]
+    version = _years([rows])[0]
+
+    timeline = build_timeline([version])
+
+    assert {span.kind for span in timeline.spans} == {"조", "항", "호", "목"}
+    assert len(timeline.as_of("2020-02-01")) == len(rows)
+
+
+def test_a_place_that_comes_back_closes_the_gone_span() -> None:
+    first = _article(1, "목적", "첫 글이다.") + _article(2, "정의", "둘째 글이다.")
+    again = _article(1, "목적", "첫 글이다.") + _article(2, "벌칙", "아주 다른 글이다.")
+    timeline = build_timeline(_years([first, _article(1, "목적", "첫 글이다."), again]))
+
+    for place in ("제2조", "제2조제1항"):
+        spans = sorted((s for s in timeline.spans if s.place == place), key=lambda s: s.valid_from)
+        assert all(a.valid_to < b.valid_from for a, b in pairwise(spans))
+
+
+def test_random_law_spans_rebuild_each_version() -> None:
+    for seed in (7, 42, 2026):
+        versions = _random_versions(seed)
+        timeline = build_timeline(versions)
+        for version in versions:
+            assert _rebuilt(timeline, version.effective_on) == Counter(
+                (row["구분"], row["내용"]) for row in version.rows
+            )

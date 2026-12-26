@@ -281,7 +281,8 @@ def find_definitions(rows: Iterable[Mapping[str, str]]) -> tuple[Definition, ...
                 else:
                     ctx.section = name
             continue
-        if kind == "부칙" or not text:
+        # 제개정이유와 개정문은 조문이 아니라 설명 글이다.
+        if kind in ("부칙", "제개정이유", "개정문") or not text:
             continue
         place = _place(row, ctx)
         if row.get("조문제목"):

@@ -442,3 +442,9 @@ def test_phrase_without_article_heading() -> None:
     """구절에 조 번호와 제목이 섞이지 않는다."""
     found = _one("제3조(적용) 금전 그 밖의 재산(이하 “금전등”이라 한다)을 맡긴다.")
     assert found[0].phrase == "금전 그 밖의 재산"
+
+
+def test_trap_amending_text_rows() -> None:
+    """개정문의 글은 정의로 읽지 않는다."""
+    rows = [_row("개정문", "이 법에서 “값”이란 정한 수를 말한다.", article="")]
+    assert find_definitions(rows) == ()
