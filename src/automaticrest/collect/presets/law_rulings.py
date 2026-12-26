@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import re
 import sys
 import urllib.parse
@@ -25,6 +24,7 @@ from automaticrest.collect.client import (
     urllib_transport,
     write_rows_csv,
 )
+from automaticrest.collect.presets.html_text import clean_text
 from automaticrest.collect.presets.law_go_kr import (
     ACCESS_DENIED,
     BASE_URL,
@@ -50,53 +50,6 @@ _DENIED = "인증에 실패했습니다."
 _NO_ITEM_KEY = "Law"
 # 가운데에 기관과 자료의 이름이 온다. "해양안전심판원 특별행정심판재결례"처럼 길 수 있다.
 _NO_ITEM_NOTICE = re.compile(r"일치하는\s*[^.]{0,40}(?:이|가)\s*없습니다")
-_HTML_BLOCK = (
-    "br",
-    "p",
-    "div",
-    "li",
-    "tr",
-    "table",
-    "tbody",
-    "thead",
-    "tfoot",
-    "ul",
-    "ol",
-    "h1",
-    "h2",
-    "h3",
-    "h4",
-    "h5",
-    "h6",
-    "hr",
-    "blockquote",
-)
-#: 그림(`img`)은 `html_text.py`처럼 지우지 않고 그대로 둔다.
-_HTML_INLINE = (
-    "span",
-    "a",
-    "b",
-    "i",
-    "u",
-    "em",
-    "strong",
-    "font",
-    "sup",
-    "sub",
-    "td",
-    "th",
-    "pre",
-    "code",
-    "small",
-    "center",
-)
-_HTML_CELL_END = re.compile(r"</\s*t[dh]\s*>", re.IGNORECASE)
-_HTML_BLOCK_TAG = re.compile(r"</?(?:" + "|".join(_HTML_BLOCK) + r")\b[^>]*>", re.IGNORECASE)
-_HTML_TAG = re.compile(
-    r"</?(?:" + "|".join(_HTML_BLOCK + _HTML_INLINE) + r")\b[^>]*>",
-    re.IGNORECASE,
-)
-_HTML_ENTITY = re.compile(r"&(?:#\d+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);")
 
 
 @dataclass(frozen=True)
@@ -360,7 +313,8 @@ def _xml_root(body: bytes) -> ElementTree.Element | None:
         return None
     try:
         return ElementTree.fromstring(text)
-    except ElementTree.ParseError:
+    except (ElementTree.ParseError, ValueError, LookupError):
+        # 다루지 못하는 인코딩을 적은 문서도 XML로 읽지 못한 것으로 본다.
         return None
 
 
@@ -369,6 +323,9 @@ def _not_found_item(body: bytes, payload: object) -> bool:
     if isinstance(payload, Mapping):
         value = payload.get(_NO_ITEM_KEY)
         if not isinstance(value, str):
+            return False
+        # 안내 칸이 비어 있어도 자료가 함께 왔으면 없는 항목이 아니다.
+        if any(isinstance(item, (Mapping, list)) and item for item in payload.values()):
             return False
         text = value.strip()
         return not text or _NO_ITEM_NOTICE.search(text) is not None
@@ -477,31 +434,18 @@ def _text(value: object, status: int, *, number: bool = False) -> str:
     if number and isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     if isinstance(value, str):
-        return _clean_text(value)
+        return clean_text(value)
     if isinstance(value, list):
         parts: list[str] = []
         for item in value:
             if isinstance(item, str):
-                parts.append(_clean_text(item))
+                parts.append(clean_text(item))
             elif isinstance(item, list) and all(isinstance(part, str) for part in item):
-                parts.extend(_clean_text(part) for part in item)
+                parts.extend(clean_text(part) for part in item)
             else:
                 raise _invalid(status)
         return "\n".join(parts)
     raise _invalid(status)
-
-
-def _clean_text(value: str) -> str:
-    """알려진 HTML 태그와 줄바꿈 표기만 다듬고 나머지 글은 그대로 둔다."""
-    if not (_HTML_TAG.search(value) or _HTML_ENTITY.search(value)):
-        return value
-    text = _HTML_BLOCK_TAG.sub("\n", value)
-    text = _HTML_TAG.sub("", _HTML_CELL_END.sub(" ", text))
-    text = html.unescape(text)
-    text = text.replace("\xa0", " ").replace("\u3000", " ")
-    text = re.sub(r"[ \t]+\n", "\n", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
 
 
 def _empty_target(payload: object, target: str) -> bool:

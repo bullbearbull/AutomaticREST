@@ -61,6 +61,8 @@ CHILDREN_FIELD = "상하위법"
 BASIC_FIELD = "기본정보"
 #: 위아래 관계가 아닌 법령이 드는 칸. 아래 법령으로 잇지 않고 값을 그대로 둔다.
 RELATED_FIELD = "관련법령"
+#: 조례와 고시에만 있는 칸. 법령 칸 없이 이것만 있으면 아래 법령이 아니다.
+OTHER_KIND_FIELDS = ("자치법규명", "자치법규일련번호", "행정규칙명", "행정규칙일련번호")
 RESERVED_FIELDS = frozenset(
     {
         "기준_법령일련번호",
@@ -293,6 +295,12 @@ def _iter_children(value: object) -> list[tuple[str, dict[str, Any]]]:
 def _as_law(node: Mapping[str, Any]) -> dict[str, Any] | None:
     """기본정보 필드가 있으면 법령 객체로 돌려준다."""
     if not _has_basic_info(node):
+        return None
+    direct = node.get(BASIC_FIELD)
+    info = direct if isinstance(direct, Mapping) else node
+    if any(field in info for field in OTHER_KIND_FIELDS) and not any(
+        field in info for field in ("법령일련번호", "법령ID", "법령명")
+    ):
         return None
     return {str(key): value for key, value in node.items()}
 

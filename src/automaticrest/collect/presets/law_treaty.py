@@ -147,10 +147,14 @@ def _row_from_body(body: bytes, status: int) -> dict[str, Any]:
 
 def _has_field_object(value: Any) -> bool:
     """값이나 목록 안에 조약 필드를 가진 객체가 있는지 본다."""
-    if isinstance(value, dict):
-        return any(name in value for name in FIELD_NAMES)
-    if isinstance(value, list):
-        return any(_has_field_object(item) for item in value)
+    pending = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, dict):
+            if any(name in node for name in FIELD_NAMES):
+                return True
+        elif isinstance(node, list):
+            pending.extend(node)
     return False
 
 

@@ -241,8 +241,9 @@ def collect_word_links(
     client = WordLinkClient(oc, transport=transport, limiter=limiter)
     if names is None:
         listed = client.everyday_words()
-        names = [str(row["일상용어명"]) for row in listed if str(row["일상용어명"]).strip()]
-        names = list(dict.fromkeys(names))
+        # 앞뒤 공백만 다른 이름은 같은 낱말로 보고, 공백뿐인 이름은 건너뛴다.
+        names = [str(row["일상용어명"]).strip() for row in listed]
+        names = list(dict.fromkeys(name for name in names if name))
     links: list[dict[str, Any]] = []
     failed: list[dict[str, Any]] = []
     for name in names:
@@ -253,7 +254,9 @@ def collect_word_links(
                 raise
             failed.append(_failed_row(name, exc))
     term_articles: list[dict[str, Any]] = []
-    terms = list(dict.fromkeys(str(r["법령용어명"]) for r in links if r["법령용어명"]))
+    # 연계된 법령용어명도 앞뒤 공백을 다듬어 겹친 것을 한 번만 받는다.
+    terms = [str(r["법령용어명"]).strip() for r in links]
+    terms = list(dict.fromkeys(term for term in terms if term))
     for term in terms:
         try:
             term_articles.extend(client.articles_for(term))

@@ -572,7 +572,12 @@ def test_at_least_forty_made_up_rules_with_all_kinds() -> None:
     for rule in rules:
         if rule.certain:
             continue
-        assert rule.kind == "other" or (rule.kind in {"grace", "expires"} and rule.until is None)
+        assert (
+            rule.kind == "other"
+            or (rule.kind in {"grace", "expires"} and rule.until is None)
+            # 대상을 앞에서 물려받았거나 찾지 못한 적용·경과 규칙
+            or "대상 조문" in rule.reason
+        )
 
 
 _PLACES = ("가나다법", "라마바법", "사아자법", "차카타법")
@@ -773,3 +778,31 @@ def test_wordings_seen_in_published_addenda(
     assert rule.kind == kind
     if targets:
         assert rule.targets == targets
+
+
+@pytest.mark.parametrize(
+    ("places", "targets"),
+    [
+        (
+            "제34조, 제42조제1항 및 제2항",
+            ("제34조", "제42조제1항", "제42조제2항"),
+        ),
+        ("제44조제6호 및 제7호", ("제44조제6호", "제44조제7호")),
+        ("제12조의3제2항(제5조에서 준용하는 경우를 포함한다)", ("제12조의3제2항",)),
+        ("제7조(제3조를 포함한다) 및 제8조", ("제7조", "제8조")),
+    ],
+)
+def test_places_joined_without_the_article_number(places: str, targets: tuple[str, ...]) -> None:
+    sentence = f"제3조(적용례) {places}의 개정규정은 이 법 시행 이후 신청하는 경우부터 적용한다."
+    (rule,) = read_addenda("1", "2026-01-01", sentence)
+
+    assert rule.targets == targets
+    assert rule.certain
+
+
+def test_a_rule_whose_places_are_missed_is_not_certain() -> None:
+    sentence = "제3조(적용례) 별표의 개정규정은 이 법 시행 이후 신청하는 경우부터 적용한다."
+    (rule,) = read_addenda("1", "2026-01-01", sentence)
+
+    assert not rule.targets
+    assert not rule.certain

@@ -917,6 +917,30 @@ def _calendar_date(value: str) -> datetime.date:
         raise ValueError("달력에 없는 날짜입니다.") from None
 
 
+#: 고유번호를 주지 않은 OpenDART 공시 검색이 한 번에 받는 기간(개월).
+_DART_RANGE_MONTHS = 3
+_ONE_DAY = datetime.timedelta(days=1)
+
+
+def _months_after(day: datetime.date, months: int) -> datetime.date:
+    """`day`에서 몇 달 뒤의 같은 날. 그런 날이 없으면 그 달의 마지막 날."""
+    total = day.month - 1 + months
+    year, month = day.year + total // 12, total % 12 + 1
+    last_day = (datetime.date(year + month // 12, month % 12 + 1, 1) - _ONE_DAY).day
+    return datetime.date(year, month, min(day.day, last_day))
+
+
+def _dart_ranges(first: datetime.date, last: datetime.date) -> list[tuple[str, str]]:
+    """고유번호 없이 받을 때 쓰는, 3개월을 넘지 않는 기간의 목록."""
+    ranges: list[tuple[str, str]] = []
+    start = first
+    while start <= last:
+        finish = min(last, _months_after(start, _DART_RANGE_MONTHS) - _ONE_DAY)
+        ranges.append((start.strftime("%Y%m%d"), finish.strftime("%Y%m%d")))
+        start = finish + _ONE_DAY
+    return ranges
+
+
 def _dart_disclosure(
     corp_code: str | None = None,
     bgn_de: str | None = None,
@@ -928,14 +952,20 @@ def _dart_disclosure(
     if first is not None and last is not None and last < first:
         raise ValueError("end_de는 bgn_de보다 앞설 수 없습니다.")
 
-    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
-        client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
-        return client.disclosures(
-            corp_code=corp_code, bgn_de=bgn_de, end_de=end_de, pblntf_ty=pblntf_ty
-        )
+    def piece(left: str | None, right: str | None) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
+            return client.disclosures(
+                corp_code=corp_code, bgn_de=left, end_de=right, pblntf_ty=pblntf_ty
+            )
 
-    given = {"corp_code": corp_code, "bgn_de": bgn_de, "end_de": end_de, "pblntf_ty": pblntf_ty}
-    return [Piece({name: value for name, value in given.items() if value is not None}, fetch)]
+        given = {"corp_code": corp_code, "bgn_de": left, "end_de": right, "pblntf_ty": pblntf_ty}
+        return Piece({name: value for name, value in given.items() if value is not None}, fetch)
+
+    if corp_code is None and first is not None and last is not None:
+        # 고유번호가 없는 검색은 서비스가 3개월까지만 받으므로 기간을 나눈다.
+        return [piece(left, right) for left, right in _dart_ranges(first, last)]
+    return [piece(bgn_de, end_de)]
 
 
 def _dart_statement(

@@ -413,7 +413,7 @@ def _rows(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
         return []
     raw = payload.get("list")
     if isinstance(raw, dict):
-        raw = [raw]
+        raw = [raw] if raw else []
     if not isinstance(raw, list):
         return []
     return [
