@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import html
+import re
 import sys
 import urllib.parse
+import xml.etree.ElementTree as ElementTree
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +46,56 @@ SOURCE = "법제처 국가법령정보센터"
 _RESERVED = frozenset({"대상", "본문상태", "출처"})
 _UNREADABLE = "응답을 해석하지 못했습니다."
 _INVALID = "응답 형식이 올바르지 않습니다."
+_DENIED = "인증에 실패했습니다."
+_NO_ITEM_KEY = "Law"
+_NO_ITEM_NOTICE = re.compile(r"일치하는\s*.{0,10}(?:이|가)\s*없습니다")
+_HTML_BLOCK = (
+    "br",
+    "p",
+    "div",
+    "li",
+    "tr",
+    "table",
+    "tbody",
+    "thead",
+    "tfoot",
+    "ul",
+    "ol",
+    "h1",
+    "h2",
+    "h3",
+    "h4",
+    "h5",
+    "h6",
+    "hr",
+    "blockquote",
+)
+_HTML_INLINE = (
+    "img",
+    "span",
+    "a",
+    "b",
+    "i",
+    "u",
+    "em",
+    "strong",
+    "font",
+    "sup",
+    "sub",
+    "td",
+    "th",
+    "pre",
+    "code",
+    "small",
+    "center",
+)
+_HTML_CELL_END = re.compile(r"</\s*t[dh]\s*>", re.IGNORECASE)
+_HTML_BLOCK_TAG = re.compile(r"</?(?:" + "|".join(_HTML_BLOCK) + r")\b[^>]*>", re.IGNORECASE)
+_HTML_TAG = re.compile(
+    r"</?(?:" + "|".join(_HTML_BLOCK + _HTML_INLINE) + r")\b[^>]*>",
+    re.IGNORECASE,
+)
+_HTML_ENTITY = re.compile(r"&(?:#\d+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);")
 
 
 @dataclass(frozen=True)
@@ -193,11 +246,14 @@ class RulingClient:
             if status == 404 and (not body.strip() or _empty_target(payload, name)):
                 return None
             if status != HTTP_OK:
-                _raise_http_error(payload, status)
-            if isinstance(payload, Mapping):
-                envelope = _envelope_text(payload)
-                if envelope is not None:
-                    raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
+                _raise_http_error(body, payload, status)
+            envelope = _response_envelope(body, payload)
+            if envelope is not None:
+                raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
+            if _not_found_item(body, payload):
+                return None
+            if payload is None and _error_page(body):
+                raise ApiError(SERVICE, ACCESS_DENIED, _DENIED, status=status)
             row = _row_from_payload(payload, name, number, status)
         if row is None:
             return None
@@ -270,13 +326,66 @@ def _check_ids(ids: Iterable[int | str]) -> list[int]:
     return list(dict.fromkeys(_check_item_id(value) for value in values))
 
 
-def _raise_http_error(payload: object, status: int) -> None:
+def _raise_http_error(body: bytes, payload: object, status: int) -> None:
     """HTTP 오류를 인증 오류 또는 상태 코드 오류로 바꾼다."""
+    envelope = _response_envelope(body, payload)
+    if envelope is not None:
+        raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
+    raise ApiError(SERVICE, str(status), _UNREADABLE, status=status)
+
+
+def _response_envelope(body: bytes, payload: object) -> str | None:
+    """인증 실패 응답(`result`·`msg`)이면 두 글을 이어 돌려준다."""
     if isinstance(payload, Mapping):
         envelope = _envelope_text(payload)
         if envelope is not None:
-            raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
-    raise ApiError(SERVICE, str(status), _UNREADABLE, status=status)
+            return envelope
+        nested = payload.get("Response")
+        return _envelope_text(nested) if isinstance(nested, Mapping) else None
+    root = _xml_root(body)
+    if root is None or root.tag != "Response":
+        return None
+    result = root.findtext("result")
+    msg = root.findtext("msg")
+    if not isinstance(result, str) or not isinstance(msg, str):
+        return None
+    return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE
+
+
+def _xml_root(body: bytes) -> ElementTree.Element | None:
+    """본문이 XML 문서면 뿌리 요소를 돌려준다."""
+    text = body.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if not text.startswith(b"<"):
+        return None
+    try:
+        return ElementTree.fromstring(text)
+    except ElementTree.ParseError:
+        return None
+
+
+def _not_found_item(body: bytes, payload: object) -> bool:
+    """항목이 없다는 안내만 왔는지 본다."""
+    if isinstance(payload, Mapping):
+        value = payload.get(_NO_ITEM_KEY)
+        if not isinstance(value, str):
+            return False
+        text = value.strip()
+        return not text or _NO_ITEM_NOTICE.search(text) is not None
+    root = _xml_root(body)
+    if root is None or root.tag != _NO_ITEM_KEY or len(root) != 0:
+        return False
+    text = (root.text or "").strip()
+    return not text or _NO_ITEM_NOTICE.search(text) is not None
+
+
+def _error_page(body: bytes) -> bool:
+    """응답이 브라우저용 오류 문서인지 본다."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
+    if text.startswith("<!doctype html"):
+        return True
+    return text.startswith(("<html>", "<html ")) and any(
+        marker in text for marker in ("<head", "<body", "error500")
+    )
 
 
 def _row_from_payload(
@@ -367,18 +476,31 @@ def _text(value: object, status: int, *, number: bool = False) -> str:
     if number and isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     if isinstance(value, str):
-        return value
+        return _clean_text(value)
     if isinstance(value, list):
         parts: list[str] = []
         for item in value:
             if isinstance(item, str):
-                parts.append(item)
+                parts.append(_clean_text(item))
             elif isinstance(item, list) and all(isinstance(part, str) for part in item):
-                parts.extend(item)
+                parts.extend(_clean_text(part) for part in item)
             else:
                 raise _invalid(status)
         return "\n".join(parts)
     raise _invalid(status)
+
+
+def _clean_text(value: str) -> str:
+    """알려진 HTML 태그와 줄바꿈 표기만 다듬고 나머지 글은 그대로 둔다."""
+    if not (_HTML_TAG.search(value) or _HTML_ENTITY.search(value)):
+        return value
+    text = _HTML_BLOCK_TAG.sub("\n", value)
+    text = _HTML_TAG.sub("", _HTML_CELL_END.sub(" ", text))
+    text = html.unescape(text)
+    text = text.replace("\xa0", " ").replace("\u3000", " ")
+    text = re.sub(r"[ \t]+\n", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text)
+    return text.strip()
 
 
 def _empty_target(payload: object, target: str) -> bool:
