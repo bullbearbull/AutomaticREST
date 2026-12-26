@@ -346,14 +346,15 @@ def _data_query(date: object, mrv: object, mrnev: object, source: object) -> _Da
 
 
 def _check_date(value: object) -> str | None:
-    """`date`가 문서의 기간 모양인지 확인하고 그대로 돌려준다."""
+    """`date`가 문서의 기간 모양인지 확인하고 앞뒤 공백만 다듬어 돌려준다."""
     if value is None:
         return None
     if not isinstance(value, str):
         raise ValueError(f"{DATE_LABEL}는 문자열이어야 합니다.")
-    if not _is_date(value):
+    token = value.strip()
+    if not _is_date(token):
         raise ValueError(f"{DATE_LABEL} 모양이 올바르지 않습니다: {value!r}")
-    return value
+    return token
 
 
 def _is_date(token: str) -> bool:
@@ -486,7 +487,7 @@ def _page(payload: object, status: int) -> _Page:
     if rows is None:
         return _Page(rows=[], pages=pages, page=page, source=source)
     if isinstance(rows, dict):
-        rows = [rows]
+        rows = [rows] if rows else []
     if not isinstance(rows, list):
         raise _invalid(_BAD_ROWS, status)
     return _Page(rows=[_row(item, status) for item in rows], pages=pages, page=page, source=source)

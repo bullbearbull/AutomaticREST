@@ -251,11 +251,17 @@ def collect_kosis(
 
 
 def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
-    """응답 본문을 행 목록으로 푼다. 정상은 배열, 오류는 `err`이나 XML 오류 봉투다."""
+    """응답 본문을 행 목록으로 푼다. 정상은 배열, 오류는 `err`이나 XML 오류 봉투다.
+
+    오류 객체가 배열에 담겨 와도 같은 뜻으로 읽는다.
+    """
     payload = decode_json(body)
     if status != HTTP_OK:
         raise _error_from_body(payload, status, body)
     if isinstance(payload, list):
+        listed = _error_in_list(payload)
+        if listed is not None:
+            return _rows_from_error(listed, status)
         return _object_rows(payload, status)
     if isinstance(payload, dict):
         return _rows_from_error(payload, status)
@@ -264,6 +270,14 @@ def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
         if error is not None:
             return _rows_for_error_code(error[0], error[1], status)
     raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
+
+
+def _error_in_list(values: list[Any]) -> dict[str, Any] | None:
+    """배열에 담긴 오류 객체를 찾는다. 데이터 행에는 `err` 칸이 없다."""
+    for value in values:
+        if isinstance(value, dict) and value.get(ERROR_CODE_FIELD) not in (None, ""):
+            return value
+    return None
 
 
 def _object_rows(values: list[Any], status: int) -> list[dict[str, Any]]:
@@ -307,6 +321,8 @@ def _xml_error(body: bytes) -> tuple[str, str] | None:
 
 def _error_from_body(payload: object, status: int, body: bytes) -> ApiError:
     """HTTP 오류에서는 본문의 오류 코드를 먼저 쓰고, 없으면 HTTP 상태를 쓴다."""
+    if isinstance(payload, list):
+        payload = _error_in_list(payload)
     if isinstance(payload, dict):
         code = _text(payload.get(ERROR_CODE_FIELD))
         if code:
@@ -433,7 +449,7 @@ def _check_period(period: str, value: object, label: str) -> str:
         return _check_irregular(token, label)
     match = re.fullmatch(_PERIOD_PATTERNS[period], token, flags=re.ASCII)
     if match is None:
-        raise ValueError(f"{label}는 {period} 주기의 시점 형식이 아닙니다: {token!r}")
+        raise ValueError(f"{label}는 {period} 주기의 시점 형식이 아닙니다.")
     _check_period_range(period, match, label)
     return token
 
@@ -442,7 +458,9 @@ def _check_irregular(token: str, label: str) -> str:
     """부정기(IR) 시점이 YYYY·YYYYMM·YYYYMMDD 중 하나인지 확인한다."""
     match = re.fullmatch(_IRREGULAR_PATTERN, token, flags=re.ASCII)
     if match is None:
-        raise ValueError(f"{label}는 IR 주기의 YYYY·YYYYMM·YYYYMMDD 형식이 아닙니다: {token!r}")
+        raise ValueError(f"{label}는 IR 주기의 YYYY·YYYYMM·YYYYMMDD 형식이 아닙니다.")
+    if int(match.group(1)) < 1:
+        raise ValueError(f"{label}의 연도는 0001 이상이어야 합니다.")
     if match.group(2) is None:
         return token
     if not 1 <= int(match.group(2)) <= 12:
@@ -454,6 +472,8 @@ def _check_irregular(token: str, label: str) -> str:
 
 def _check_period_range(period: str, match: re.Match[str], label: str) -> None:
     """주기별 두 번째 값(월·분기·반기)과 일 주기의 날짜를 확인한다."""
+    if int(match.group(1)) < 1:
+        raise ValueError(f"{label}의 연도는 0001 이상이어야 합니다.")
     if period == "M" and not 1 <= int(match.group(2)) <= 12:
         raise ValueError(f"{label}의 월은 01~12 사이여야 합니다.")
     if period == "Q" and not 1 <= int(match.group(2)) <= 4:

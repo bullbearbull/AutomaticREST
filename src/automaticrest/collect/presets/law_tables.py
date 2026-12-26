@@ -167,15 +167,22 @@ def collect_law_tables(
         row["파일오류"] = ""
     if files:
         directory = Path(out_dir) / "law_tables"
-        results: dict[str, tuple[str, str]] = {}
+        saved: dict[str, str] = {}
+        failed: dict[tuple[str, str], str] = {}
+        link_field = "별표서식PDF파일링크" if pdf else "별표서식파일링크"
         for row in rows:
             try:
                 number = _number(row.get("별표일련번호"))
             except ValueError as exc:
                 row["파일오류"] = str(exc)
                 continue
-            if number in results:
-                row["파일"], row["파일오류"] = results[number]
+            # 같은 일련번호는 같은 파일이다. 실패는 링크까지 같을 때만 다시 시도하지 않는다.
+            attempt = (number, str(row.get(link_field)))
+            if number in saved:
+                row["파일"] = saved[number]
+                continue
+            if attempt in failed:
+                row["파일오류"] = failed[attempt]
                 continue
             try:
                 path = client.download(row, directory, pdf=pdf)
@@ -186,8 +193,9 @@ def collect_law_tables(
             except (ApiConnectionError, ApiResponseTooLargeError, OSError, ValueError) as exc:
                 row["파일오류"] = str(exc)
             else:
-                row["파일"] = path.relative_to(out_dir).as_posix()
-            results[number] = (row["파일"], row["파일오류"])
+                row["파일"] = saved[number] = path.relative_to(out_dir).as_posix()
+                continue
+            failed[attempt] = row["파일오류"]
     return write_rows_csv(rows, Path(out_dir) / "law_tables.csv")
 
 

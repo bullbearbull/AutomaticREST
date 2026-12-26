@@ -44,6 +44,7 @@ from automaticrest.collect.presets.law_go_kr import (
     SERVICE,
     _envelope_text,
     _int_field,
+    _xml_envelope_text,
 )
 from automaticrest.collect.presets.law_text import (
     _BELOW,
@@ -54,7 +55,6 @@ from automaticrest.collect.presets.law_text import (
     _TEXT,
     SERVICE_PATH,
     _check_law_id,
-    _envelope,
     _invalid,
     _nodes,
     _text,
@@ -278,6 +278,7 @@ _NAMED_FIELDS = frozenset(
 )
 _DATE = re.compile(r"[0-9]{8}", re.ASCII)
 _MISSING = object()
+_DENIED = "인증에 실패했습니다."
 #: 자리를 지켜야 하는 새 칸들 — 예상한 자리 밖에 있으면 조용히 버리지 않고 멈춘다.
 _TRACKED_TEXT_FIELDS = frozenset(EXTRA_TEXT_COLUMNS) | frozenset(name for _, name in PLAIN_PARTS)
 
@@ -648,17 +649,42 @@ def _same_number(left: str, right: str) -> bool:
     return left_number == right_number
 
 
+def _denied_message(body: bytes, payload: Mapping[str, Any] | None) -> str | None:
+    """HTTP 200으로 온 인증 오류 응답이면 안내 글을 돌려주고, 아니면 `None`."""
+    if payload is not None:
+        for candidate in (payload, payload.get("Response")):
+            if isinstance(candidate, Mapping):
+                message = _envelope_text(candidate)
+                if message is not None:
+                    return message
+        return None
+    message = _xml_envelope_text(body)
+    if message is not None:
+        return message
+    return _DENIED if _error_page(body) else None
+
+
+def _error_page(body: bytes) -> bool:
+    """응답이 브라우저용 오류 문서인지 본다."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
+    if text.startswith("<!doctype html"):
+        return True
+    return text.startswith(("<html>", "<html ")) and any(
+        marker in text for marker in ("<head", "<body", "error500")
+    )
+
+
 def _version_page_from_body(body: bytes, status: int) -> _ListPage:
     """판 목록 응답 본문을 한 쪽으로 푼다. 오류 모양이나 해석 못 한 본문은 `ApiError`."""
     payload = decode_json_object(body)
     if status != HTTP_OK:
         message = None if payload is None else _envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
-    if payload is None:
-        raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
-    message = _envelope_text(payload)
+    message = _denied_message(body, payload)
     if message is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
+    if payload is None:
+        raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
     section = _find_section(payload)
     total = None if section is None else _int_field(section, TOTAL_COUNT, status)
     page_no = None if section is None else _int_field(section, PAGE_PARAM, status)
@@ -756,11 +782,11 @@ def _text_rows_from_body(
     if status != HTTP_OK:
         message = None if payload is None else _envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
-    if payload is None:
-        raise _invalid(_UNREADABLE_RESPONSE, status)
-    message = _envelope(payload)
+    message = _denied_message(body, payload)
     if message is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
+    if payload is None:
+        raise _invalid(_UNREADABLE_RESPONSE, status)
     root = _law_object(payload, status)
     info = _info_object(root, status)
     base = _base_fields(root, info, mst, status)

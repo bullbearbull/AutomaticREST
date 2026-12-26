@@ -240,7 +240,9 @@ def _rows_for_payload(target: str, payload: Mapping[str, Any], status: int) -> l
     for name in RULE_FIELDS:
         base[name] = _cell(rule.get(name))
     for name, value in rule.items():
-        if name not in _NAMED_FIELDS and name not in _CONTAINER_FIELDS and name not in base:
+        if name in _CONTAINER_FIELDS and not _is_plain_text(value):
+            continue
+        if name not in _NAMED_FIELDS and name not in base:
             base[name] = _cell(value)
 
     parts: list[dict[str, Any]] = []
@@ -271,6 +273,12 @@ def _rows_for_payload(target: str, payload: Mapping[str, Any], status: int) -> l
     return rows
 
 
+def _is_plain_text(value: object) -> bool:
+    """묶음 이름의 칸에 객체가 아니라 글이나 글 목록이 왔는지 본다."""
+    items = value if isinstance(value, list) else [value]
+    return not _blank(value) and all(isinstance(item, str) for item in items)
+
+
 def _part(
     kind: str,
     *,
@@ -294,7 +302,7 @@ def _part(
 
 def _article_parts(value: object, status: int) -> list[dict[str, Any]]:
     """조문내용의 각 항목을 한 행으로 만든다."""
-    if value is None or value == "":
+    if value is None or (isinstance(value, str) and not value.strip()):
         return []
     if isinstance(value, str):
         return [_part("조문", content=value)]
@@ -303,11 +311,11 @@ def _article_parts(value: object, status: int) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
     for item in value:
         if isinstance(item, str):
-            if item != "":
+            if item.strip():
                 parts.append(_part("조문", content=item))
         elif isinstance(item, list) and all(isinstance(text, str) for text in item):
             content = "\n".join(item)
-            if content != "":
+            if content.strip():
                 parts.append(_part("조문", content=content))
         else:
             raise _invalid(status)
@@ -368,7 +376,7 @@ def _single_parts(
     parts: list[dict[str, Any]] = []
     for value in _find_values(payload, field):
         content = _join_text(value, status)
-        if content != "":
+        if content.strip():
             parts.append(_part(kind, content=content))
     return parts
 
@@ -418,7 +426,7 @@ def _find_part_objects(root: object, prefix: str) -> list[Mapping[str, Any]]:
 
 def _blank(value: object) -> bool:
     """값이 비었는지 본다."""
-    if value is None or value == "":
+    if value is None or (isinstance(value, str) and not value.strip()):
         return True
     if isinstance(value, list):
         return all(_blank(item) for item in value)

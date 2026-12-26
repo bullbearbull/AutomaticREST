@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import lzma
 import os
 import re
 import sqlite3
@@ -125,6 +126,9 @@ def _zip_bytes(value: bytes) -> bytes:
         RuntimeError,
         NotImplementedError,
         zlib.error,
+        lzma.LZMAError,
+        # 깨진 bzip2 압축은 OSError를 낸다. 읽는 대상이 메모리라 파일 오류는 아니다.
+        OSError,
     ):
         raise ValueError("ZIP 파일이 올바르지 않습니다.") from None
     if bad_member is not None:

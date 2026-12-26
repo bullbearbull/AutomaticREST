@@ -59,6 +59,10 @@ def _limit_connection(name: str) -> Connection:
     return get_connection(connection.counted_with)
 
 
+#: 한도를 함께 세기 전에 연결마다 따로 두던 파일의 이름이다.
+_OLD_FILES = {"sec": ("sec_www",)}
+
+
 class LimitStore:
     """사용자가 자기 키에 맞게 고친 한도를 설정 폴더에 둔다.
 
@@ -81,7 +85,7 @@ class LimitStore:
 
     def changed(self, name: str) -> dict[str, int | None]:
         """사용자가 고친 단위와 수. `None`은 그 단위로 세지 않는다는 뜻이다."""
-        path = self._path(name)
+        path = next((each for each in self._paths(name) if each.exists()), self._path(name))
         try:
             saved = json.loads(path.read_text(encoding="utf-8"))
             return _checked(saved)
@@ -106,17 +110,28 @@ class LimitStore:
 
     def reset(self, name: str) -> bool:
         """고친 한도를 지우고 처음 값으로 되돌린다. 고친 것이 없으면 거짓이다."""
-        try:
-            self._path(name).unlink()
-        except FileNotFoundError:
-            return False
-        except OSError as exc:
-            raise LimitError(f"요청 한도를 되돌리지 못했습니다({type(exc).__name__}).") from None
-        return True
+        removed = False
+        for path in self._paths(name):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise LimitError(
+                    f"요청 한도를 되돌리지 못했습니다({type(exc).__name__})."
+                ) from None
+            removed = True
+        return removed
 
     def _path(self, name: str) -> Path:
         """연결 하나의 한도 파일 경로. 목록에 있는 이름만 받는다."""
         return self._folder / f"{_limit_connection(name).name}.json"
+
+    def _paths(self, name: str) -> list[Path]:
+        """지금 쓰는 파일과, 한도를 합치기 전에 쓰던 파일. 앞의 것을 먼저 읽는다."""
+        current = self._path(name)
+        old = _OLD_FILES.get(current.stem, ())
+        return [current, *(self._folder / f"{each}.json" for each in old)]
 
 
 class RequestCounter:

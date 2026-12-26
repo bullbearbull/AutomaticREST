@@ -1036,6 +1036,7 @@ class _TimelineBuilder:
             self.addendum_builders.append(new)
             self.active_addenda[unit.identity] = new
         else:
+            self._close_gone(unit, state)
             self.builders.append(new)
             self.active[unit.identity] = new
         return new
