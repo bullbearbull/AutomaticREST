@@ -8,10 +8,11 @@ from __future__ import annotations
 import datetime
 import re
 import urllib.parse
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from xml.etree import ElementTree
 
 from automaticrest.collect.client import (
     ApiError,
@@ -184,6 +185,8 @@ class KosisClient:
 
     def statistics_list(self, vw_cd: str, parent_list_id: str) -> list[dict[str, Any]]:
         """통계목록의 한 단계를 읽는다(문서 표는 `parentId`, 예제는 `parentListId`)."""
+        if not isinstance(parent_list_id, str):
+            raise ValueError("윗 목록 ID는 문자열이어야 합니다.")
         params = {
             "vwCd": _require_code(vw_cd, "서비스뷰 코드"),
             "parentListId": parent_list_id.strip(),
@@ -248,14 +251,18 @@ def collect_kosis(
 
 
 def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
-    """응답 본문을 행 목록으로 푼다. 정상은 배열, 오류는 `err`이 든 객체다."""
+    """응답 본문을 행 목록으로 푼다. 정상은 배열, 오류는 `err`이나 XML 오류 봉투다."""
     payload = decode_json(body)
     if status != HTTP_OK:
-        raise _error_from_body(payload, status)
+        raise _error_from_body(payload, status, body)
     if isinstance(payload, list):
         return _object_rows(payload, status)
     if isinstance(payload, dict):
         return _rows_from_error(payload, status)
+    if payload is None:
+        error = _xml_error(body)
+        if error is not None:
+            return _rows_for_error_code(error[0], error[1], status)
     raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
 
 
@@ -276,17 +283,38 @@ def _rows_from_error(payload: dict[str, Any], status: int) -> list[dict[str, Any
     code = _text(payload.get(ERROR_CODE_FIELD))
     if not code:
         raise ApiError(SERVICE, INVALID_RESPONSE, "응답에 오류 코드가 없습니다.", status=status)
+    return _rows_for_error_code(code, _text(payload.get(ERROR_MESSAGE_FIELD)), status)
+
+
+def _rows_for_error_code(code: str, message: str, status: int) -> list[dict[str, Any]]:
+    """오류 코드가 데이터 없음(30)이면 빈 목록, 나머지는 오류로 올린다."""
     if code == CODE_NO_DATA:
         return []
-    raise _code_error(code, _text(payload.get(ERROR_MESSAGE_FIELD)), status)
+    raise _code_error(code, message, status)
 
 
-def _error_from_body(payload: object, status: int) -> ApiError:
+def _xml_error(body: bytes) -> tuple[str, str] | None:
+    """XML 오류 응답의 `err`·`errMsg`를 읽는다. XML 오류 봉투가 아니면 `None`."""
+    try:
+        root = ElementTree.fromstring(body)
+    except (ElementTree.ParseError, ValueError, LookupError):
+        return None
+    code = _text(root.findtext(".//err"))
+    if not code:
+        return None
+    return code, _text(root.findtext(".//errMsg"))
+
+
+def _error_from_body(payload: object, status: int, body: bytes) -> ApiError:
     """HTTP 오류에서는 본문의 오류 코드를 먼저 쓰고, 없으면 HTTP 상태를 쓴다."""
     if isinstance(payload, dict):
         code = _text(payload.get(ERROR_CODE_FIELD))
         if code:
             return _code_error(code, _text(payload.get(ERROR_MESSAGE_FIELD)), status)
+    if payload is None:
+        error = _xml_error(body)
+        if error is not None:
+            return _code_error(error[0], error[1], status)
     return ApiError(SERVICE, str(status), _UNREADABLE_RESPONSE, status=status)
 
 
@@ -303,17 +331,34 @@ def _code_error(code: str, message: str, status: int) -> ApiError:
     return ApiError(SERVICE, code, text, status=status)
 
 
-def _require_code(value: str, label: str) -> str:
+def _require_code(value: object, label: str) -> str:
     """기관코드처럼 비면 안 되는 값을 다듬어 돌려준다."""
+    if not isinstance(value, str):
+        raise ValueError(f"{label}는 문자열이어야 합니다.")
     token = value.strip()
     if not token:
         raise ValueError(f"{label}가 비어 있습니다.")
     return token
 
 
-def _join_codes(value: str | Sequence[str], label: str) -> str:
+def _code_items(value: object, label: str) -> list[str]:
+    """문자열 하나나 문자열 목록을 코드 목록으로 바꾼다."""
+    message = f"{label}는 문자열 또는 문자열 목록이어야 합니다."
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, (bytes, bytearray, Mapping)) or not isinstance(value, Iterable):
+        raise ValueError(message)
+    items: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            raise ValueError(message)
+        items.append(item)
+    return items
+
+
+def _join_codes(value: object, label: str) -> str:
     """코드 하나나 목록을 구분자로 이어 붙인다. 뒤쪽 빈 값은 떼고 중간 빈 값은 거부한다."""
-    tokens = [value] if isinstance(value, str) else list(value)
+    tokens = _code_items(value, label)
     cleaned = [token.strip() for token in tokens]
     while cleaned and not cleaned[-1]:
         cleaned.pop()
@@ -324,12 +369,12 @@ def _join_codes(value: str | Sequence[str], label: str) -> str:
     return CODE_SEPARATOR.join(cleaned)
 
 
-def _object_codes(codes: str | Sequence[str]) -> list[str]:
+def _object_codes(codes: object) -> list[str]:
     """분류2~분류8 코드를 다듬어 뒤쪽 빈 값을 떼고 7개 이하인지 확인한다.
 
     코드 하나를 글자로 주면 글자마다 쪼개지 않고 코드 하나로 본다.
     """
-    tokens = [codes.strip()] if isinstance(codes, str) else [code.strip() for code in codes]
+    tokens = [code.strip() for code in _code_items(codes, "분류")]
     while tokens and not tokens[-1]:
         tokens.pop()
     if len(tokens) > MAX_OBJECT_LEVELS:
@@ -339,9 +384,9 @@ def _object_codes(codes: str | Sequence[str]) -> list[str]:
     return tokens
 
 
-def _check_prd_se(prd_se: str) -> str:
+def _check_prd_se(prd_se: object) -> str:
     """수록주기 코드가 개발가이드의 여덟 가지 중 하나인지 확인한다."""
-    token = prd_se.strip()
+    token = prd_se.strip() if isinstance(prd_se, str) else ""
     if token not in PERIODS:
         raise ValueError(f"주기는 {', '.join(PERIODS)} 중 하나여야 합니다.")
     return token
@@ -379,8 +424,10 @@ def _range_params(period: str, start: str | None, end: str | None) -> dict[str, 
     return {"startPrdDe": begin, "endPrdDe": finish}
 
 
-def _check_period(period: str, value: str, label: str) -> str:
+def _check_period(period: str, value: object, label: str) -> str:
     """주기에 맞는 시점 형식인지, 달·분기·반기·날짜가 범위 안인지 확인한다."""
+    if not isinstance(value, str):
+        raise ValueError(f"{label}는 문자열이어야 합니다.")
     token = value.strip()
     if period == "IR":
         return _check_irregular(token, label)

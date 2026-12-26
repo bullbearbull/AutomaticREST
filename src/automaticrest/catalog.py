@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import re
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
@@ -159,6 +160,18 @@ def _check(piece: Piece, connection: str) -> None:
 def _unique(values: Iterable[str]) -> list[str]:
     """겹친 값은 처음 것만 남긴다."""
     return list(dict.fromkeys(values))
+
+
+def _unique_ignoring_case(values: Iterable[str]) -> list[str]:
+    """대소문자를 무시하고 겹친 값은 처음 것만 남긴다."""
+    seen: set[str] = set()
+    kept: list[str] = []
+    for value in values:
+        key = value.casefold()
+        if key not in seen:
+            seen.add(key)
+            kept.append(value)
+    return kept
 
 
 def _with(added: Mapping[str, object], rows: _Rows) -> _Rows:
@@ -540,7 +553,7 @@ def _fred_observation(
 
         return Piece({"series_id": series_id, **options}, fetch)
 
-    return [piece(name) for name in _unique(series_ids)]
+    return [piece(name) for name in _unique_ignoring_case(series_ids)]
 
 
 def _fred_series(text: str, max_rows: int | None = None) -> list[Piece]:
@@ -896,12 +909,25 @@ def _dart_company(corp_codes: list[str]) -> list[Piece]:
     return [piece(code) for code in _unique(corp_codes)]
 
 
+def _calendar_date(value: str) -> datetime.date:
+    """`YYYYMMDD`가 달력에 있는 날짜인지 확인한다."""
+    try:
+        return datetime.date(int(value[:4]), int(value[4:6]), int(value[6:]))
+    except ValueError:
+        raise ValueError("달력에 없는 날짜입니다.") from None
+
+
 def _dart_disclosure(
     corp_code: str | None = None,
     bgn_de: str | None = None,
     end_de: str | None = None,
     pblntf_ty: str | None = None,
 ) -> list[Piece]:
+    first = None if bgn_de is None else _calendar_date(bgn_de)
+    last = None if end_de is None else _calendar_date(end_de)
+    if first is not None and last is not None and last < first:
+        raise ValueError("end_de는 bgn_de보다 앞설 수 없습니다.")
+
     def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
         client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
         return client.disclosures(
