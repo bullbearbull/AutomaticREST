@@ -619,6 +619,45 @@ def test_a_first_item_stuck_to_the_period_is_still_split() -> None:
     assert _rebuilt(timeline, "2021-02-01") == Counter((row["구분"], row["내용"]) for row in block)
 
 
+def test_look_alike_dots_and_hanja_are_not_a_change() -> None:
+    """같은 가운뎃점과 한자가 판마다 다른 글자로 와도 바뀐 것이 아니다."""
+    versions = _years(
+        [
+            _article(1, f"기록{dot}유지", f"적고{dot}둔다. 이를 기록({hanja})이라 한다.")
+            for dot, hanja in (("\u00b7", "\u91d1"), ("\u318d", "\uf90a"), ("\u00b7", "\u91d1"))
+        ]
+    )
+    timeline = build_timeline(versions)
+
+    assert [span.valid_from for span in timeline.spans] == ["2020-02-01", "2020-02-01"]
+    for version in versions:
+        assert timeline.as_of(version.effective_on) == tuple(dict(row) for row in version.rows)
+        assert _rebuilt(timeline, version.effective_on) == Counter(
+            (row["구분"], row["내용"]) for row in version.rows
+        )
+
+
+def test_a_block_that_cannot_be_split_keeps_the_places_of_the_same_text_before() -> None:
+    """`각 호`라는 말이 없어 나누지 못하는 조도, 글이 같으면 앞 판의 자리를 잇는다."""
+    base = {"조문번호": "5", "조문제목": "가상"}
+    intro = "① 제1호에서 제2호를 뺀 것을 남긴다."
+    split = [
+        _row("조", "제5조(가상)", **base),
+        _row("항", intro, 항번호="①", **base),
+        _row("호", "1. 연필", 항번호="①", 호번호="1.", **base),
+        _row("호", "2. 공책", 항번호="①", 호번호="2.", **base),
+    ]
+    block = [_row("조", f"제5조(가상) {intro}1. 연필2. 공책", **base)]
+    changed = [*split[:3], _row("호", "2. 지우개", 항번호="①", 호번호="2.", **base)]
+    timeline = build_timeline(_years([split, block, block, split, changed]))
+
+    later = [
+        (s.place, s.change, s.valid_from) for s in timeline.spans if s.valid_from > "2020-02-01"
+    ]
+    assert later == [("제5조제1항제2호", "amended", "2024-02-01")]
+    assert _rebuilt(timeline, "2021-02-01") == Counter((row["구분"], row["내용"]) for row in block)
+
+
 def test_a_change_inside_one_block_is_placed_on_its_paragraph() -> None:
     versions = _years([_split_article(), _block_article("둘째 항을 고쳤다.")])
     timeline = build_timeline(versions)

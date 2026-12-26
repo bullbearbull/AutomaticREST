@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 
@@ -19,6 +20,8 @@ _PLAIN_KINDS = ("제개정이유", "개정문")
 # 개정·신설·시행일 표시는 글의 뜻을 바꾸지 않는다.
 _MARK = re.compile(r"<[^>]*(?:개정|신설|삭제|이동)[^>]*>|\[[^\]]*(?:개정|신설|시행일|삭제)[^\]]*\]")
 _SPACE = re.compile(r"\s+")
+# 같은 가운뎃점이 판마다 다른 글자로 온다. 견줄 때만 하나로 본다.
+_DOTS = str.maketrans(dict.fromkeys("\u318d\u2027\u2022\u2219\u22c5\u30fb\uff65", "\u00b7"))
 _FUTURE_NOTE = re.compile(r"\[시행일:\s*(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.?\]")
 _ARTICLE_PREFIX = re.compile(r"^제\d+조(?:의\d+)?(?:\([^)]*\))?")
 _SUB_PREFIX = re.compile(r"^(?:[①-⑳]|제?\d+(?:의\d+)?(?:항|호)?\.?|[가-힣]\.)")
@@ -406,6 +409,25 @@ def _unfold(group: _Group, day: date) -> None:
         group.units.append(unit)
 
 
+def _borrow_split(old: _Group, group: _Group) -> None:
+    """한 덩어리로 온 조의 글이 앞 판과 같으면 앞 판이 나눈 자리를 그대로 쓴다.
+
+    번호를 알아보기 어려운 조를 잘못 나눠, 바뀌지 않은 자리를 바뀐 것으로 보지 않게 한다.
+    """
+    if group.number != old.number or len(group.rows) != 1 or _whole(group) != _whole(old):
+        return
+    group.head.norm = old.head.norm
+    group.head.deleted = old.head.deleted
+    title = group.head.title
+    subs = [replace(unit, title=title, identity=-1, folded=True) for unit in old.units[1:]]
+    group.units = [group.head, *subs]
+
+
+def _whole(group: _Group) -> str:
+    """조의 모든 행의 글을 이어 견줄 글로 만든다."""
+    return _norm("".join(row.get("내용", "") for row in group.rows), "조")
+
+
 def _split_block(text: str) -> list[tuple[str, dict[str, str], str]]:
     """한 덩어리 글을 (구분, 번호, 글) 조각으로 나눈다. 첫 조각은 조의 머리다.
 
@@ -697,6 +719,7 @@ class _TimelineBuilder:
 
     def _group_units(self, old: _Group, group: _Group, state: _State, certain: bool) -> None:
         """이어진 조 안에서 항·호·목을 잇는다."""
+        _borrow_split(old, group)
         old_head, head = old.head, group.head
         head.identity = old_head.identity
         self._transition(
@@ -1194,9 +1217,8 @@ def _place(number: tuple[int, int], path: tuple[tuple[str, int, int], ...]) -> s
 
 @lru_cache(maxsize=131072)
 def _norm(text: str, kind: str) -> str:
-    """띄어쓰기와 개정 표시와 앞 번호를 빼고 견줄 글을 만든다."""
-    cleaned = _MARK.sub("", text)
-    cleaned = _SPACE.sub("", cleaned)
+    """띄어쓰기와 개정 표시와 앞 번호를 빼고, 같은 글자를 맞춰 견줄 글을 만든다."""
+    cleaned = _same_letters(_SPACE.sub("", _MARK.sub("", text)))
     if kind == "조":
         cleaned = _ARTICLE_PREFIX.sub("", cleaned, count=1)
     elif kind in _SUB_KINDS:
@@ -1207,7 +1229,12 @@ def _norm(text: str, kind: str) -> str:
 @lru_cache(maxsize=32768)
 def _norm_title(title: str) -> str:
     """제목을 띄어쓰기와 표시를 빼고 견준다."""
-    return _SPACE.sub("", _MARK.sub("", title))
+    return _same_letters(_SPACE.sub("", _MARK.sub("", title)))
+
+
+def _same_letters(text: str) -> str:
+    """모양이 같은 가운뎃점과 호환용 한자를 한 글자로 맞춘다."""
+    return unicodedata.normalize("NFC", text).translate(_DOTS)
 
 
 def _is_deleted(text: str, kind: str) -> bool:
