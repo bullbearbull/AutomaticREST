@@ -5,8 +5,9 @@ from __future__ import annotations
 import calendar
 import re
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
+from functools import partial
 
 #: 규칙의 갈래 이름.
 START = "start"
@@ -144,6 +145,15 @@ def _add_period(base: date, amount: int, unit: str) -> date:
     if unit == "주":
         return base + timedelta(days=7 * amount)
     return base + timedelta(days=amount)
+
+
+def _inclusive_end(base: date, amount: int, unit: str) -> date:
+    """시작 날을 넣어 센 기간의 마지막 날을 돌려준다."""
+    end = _add_period(base, amount, unit)
+    # 해당일이 없어 월말로 맞춘 달은 그 월말이 기간의 마지막 날이다.
+    if unit in ("년", "개월", "월") and end.day < base.day:
+        return end
+    return end - timedelta(days=1)
 
 
 @dataclass(frozen=True)
@@ -581,13 +591,13 @@ def _spot_pattern(prefix: str) -> str:
 _PLACE_RE = re.compile(_spot_pattern(""))
 _RANGE_RE = re.compile(
     _spot_pattern("a")
-    + r"\s*(?:부터|~)\s*(?:"
+    + r"\s*(?:부터|~|내지)\s*(?:"
     + _spot_pattern("b")
-    + r"\s*까지|제\s*(?P<snum>\d+)\s*(?P<sunit>항|호|목)\s*까지)"
+    + r"(?:\s*까지)?|제\s*(?P<snum>\d+)\s*(?P<sunit>항|호|목)(?:\s*까지)?)"
 )
 _SAME_REF = re.compile(r"같은\s*(개정규정|조|항|호|목)")
 _SAME_JO_TAIL = re.compile(r"\s*제\s*(\d+)\s*(항|호|목)")
-_SAME_JO_RANGE = re.compile(r"\s*(?:부터|~)\s*제\s*(\d+)\s*(항|호|목)\s*까지")
+_SAME_JO_RANGE = re.compile(r"\s*(?:부터|~|내지)\s*제\s*(\d+)\s*(항|호|목)(?:\s*까지)?")
 _CONNECTOR = re.compile(r"^\s*(?:(?:의\s*)?(?:개정)?규정\s*)?(?:,|·|ㆍ|및|와|과|또는|내지)\s*$")
 #: 자리와 `개정규정` 사이에 올 수 있는 말.
 _PART_WORDS = re.compile(r"^(?:(?:단서|전단|후단|본문|각\s*호\s*외의\s*부분|각\s*호|각\s*목)\s*)+")
@@ -631,9 +641,10 @@ def _spread(low: int, high: int, make: Callable[[int], _Spot]) -> list[_Spot]:
 
 def _expand_range(first: _Spot, last: _Spot) -> list[_Spot]:
     """두 자리 사이를 같은 단계끼리 펼친다."""
-    if first.jo == last.jo and first.branch == last.branch:
+    if first.jo == last.jo:
         if (
-            first.hang is not None
+            first.branch == last.branch
+            and first.hang is not None
             and last.hang is not None
             and first.ho is None
             and last.ho is None
@@ -641,7 +652,8 @@ def _expand_range(first: _Spot, last: _Spot) -> list[_Spot]:
             return _spread(first.hang, last.hang, lambda n: _Spot(first.jo, first.branch, n))
         branched = first.ho_branch is not None or last.ho_branch is not None
         if (
-            not branched
+            first.branch == last.branch
+            and not branched
             and first.ho is not None
             and last.ho is not None
             and first.mok is None
@@ -650,6 +662,48 @@ def _expand_range(first: _Spot, last: _Spot) -> list[_Spot]:
             return _spread(
                 first.ho, last.ho, lambda n: _Spot(first.jo, first.branch, first.hang, n)
             )
+        if (
+            first.branch == last.branch
+            and first.ho is not None
+            and first.ho == last.ho
+            and first.ho_branch is not None
+            and last.ho_branch is not None
+            and first.mok is None
+            and last.mok is None
+        ):
+            return _spread(
+                first.ho_branch,
+                last.ho_branch,
+                lambda n: _Spot(first.jo, first.branch, first.hang, first.ho, None, n),
+            )
+        if (
+            first.branch is not None
+            and last.branch is not None
+            and first.hang == last.hang
+            and first.ho == last.ho
+            and first.mok == last.mok
+            and first.ho_branch == last.ho_branch
+        ):
+            return _spread(
+                first.branch,
+                last.branch,
+                lambda n: _Spot(first.jo, n, first.hang, first.ho, first.mok, first.ho_branch),
+            )
+    if (
+        first.hang is None
+        and last.hang is None
+        and first.ho is None
+        and last.ho is None
+        and first.jo != last.jo
+    ):
+        if last.jo - first.jo > 200:
+            return [first, last]
+        spots = [first]
+        spots.extend(_Spot(jo) for jo in range(first.jo + 1, last.jo))
+        if last.branch is not None:
+            spots.append(_Spot(last.jo))
+        spots.append(last)
+        return list(dict.fromkeys(spots))
     if first.branch is None and last.branch is None and first.hang is None and last.hang is None:
         return _spread(first.jo, last.jo, lambda n: _Spot(n))
     return [first, last]
@@ -666,6 +720,67 @@ def _expand_unit(first: _Spot, unit: str, high: int) -> list[_Spot]:
             first.mok, high, lambda n: _Spot(first.jo, first.branch, first.hang, first.ho, n)
         )
     return []
+
+
+#: 앞 자리에 이어 항·호·목만 적은 것. `제3조제1항 및 제2항`의 `제2항`이다.
+_MORE = re.compile(
+    r"\s*(?:,|·|ㆍ|및|와|과|또는)\s*(?P<at>제)\s*(?P<num>\d+)\s*(?P<unit>항|호|목)(?:\s*의\s*(?P<branch>\d+))?"
+    r"(?:\s*부터\s*제\s*(?P<high>\d+)\s*(?P=unit)\s*까지)?"
+)
+_UNIT_FIELD = {"항": "hang", "호": "ho", "목": "mok"}
+
+
+def _after_parens(body: str, at: int) -> int:
+    """`at`에서 시작하는 괄호 묶음을 건너뛴 자리를 돌려준다. 닫히지 않으면 그대로 둔다."""
+    while True:
+        start = at
+        while start < len(body) and body[start].isspace():
+            start += 1
+        if start >= len(body) or body[start] != "(":
+            return at
+        depth = 0
+        for index in range(start, len(body)):
+            depth += {"(": 1, ")": -1}.get(body[index], 0)
+            if depth == 0:
+                at = index + 1
+                break
+        else:
+            return at
+
+
+def _continued(body: str, tokens: list[_Token]) -> list[_Token]:
+    """괄호 밖 자리마다 뒤에 이어 적은 항·호·목을 자리로 더한다."""
+    taken = {token.start for token in tokens}
+    added: list[_Token] = []
+    for token in tokens:
+        last, end = token.spots[-1], token.end
+        while (more := _MORE.match(body, _after_parens(body, end))) is not None:
+            unit, number = more.group("unit"), int(more.group("num"))
+            if more.start("at") in taken or getattr(last, _UNIT_FIELD[unit]) is None:
+                break
+            high = int(more.group("high") or number)
+            spots = tuple(_spread(number, high, partial(_set_unit, last, unit)))
+            if unit == "호":
+                branch = int(more.group("branch")) if more.group("branch") else None
+                spots = tuple(replace(spot, ho_branch=branch) for spot in spots)
+            added.append(_Token(more.start("at"), more.end(), spots))
+            taken.add(more.start("at"))
+            last, end = spots[-1], more.end()
+    return [*tokens, *added]
+
+
+def _outside_parens(body: str, tokens: tuple[_Token, ...]) -> list[int]:
+    """괄호 밖에 있는 자리의 번호를 돌려준다. 괄호 안 자리는 대상이 아니다."""
+    depth, depths = 0, []
+    for char in body:
+        depths.append(depth)
+        depth = max(0, depth + {"(": 1, ")": -1}.get(char, 0))
+    return [index for index, token in enumerate(tokens) if depths[token.start] == 0]
+
+
+def _gap(body: str, start: int, end: int) -> str:
+    """두 자리 사이 글에서 괄호 묶음을 뺀다."""
+    return body[_after_parens(body, start) : end]
 
 
 def _scan_places(body: str, view: _View) -> _Scan:
@@ -732,6 +847,7 @@ def _scan_places(body: str, view: _View) -> _Scan:
         taken.append((matched.start(), matched.end()))
 
     tokens.sort(key=lambda token: (token.start, token.end))
+    tokens = sorted(_continued(body, tokens), key=lambda token: (token.start, token.end))
     return _Scan(tuple(tokens), same_targets, unresolved)
 
 
@@ -740,7 +856,7 @@ def _marks_target(body: str, token: _Token) -> bool:
     before = body[max(0, token.start - 8) : token.start]
     if _OLD_PREFIX.search(before) is not None:
         return False
-    after = _PART_WORDS.sub("", body[token.end :].lstrip())
+    after = _PART_WORDS.sub("", body[_after_parens(body, token.end) :].lstrip())
     amended = re.match(r"^(?:의\s*)?개정규정", after)
     if amended is not None:
         rest = after[amended.end() :].lstrip()
@@ -757,15 +873,16 @@ def _token_flags(body: str, scan: _Scan) -> list[bool]:
     """이어 나열된 자리 가운데 대상인 것에 표시를 단다."""
     tokens = scan.tokens
     flags = [False] * len(tokens)
+    outer = _outside_parens(body, tokens)
     index = 0
-    while index < len(tokens):
+    while index < len(outer):
         end = index
-        while end + 1 < len(tokens):
-            gap = body[tokens[end].end : tokens[end + 1].start]
+        while end + 1 < len(outer):
+            gap = _gap(body, tokens[outer[end]].end, tokens[outer[end + 1]].start)
             if _CONNECTOR.match(gap) is None:
                 break
             end += 1
-        group = range(index, end + 1)
+        group = outer[index : end + 1]
         if any(_marks_target(body, tokens[position]) for position in group):
             for position in group:
                 flags[position] = True
@@ -816,6 +933,11 @@ def _classify(clause: str, view: _View, promulgated: date, act_start: date | Non
         if unresolved and certain:
             certain = False
             reason = _R_UNRESOLVED
+        applies = kind in (NEW_FROM, OLD_BEFORE, ALSO_BEFORE, TREATED_AS)
+        missed = not kept_targets and (bool(spots) or "개정규정" in body)
+        if applies and certain and (scan.same_targets or missed):
+            certain = False
+            reason = _R_TARGETS_UNSURE
         return _Read(
             kind, targets, mentions, spots, starts_on, event, until, certain, reason, kept_targets
         )
@@ -883,8 +1005,7 @@ def _grace_until(body: str, act_start: date | None) -> date | None:
     matched = _DURATION.search(body)
     if matched is None:
         return None
-    end = _add_period(act_start, int(matched.group(1)), matched.group(2))
-    return end - timedelta(days=1)
+    return _inclusive_end(act_start, int(matched.group(1)), matched.group(2))
 
 
 def _looks_expires(body: str) -> bool:
@@ -911,10 +1032,10 @@ def _expires_until(body: str, act_start: date | None, promulgated: date) -> date
         base = promulgated
     if base is None:
         return None
-    end = _add_period(base, int(matched.group(1)), matched.group(2))
     if any(word in body for word in ("경과한 날", "지난 날", "지나")):
+        end = _add_period(base, int(matched.group(1)), matched.group(2))
         return end + timedelta(days=1)
-    return end - timedelta(days=1)
+    return _inclusive_end(base, int(matched.group(1)), matched.group(2))
 
 
 def _start_day(body: str, promulgated: date) -> date | None:
@@ -1164,4 +1285,5 @@ _R_EXPIRES = "효력이 끝나는 날을 정한 문장이라 유효기간으로 
 _R_EXPIRES_BAD = "효력이 끝나는 날을 읽지 못해 유효기간을 비웠다."
 _R_OTHER_LAW = "다른 법령의 개정이나 관계를 다룬 규정이라 내용은 들여다보지 않았다."
 _R_OTHER = "아는 규칙 모양에 맞지 않아 그 밖의 규칙으로 두었다."
+_R_TARGETS_UNSURE = "대상 조문을 앞에서 물려받았거나 찾지 못해 확실하지 않다."
 _R_UNRESOLVED = "가리키는 자리를 찾지 못해 확실하지 않은 규칙으로 두었다."

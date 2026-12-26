@@ -130,23 +130,24 @@ class SecClient:
         self,
         cik: str,
         *,
-        forms: Iterable[str] | None = None,
+        forms: str | Iterable[str] | None = None,
         amendments: bool = False,
         start: str | None = None,
         end: str | None = None,
     ) -> list[dict[str, Any]]:
         """회사 하나의 공시 목록을 최근 것부터 읽는다. 없는 CIK면 빈 목록이다.
 
-        `forms`는 남길 서식(`10-K` 등), `start`와 `end`는 제출한 날(`YYYY-MM-DD`)이다. API에는
-        거르는 조건이 없어 받은 뒤에 거르지만, 기간 밖의 오래된 파일은 받지 않는다. `amendments`를
-        켜면 각 서식의 `/A` 수정 보고서도 함께 남긴다.
+        `forms`는 남길 서식(`10-K` 등)이고, 하나를 글자로 주거나 목록으로 줄 수 있다. `start`와
+        `end`는 제출한 날(`YYYY-MM-DD`)이다. API에는 거르는 조건이 없어 받은 뒤에 거르지만, 기간
+        밖의 오래된 파일은 받지 않는다. `amendments`를 켜면 각 서식의 `/A` 수정 보고서도 함께
+        남긴다.
         """
         code = cik_code(cik)
         if forms is None:
             wanted = None
         else:
             wanted = set()
-            for form in forms:
+            for form in _form_list(forms):
                 checked = _check_form(form)
                 wanted.add(checked)
                 if amendments:
@@ -191,9 +192,7 @@ class SecClient:
             and not item["name"].startswith(".")
         ]
         values = [name for name in names if name.endswith("_htm.xml")]
-        if not values:
-            return {}
-        if len(values) != 1:
+        if len(values) > 1:
             raise _invalid("값 파일이 하나가 아닙니다.")
         labels = [name for name in names if name.endswith("_lab.xml")]
         if len(labels) > 1:
@@ -203,7 +202,13 @@ class SecClient:
         else:
             definitions = [name for name in names if name.endswith(".xsd")]
             if len(definitions) != 1:
-                raise _invalid("이름 파일이 없습니다.")
+                if values:
+                    raise _invalid("이름 파일이 없습니다.")
+                return {}
+        if not values:
+            values = _paired_values(names, definitions[0])
+            if not values:
+                return {}
         value_bytes = self._get_bytes(f"{folder}/{values[0]}", WWW_URL)
         if value_bytes is None:
             raise _invalid("목록에 있는 파일이 없습니다.")
@@ -328,6 +333,21 @@ def _check_contact(contact: ApiKey) -> ApiKey:
     if _EMAIL.fullmatch(contact.secret) is None:
         raise ValueError(f"{CONTACT_LABEL}는 me@example.com 같은 이메일이어야 합니다.")
     return contact
+
+
+def _form_list(forms: str | Iterable[str]) -> list[str]:
+    """서식 하나를 글자로 받으면 한 자리 목록으로 바꾼다."""
+    if isinstance(forms, str):
+        return [forms]
+    if isinstance(forms, Iterable):
+        return list(forms)
+    raise ValueError("서식은 10-K처럼 글이거나 글자의 목록이어야 합니다.")
+
+
+def _paired_values(names: list[str], definition: str) -> list[str]:
+    """이름 파일과 줄기가 같은 값 XML. 인라인 XBRL이 아닌 공시에 쓴다."""
+    base = definition.removesuffix("_lab.xml").removesuffix(".xsd")
+    return [name for name in names if name == f"{base}.xml"]
 
 
 def _check_form(form: str) -> str:

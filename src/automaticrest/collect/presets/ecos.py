@@ -213,7 +213,7 @@ def _rows_from_body(
     total = _int_field(section, "list_total_count")
     row = section.get("row")
     if isinstance(row, dict):
-        row = [row]
+        row = [row] if row else None
     if total != 0 and not isinstance(row, list):
         raise ApiError(
             SERVICE, "invalid-response", "행이 있어야 하는데 row가 목록이 아닙니다.", status=status
