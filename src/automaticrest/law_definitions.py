@@ -84,6 +84,7 @@ class _Ctx:
     title: str = ""
     list_article: str = ""
     list_paragraph: str = ""
+    places: tuple[str, ...] = ()
 
 
 def _num(value: str) -> tuple[str, str]:
@@ -210,9 +211,18 @@ def _article_place(place: str) -> str:
     return match.group(1) if match else place
 
 
-_PART_ARTICLE = re.compile(r"제\s*(\d+)\s*조(?:\s*의\s*(\d+))?")
-_PART_PARAGRAPH = re.compile(r"제\s*(\d+)\s*항(?:\s*의\s*(\d+))?")
-_PART_ITEM = re.compile(r"제\s*(\d+)\s*호(?:\s*의\s*(\d+))?")
+#: 범위에 적는 자리 하나. `이 항`, `같은 조`, `제5조의2`처럼 적고, 이어 적으면 한 자리다.
+_REF_UNIT = (
+    r"(?:(?:이|같은)\s*(?:법|영|규칙|조례|편|장|절|관|조|항|호)"
+    r"|제\s*\d+\s*(?:조|항|호)(?:\s*의\s*\d+)?)"
+)
+_REF = re.compile(rf"{_REF_UNIT}(?:\s*{_REF_UNIT})*")
+_REF_PART = re.compile(
+    r"(?P<word>이|같은)\s*(?P<unit>법|영|규칙|조례|편|장|절|관|조|항|호)"
+    r"|제\s*(?P<num>\d+)\s*(?P<level>조|항|호)(?:\s*의\s*(?P<branch>\d+))?"
+)
+_REF_LEVELS = ("조", "항", "호")
+_REF_SCOPES = ("article", "paragraph", "item")
 _SCOPE_REF_END = re.compile(
     r"(?:제\s*\d+\s*조(?:\s*의\s*\d+)?"
     r"(?:\s*제\s*\d+\s*항(?:\s*의\s*\d+)?)?"
@@ -221,53 +231,64 @@ _SCOPE_REF_END = re.compile(
     r"|제\s*\d+\s*호(?:\s*의\s*\d+)?)"
     r"\s*에서\s*$"
 )
+#: 행의 글머리. `제3조(제목) ① 1. 가.`처럼 자리를 적은 부분이다.
+_ROW_HEAD = re.compile(
+    r"^(?:제\d+조(?:의\d+)?\s*\([^)]*\)\s*)?(?:[①-⑳]\s*)?"
+    r"(?:\d+(?:의\d+)?\.\s*)?(?:[가-하]\.\s*)?"
+)
+#: 나란히 적은 자리 사이에 올 수 있는 말.
+_REF_JOIN = re.compile(
+    r"(?:각\s*[호목](?:\s*외의\s*부분)?|본문|단서|전단|후단"
+    r"|부터|까지|내지|및|또는|와|과|,|·|ㆍ)\s*$"
+)
+_THIS_LAW = re.compile(r"이\s*(?:법|영|규칙|조례|조|항)\s*$")
+_LAST_REF = re.compile(rf"{_REF_UNIT}\s*$")
 
 
-def _unit(match: re.Match[str] | None, unit: str) -> str:
-    """번호와 가지번호를 자리 조각으로 만든다."""
-    if not match:
-        return ""
-    branch = f"의{match.group(2)}" if match.group(2) else ""
-    return f"제{match.group(1)}{unit}{branch}"
+def _place_parts(place: str) -> list[str]:
+    """자리를 조·항·호 조각으로 나눈다. 없는 조각은 빈 글이다."""
+    match = re.match(r"(제\d+조(?:의\d+)?)?(제\d+항(?:의\d+)?)?(제\d+호(?:의\d+)?)?", place)
+    return [part or "" for part in match.groups()] if match else ["", "", ""]
 
 
-def _paragraph_place(place: str) -> str:
-    """자리에서 조·항 부분만 돌려준다."""
-    match = re.match(r"(제\d+조(?:의\d+)?제\d+항(?:의\d+)?)", place)
-    return match.group(1) if match else place
+def _resolve_ref(text: str, place: str, last: str = "") -> tuple[str, str | None] | None:
+    """범위 참조 하나를 범위 이름과 자리로 바꾼다. `last`는 나란히 적은 바로 앞 자리다."""
+    own, before = _place_parts(place), _place_parts(last or place)
+    parts: list[str] | None = None
+    whole = ""
+    for match in _REF_PART.finditer(text):
+        unit = match.group("unit") or match.group("level")
+        if unit not in _REF_LEVELS:
+            if match.group("word") == "이":
+                whole = _SCOPE_WORD[unit]
+            continue
+        level = _REF_LEVELS.index(unit)
+        if match.group("word"):
+            parts = (own if match.group("word") == "이" else before)[: level + 1]
+            continue
+        if parts is None:
+            # `제12항제3호 및 제4호`의 제4호는 앞 자리에, 홀로 적은 항·호는 이 조에 붙는다.
+            parts = before if before[level] else own
+        branch = f"의{match.group('branch')}" if match.group("branch") else ""
+        parts = [*parts, "", ""][:level]
+        parts.append(f"제{match.group('num')}{unit}{branch}")
+    if parts is None:
+        return (whole, None) if whole else None
+    return _REF_SCOPES[len(parts) - 1], "".join(parts)
 
 
-def _resolve_ref(text: str, place: str) -> tuple[str, str | None] | None:
-    """범위 참조 하나를 범위 이름과 자리로 바꾼다."""
-    article = _PART_ARTICLE.search(text)
-    paragraph = _PART_PARAGRAPH.search(text)
-    item = _PART_ITEM.search(text)
-    this_article = re.search(r"이\s*조(?!례)", text)
-    this_paragraph = re.search(r"이\s*항", text)
-    this_item = re.search(r"이\s*호", text)
-    if not (article or paragraph or item or this_article or this_paragraph or this_item):
-        word = re.search(r"이\s*(법|영|규칙|조례|편|장|절|관)", text)
-        if word:
-            return _SCOPE_WORD[word.group(1)], None
-        return None
-    if this_item and not item:
-        return "item", place
-    base_article = _unit(article, "조") if article else _article_place(place)
-    if paragraph or item or this_paragraph or this_item:
-        if paragraph:
-            base_paragraph = base_article + _unit(paragraph, "항")
-        elif this_paragraph and not article:
-            base_paragraph = _paragraph_place(place)
-        elif article:
-            base_paragraph = base_article
-        else:
-            base_paragraph = _paragraph_place(place)
-        if item:
-            return "item", base_paragraph + _unit(item, "호")
-        if this_item:
-            return "item", place
-        return "paragraph", base_paragraph
-    return "article", base_article
+def _in_this_law(front: str) -> bool:
+    """자리 앞의 글을 보고 그 자리가 이 법령의 것인지 본다.
+
+    시행령의 `법 제5조제2항에서`는 법의 자리다. 분명히 이 법령인 것만 참이다.
+    """
+    rest = _ROW_HEAD.sub("", front).rstrip()
+    while rest and _THIS_LAW.search(rest) is None:
+        cut = _REF_JOIN.search(rest) or _LAST_REF.search(rest)
+        if cut is None:
+            return rest[-1] in ".。"
+        rest = rest[: cut.start()].rstrip()
+    return True
 
 
 def _explicit_scope(before: str) -> str:
@@ -276,30 +297,40 @@ def _explicit_scope(before: str) -> str:
     return _SCOPE_WORD[match.group(1)] if match else ""
 
 
+_QUOTED_SPAN = re.compile('“[^”]*”|\u2018[^\u2019]*\u2019|"[^"]*"')
+_SEPS = ",;\uff0c\uff1b"
+_OPENERS = "([{\uff08"
+_CLOSERS = ")]}\uff09"
+
+
 def _last_sep_outside(text: str, seps: str) -> int:
-    """괄호와 따옴표 밖에서 마지막으로 나온 구분자의 위치를 찾는다."""
+    """닫힌 괄호와 따옴표 밖에서, 마지막 구절이 시작하기 바로 앞의 위치를 찾는다.
+
+    닫히지 않은 괄호 안이면 그 안에서 찾는다. `구청장(자치구의 구청장을 말하며,`처럼 괄호 안의
+    풀이가 쉼표로 끝나거나 괄호가 막 열렸으면, 줄여 부르는 것은 괄호 앞의 말이다.
+    """
+    masked = _QUOTED_SPAN.sub(lambda match: " " * len(match.group(0)), text).rstrip()
+    end = len(masked)
+    if masked.endswith(tuple(_SEPS + _OPENERS)):
+        opened: list[int] = []
+        for index, char in enumerate(masked):
+            if char in _OPENERS:
+                opened.append(index)
+            elif char in _CLOSERS and opened:
+                opened.pop()
+        end = opened[-1] if opened else end
     depth = 0
-    closing = ""
-    last = -1
-    for index, char in enumerate(text):
-        if closing:
-            if char == closing:
-                closing = ""
-            continue
-        if char in "\u2018\u201c":
-            closing = "\u201d" if char == "\u201c" else "\u2019"
-            continue
-        if char == '"':
-            closing = '"'
-            continue
-        if char in "([{\uff08":
+    for index in range(end - 1, -1, -1):
+        char = masked[index]
+        if char in _CLOSERS:
             depth += 1
-        elif char in ")]}\uff09":
-            if depth:
-                depth -= 1
-        elif depth == 0 and char in seps:
-            last = index
-    return last
+        elif char in _OPENERS:
+            if not depth:
+                return index
+            depth -= 1
+        elif not depth and char in seps:
+            return index
+    return -1
 
 
 def _phrase_before(sentence: str, bracket_at: int) -> tuple[str, bool]:
@@ -340,7 +371,8 @@ def find_definitions(rows: Iterable[Mapping[str, str]]) -> tuple[Definition, ...
     )
     row_list = [row for _, row in ordered]
     ranges = _heading_ranges(row_list)
-    ctx = _Ctx()
+    spots = [_place(row, _Ctx()) for row in row_list if row.get("구분") in _REF_LEVELS]
+    ctx = _Ctx(places=tuple(dict.fromkeys(spots)))
     found: list[Definition] = []
     seen: set[tuple[str, str, str, str, str]] = set()
 
@@ -484,6 +516,18 @@ def _from_row(
     return out
 
 
+def _ref_before(text: str, place: str) -> tuple[str, str, bool]:
+    """용어 바로 앞에 적힌 자리를 범위로 읽는다. 셋째 값은 다른 법령의 자리로 보인다는 뜻이다."""
+    front = text.strip()
+    ref = _SCOPE_REF_END.search(front)
+    if ref is None:
+        return "", "", False
+    if not _in_this_law(front[: ref.start()]):
+        return "", "", True
+    found = _resolve_ref(ref.group(0), place)
+    return (found[0], found[1] or "", False) if found else ("", "", False)
+
+
 def _iran(
     text: str,
     item_text: str,
@@ -505,12 +549,10 @@ def _iran(
         sentence = _sentence_at(text, match.start())
         before = text[: match.start()]
         scope = _explicit_scope(before[-30:])
-        ref_scope = _SCOPE_REF_END.search(before.strip())
         ref_place = ""
-        if ref_scope and not scope:
-            resolved = _resolve_ref(ref_scope.group(0), place)
-            if resolved:
-                scope, ref_place = resolved[0], resolved[1] or ""
+        elsewhere = False
+        if not scope:
+            scope, ref_place, elsewhere = _ref_before(before, place)
         # “甲” 또는 “乙”이란처럼 앞 이름도 같은 정의를 받는다.
         terms = [term]
         head = before.rstrip()
@@ -526,11 +568,7 @@ def _iran(
         if not scope and not ref_place:
             scope = _explicit_scope(head[-30:])
             if not scope:
-                tail_ref = _SCOPE_REF_END.search(head.strip())
-                if tail_ref:
-                    resolved = _resolve_ref(tail_ref.group(0), place)
-                    if resolved:
-                        scope, ref_place = resolved[0], resolved[1] or ""
+                scope, ref_place, elsewhere = _ref_before(head, place)
         at_start = bool(re.match(r"\s*(?:\d+\.\s*|[①-⑳]\s*)?[“\"]", sentence))
         says = bool(re.search(r"(?:말한다|의미한다|뜻한다|말하며|의미하며)", sentence))
         in_def_article = "정의" in ctx.title
@@ -547,6 +585,9 @@ def _iran(
                 scope = "article"
                 certain = False
                 reason = "범위가 적혀 있지 않아 이 조로 짐작했다."
+            if elsewhere:
+                certain = False
+                reason = "다른 법령의 자리에서 쓰는 말일 수 있어 범위를 짐작했다."
         shown = item_text if in_list and kind == "호" else sentence
         for name in terms:
             if name in _TRAP_WORDS:
@@ -680,24 +721,44 @@ def _match_start_in_sentence(text: str, sentence: str, index: int) -> int:
     return max(0, index - start)
 
 
+def _between(first: str, last: str, ctx: _Ctx) -> list[str]:
+    """`제3조부터 제6조까지`의 사이에 있는 자리를 이 법령의 행에서 찾는다."""
+    low, high = _place_parts(first), _place_parts(last)
+    level = max(index for index, part in enumerate(high) if part)
+    if low[:level] != high[:level] or not low[level] or any(low[level + 1 :]):
+        return []
+    return [
+        spot
+        for spot in ctx.places
+        if _place_key(first) < _place_key(spot) < _place_key(last)
+        and _place_parts(spot)[:level] == high[:level]
+        and not any(_place_parts(spot)[level + 1 :])
+    ]
+
+
 def _ira_scopes(scope_text: str, place: str, ctx: _Ctx) -> list[tuple[str, str | None, bool, str]]:
     """이하 뒤의 범위 말을 범위 목록으로 바꾼다."""
     cleaned = scope_text.strip()
     if not cleaned:
         return [("law", "", True, "이하로 줄여 부르는 모양이 분명하다.")]
-    body = re.sub(r"에서\s*$", "", cleaned).strip()
     results: list[tuple[str, str | None, bool, str]] = []
     seen: set[tuple[str, str | None]] = set()
-    for token in re.split(r"\s*(?:및|또는|,|와|과)\s*", body):
-        found = _resolve_ref(token, place) if token.strip() else None
-        if found is None:
+    last, end = "", 0
+    for match in _REF.finditer(cleaned):
+        gap, end = cleaned[end : match.start()], match.end()
+        found = _resolve_ref(match.group(0), place, last)
+        # `별표 제3호`는 조문의 자리가 아니다.
+        if found is None or re.search(r"(?:별표|서식)\s*(?:\d+(?:의\d+)?)?\s*$", gap):
             continue
-        key = (found[0], found[1])
-        if key in seen:
-            continue
-        seen.add(key)
-        reason = "적힌 범위에서 줄여 부르는 모양이 분명하다."
-        results.append((found[0], found[1], True, reason))
+        spots = [found]
+        if found[1] and last and re.fullmatch(r"\s*(?:부터|내지|~)\s*", gap):
+            spots = [*((found[0], spot) for spot in _between(last, found[1], ctx)), found]
+        for spot in spots:
+            if spot not in seen:
+                seen.add(spot)
+                reason = "적힌 범위에서 줄여 부르는 모양이 분명하다."
+                results.append((spot[0], spot[1], True, reason))
+        last = found[1] or last
     if results:
         return results
     return [("law", "", False, "범위 말을 읽지 못해 법 전체로 짐작했다.")]
