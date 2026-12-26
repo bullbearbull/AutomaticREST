@@ -600,6 +600,25 @@ def test_the_same_text_in_one_block_is_not_a_change(
         )
 
 
+def test_a_first_item_stuck_to_the_period_is_still_split() -> None:
+    base = {"조문번호": "4", "조문제목": "가상"}
+    intro = "① 다음 각 호의 것을 말한다."
+    split = [
+        _row("조", "제4조(가상)", **base),
+        _row("항", intro, 항번호="①", **base),
+        _row("호", "1. 연필", 항번호="①", 호번호="1.", **base),
+        _row("호", "2. 공책", 항번호="①", 호번호="2.", **base),
+    ]
+    block = [_row("조", f"제4조(가상) {intro}1. 연필2. 공책", **base)]
+    versions = _years([split, block, split])
+
+    timeline = build_timeline(versions)
+
+    assert len(timeline.spans) == len(split)
+    assert {span.valid_from for span in timeline.spans} == {"2020-02-01"}
+    assert _rebuilt(timeline, "2021-02-01") == Counter((row["구분"], row["내용"]) for row in block)
+
+
 def test_a_change_inside_one_block_is_placed_on_its_paragraph() -> None:
     versions = _years([_split_article(), _block_article("둘째 항을 고쳤다.")])
     timeline = build_timeline(versions)
