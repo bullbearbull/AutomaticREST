@@ -14,6 +14,8 @@ OPEN_END = "2999-12-31"
 _ONE_DAY = timedelta(days=1)
 _KINDS = ("제목", "조", "항", "호", "목", "부칙")
 _SUB_KINDS = ("항", "호", "목")
+#: 수집 파일에 함께 있는, 조문이 아닌 설명 글이다. 시간표에는 넣지 않는다.
+_PLAIN_KINDS = ("제개정이유", "개정문")
 # 개정·신설·시행일 표시는 글의 뜻을 바꾸지 않는다.
 _MARK = re.compile(r"<[^>]*(?:개정|신설|삭제|이동)[^>]*>|\[[^\]]*(?:개정|신설|시행일|삭제)[^\]]*\]")
 _SPACE = re.compile(r"\s+")
@@ -24,6 +26,14 @@ _HEADING_PLACE = re.compile(r"^(제\d+[편장절관])")
 _CIRCLED = {chr(0x2460 + i): i + 1 for i in range(20)}
 _NUMBER = re.compile(r"(\d+)(?:의(\d+))?")
 _DIGITS = re.compile(r"\d+")
+# 한 덩어리로 온 조를 나눌 때 쓰는 번호들이다.
+_ANY_MARK = re.compile(r"<[^>]*>|\[[^\]]*\]")
+_HANG_AT = re.compile(r"[①-⑳]")
+_HO_AT = re.compile(r"(?<![\d.])(\d{1,3})(?:의(\d{1,2}))?\.(?!\d)")
+_MOK_ORDER = "가나다라마바사아자차카타파하"
+#: `한다.`, `있다.`처럼 문장을 맺는 `다.`의 앞 글자 받침(ㄴ, ㄶ, ㅄ, ㅆ, ㅌ, ㅍ)이다.
+_ENDING_FINALS = frozenset({4, 6, 18, 20, 25, 26})
+_GONE_REASON = "다음 판에 없어 삭제된 것으로 본다."
 
 
 @dataclass(frozen=True)
@@ -65,6 +75,8 @@ class Span:
     certain: bool
     reason: str
     variants: tuple[Variant, ...] = ()
+    #: 이 자리가 따로 행이 아니라 조 행의 글 안에 적혀 있던 기간들(처음, 끝)이다.
+    folded: tuple[tuple[str, str], ...] = ()
 
 
 @dataclass
@@ -121,6 +133,7 @@ class _Unit:
     norm: str
     deleted: bool
     identity: int = -1
+    folded: bool = False
 
 
 @dataclass
@@ -184,12 +197,26 @@ class _Builder:
     variant_from: date | None = None
     identity: int = -1
     span: Span | None = None
+    folded: list[tuple[str, str]] = field(default_factory=list)
+    folded_from: date | None = None
+
+    def fold(self, day: date, folded: bool) -> None:
+        """그날부터 따로 행인지, 조 행 안의 글인지 적는다."""
+        if folded and self.folded_from is None:
+            self.folded_from = day
+        elif not folded and self.folded_from is not None:
+            self.folded.append((self.folded_from.isoformat(), (day - _ONE_DAY).isoformat()))
+            self.folded_from = None
 
     def finish(self) -> Span:
         """이전 구간부터 차례로 굳혀 돌려준다."""
         if self.span is not None:
             return self.span
         previous = self.previous.finish() if self.previous is not None else None
+        valid_to = (self.valid_to or date(2999, 12, 31)).isoformat()
+        folded = list(self.folded)
+        if self.folded_from is not None:
+            folded.append((self.folded_from.isoformat(), valid_to))
         self.span = Span(
             key=self.key,
             place=self.place,
@@ -197,13 +224,14 @@ class _Builder:
             title=self.title,
             text=self.text,
             valid_from=self.valid_from.isoformat(),
-            valid_to=(self.valid_to or date(2999, 12, 31)).isoformat(),
+            valid_to=valid_to,
             change=self.change,
             made_by=self.made_by,
             previous=previous,
             certain=self.certain,
             reason=self.reason,
             variants=tuple(self.variants),
+            folded=tuple(folded),
         )
         return self.span
 
@@ -301,6 +329,8 @@ def _read_state(
     current: _Group | None = None
     for row in version.rows:
         kind = row.get("구분", "")
+        if kind in _PLAIN_KINDS:
+            continue
         if kind not in _KINDS:
             raise ValueError("행의 구분이 정해진 것과 다르다.")
         if kind == "부칙":
@@ -325,6 +355,8 @@ def _read_state(
             current.move_to = move_to
         if kind == "조":
             current.future_day = _future_day(row, day)
+    for group in groups:
+        _unfold(group, day)
     futures: list[_Group] = []
     present: list[_Group] = []
     row_index = {id(row): i for i, row in enumerate(version.rows)}
@@ -345,6 +377,107 @@ def _read_state(
         losers=losers,
     )
     return state, futures
+
+
+def _unfold(group: _Group, day: date) -> None:
+    """조 행 하나에 항·호·목이 모두 적혀 있으면 자리를 나눠 읽는다.
+
+    나눈 자리는 앞뒤 판과 견주는 데만 쓰고, 행은 받은 그대로 둔다.
+    """
+    if len(group.units) != 1 or group.head.kind != "조":
+        return
+    row = group.head.row
+    pieces = _split_block(row.get("내용", ""))
+    if len(pieces) < 2:
+        return
+    head_text, subs = pieces[0], pieces[1:]
+    head = group.head
+    head.norm = _norm(head_text[2], "조")
+    head.deleted = _is_deleted(head_text[2], "조")
+    group.future_day = _future_day({**row, "내용": head_text[2]}, day)
+    for kind, numbers, text in subs:
+        piece = {**row, "항번호": "", "호번호": "", "목번호": "", **numbers, "내용": text}
+        piece["구분"] = kind
+        for name in ("항가지번호", "호가지번호", "목가지번호"):
+            piece[name] = ""
+        unit = _unit(piece, kind, group.number)
+        unit.folded = True
+        group.units.append(unit)
+
+
+def _split_block(text: str) -> list[tuple[str, dict[str, str], str]]:
+    """한 덩어리 글을 (구분, 번호, 글) 조각으로 나눈다. 첫 조각은 조의 머리다.
+
+    항은 원 번호에서, 호와 목은 `각 호`·`각 목`이라 적은 뒤에 차례가 맞는
+    번호에서만 나눈다.
+    """
+    # 개정 표시 안의 날짜는 번호로 보지 않게 같은 길이로 가린다.
+    plain = _ANY_MARK.sub(lambda found: "_" * len(found.group()), text)
+    starts: list[tuple[int, str, dict[str, str]]] = []
+    hang = ""
+    bounds = [found.start() for found in _HANG_AT.finditer(plain)]
+    for at, end in zip([0, *bounds], [*bounds, len(plain)], strict=True):
+        if at in bounds:
+            hang = plain[at]
+            starts.append((at, "항", {"항번호": hang}))
+        else:
+            hang = ""
+        starts.extend(_split_ho(plain, at, end, hang))
+    head = text[: starts[0][0] if starts else len(text)]
+    pieces: list[tuple[str, dict[str, str], str]] = [("조", {}, head)]
+    for index, (at, kind, numbers) in enumerate(starts):
+        end = starts[index + 1][0] if index + 1 < len(starts) else len(text)
+        pieces.append((kind, numbers, text[at:end]))
+    return pieces
+
+
+def _split_ho(plain: str, at: int, end: int, hang: str) -> list[tuple[int, str, dict[str, str]]]:
+    """항 하나(또는 조) 안의 호와 목이 시작하는 자리를 찾는다."""
+    intro = plain.find("각 호", at, end)
+    if intro < 0:
+        return []
+    found: list[tuple[int, str, str]] = []
+    main, branch = 0, 1
+    for match in _HO_AT.finditer(plain, intro, end):
+        number, extra = int(match.group(1)), int(match.group(2) or 1)
+        following = number == main + 1 and match.group(2) is None
+        branched = number == main and match.group(2) is not None and extra > branch
+        if following or branched:
+            main, branch = number, extra
+            found.append((match.start(), "호", match.group()))
+    out: list[tuple[int, str, dict[str, str]]] = []
+    for index, (start, kind, label) in enumerate(found):
+        stop = found[index + 1][0] if index + 1 < len(found) else end
+        ho = {"항번호": hang, "호번호": label}
+        out.append((start, kind, ho))
+        moks = _split_mok(plain, start, stop)
+        out.extend((where, "목", {**ho, "목번호": mok}) for where, mok in moks)
+    return out
+
+
+def _split_mok(plain: str, at: int, end: int) -> list[tuple[int, str]]:
+    """호 하나 안의 목이 시작하는 자리를 가, 나, 다 차례로 찾는다."""
+    cursor = plain.find("각 목", at, end)
+    if cursor < 0:
+        return []
+    out: list[tuple[int, str]] = []
+    for syllable in _MOK_ORDER:
+        label = f"{syllable}."
+        where = plain.find(label, cursor, end)
+        while syllable == "다" and where > 0 and _ends_sentence(plain[where - 1]):
+            where = plain.find(label, where + 1, end)
+        if where < 0:
+            break
+        out.append((where, label))
+        cursor = where + len(label)
+    return out
+
+
+def _ends_sentence(before: str) -> bool:
+    """이 글자 뒤의 `다.`가 번호가 아니라 문장의 끝인지 본다."""
+    if before in "이니하":
+        return True
+    return "가" <= before <= "힣" and (ord(before) - ord("가")) % 28 in _ENDING_FINALS
 
 
 def _synthetic_state(base: _State, futures: list[_Group]) -> _State:
@@ -458,6 +591,11 @@ class _TimelineBuilder:
                     self._mark_uncertain(
                         unit, state, "예고 뒤에 다른 판이 조를 고쳐 확실하지 않다."
                     )
+        for group in state.groups:
+            for unit in group.units:
+                current = self.active.get(unit.identity)
+                if current is not None:
+                    current.fold(state.day, unit.folded)
         self.prev_groups = state.groups
         self.prev_headings = state.headings
         self.prev_addenda = state.addenda
@@ -812,9 +950,23 @@ class _TimelineBuilder:
             self.addendum_builders.append(builder)
             self.active_addenda[unit.identity] = builder
         else:
+            self._close_gone(unit, state)
             self.builders.append(builder)
             self.active[unit.identity] = builder
         return builder
+
+    def _close_gone(self, unit: _Unit, state: _State) -> None:
+        """같은 자리에 새 글이 오면, 사라진 것으로 열어 둔 구간을 닫는다."""
+        for identity, old in list(self.active.items()):
+            if (
+                old.change == "deleted"
+                and old.reason == _GONE_REASON
+                and old.place == unit.place
+                and old.kind == unit.kind
+                and old.valid_from < state.day
+            ):
+                old.valid_to = state.day - _ONE_DAY
+                del self.active[identity]
 
     def _replace(
         self,
@@ -866,6 +1018,9 @@ class _TimelineBuilder:
 
     def _continue(self, builder: _Builder, unit: _Unit, state: _State) -> None:
         """표기만 달라진 글은 구간을 잇고 옛 표기를 남긴다."""
+        if unit.folded:
+            builder.place = unit.place
+            return
         if builder.text != unit.text or builder.title != unit.title:
             start = builder.variant_from or builder.valid_from
             if start < state.day:
@@ -928,7 +1083,7 @@ class _TimelineBuilder:
             made_by=str(state.version.number),
             previous=builder,
             certain=False,
-            reason="다음 판에 없어 삭제된 것으로 본다.",
+            reason=_GONE_REASON,
             variant_from=state.day,
             identity=unit.identity,
         )
