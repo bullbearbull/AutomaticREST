@@ -44,6 +44,7 @@ YTD = "YTD"
 VALUE_KEY = "value"
 NAME_SUFFIX = "name"
 MESSAGE_KEY = "message"
+TOPICS_KEY = "topics"
 ID_KEY = "id"
 PAGES_KEY = "pages"
 SOURCE_KEY = "sourceid"
@@ -69,7 +70,7 @@ _NO_SOURCE = f"응답에 {SOURCE_KEY} 값이 없습니다."
 _NO_INDICATOR_SOURCE = "지표의 출처 번호를 알 수 없습니다."
 _BAD_ARRAY = "응답이 두 칸 배열이 아닙니다."
 _BAD_FIRST = "응답의 첫 칸이 객체가 아닙니다."
-_BAD_ROWS = "행 목록이 목록도 null도 아닙니다."
+_BAD_ROWS = "행 목록이 목록·객체·null 가운데 하나가 아닙니다."
 _BAD_ROW = "행이 객체가 아닙니다."
 DATE_LABEL = "date"
 MRV_LABEL = "mrv"
@@ -472,7 +473,7 @@ def _page_from_body(body: bytes, status: int) -> _Page:
 
 
 def _page(payload: object, status: int) -> _Page:
-    """두 칸 배열에서 쪽 수와 행 목록을 꺼낸다(모양이 틀리면 `invalid-response`)."""
+    """두 칸 배열에서 쪽 수와 행 목록을 꺼낸다(행이 객체 하나면 한 행 목록으로 감싼다)."""
     if not isinstance(payload, list) or len(payload) != 2:
         raise _invalid(_BAD_ARRAY, status)
     meta = payload[0]
@@ -484,6 +485,8 @@ def _page(payload: object, status: int) -> _Page:
     source = read_int(meta.get(SOURCE_KEY))
     if rows is None:
         return _Page(rows=[], pages=pages, page=page, source=source)
+    if isinstance(rows, dict):
+        rows = [rows]
     if not isinstance(rows, list):
         raise _invalid(_BAD_ROWS, status)
     return _Page(rows=[_row(item, status) for item in rows], pages=pages, page=page, source=source)
@@ -527,8 +530,13 @@ def _row(item: object, status: int) -> dict[str, Any]:
 
 
 def _add_cells(row: dict[str, Any], name: str, value: object) -> None:
-    """값 하나를 칸으로 펼쳐 넣는다(객체는 안쪽 키마다, 목록은 한 칸)."""
-    if isinstance(value, dict):
+    """값 하나를 칸으로 펼쳐 넣는다(객체는 안쪽 키마다, 목록은 한 칸).
+
+    주제 목록이 객체 하나로 오면 한 항목 목록으로 감싸 같은 칸에 담는다.
+    """
+    if name == TOPICS_KEY and isinstance(value, dict):
+        row[name] = _list_cell([value])
+    elif isinstance(value, dict):
         for inner_key, inner in value.items():
             suffix = NAME_SUFFIX if inner_key == VALUE_KEY else inner_key
             row[f"{name}_{suffix}"] = _cell(inner)
@@ -596,13 +604,15 @@ def _raise_for_message(payload: object, status: int) -> None:
 
 
 def _first_message(payload: object) -> tuple[str, str] | None:
-    """첫 칸이 `message` 목록을 가진 오류 모양이면 그 첫 항목을 돌려준다."""
+    """첫 칸이 `message` 목록을 가진 오류 모양이면 그 첫 항목을 돌려준다(객체 하나도 받는다)."""
     if not isinstance(payload, list) or not payload:
         return None
     head = payload[0]
     if not isinstance(head, dict):
         return None
     messages = head.get(MESSAGE_KEY)
+    if isinstance(messages, dict):
+        messages = [messages]
     if not isinstance(messages, list) or not messages:
         return None
     return _message_pair(messages[0])
