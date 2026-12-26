@@ -1,7 +1,8 @@
 """국가법령정보 용어 연계 프리셋 — 일상용어와 법령용어·조문의 연결 수집.
 
 받은 자료를 쓸 때는 출처를 표시한다. 요청을 보내는 IP나 도메인을 등록해야 한다.
-실제 JSON 모양을 본 적이 없어, 필드는 이름으로 찾고 공백 유무를 모두 받는다(짐작).
+필드는 이름으로 찾고 공백 유무를 모두 받는다.
+찾는 것이 없으면 서비스는 안내 글만 보낸다. 오류가 아니라 빈 목록으로 돌려준다.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import Any
 
 from automaticrest.collect import client as c
 from automaticrest.collect.presets import law_go_kr as law
+from automaticrest.collect.presets.law_rulings import _NO_ITEM_KEY, _NO_ITEM_NOTICE
 
 SERVICE = law.SERVICE
 BASE_URL = law.BASE_URL
@@ -139,6 +141,8 @@ class WordLinkClient:
         """법령용어 하나가 쓰인 조문을 조문마다 한 행으로 받는다."""
         token = _check_word(term)
         payload = self._get(SERVICE_PATH, {law.TARGET_PARAM: "lstrmRltJo", law.QUERY_PARAM: token})
+        if _nothing_found(payload):
+            return []
         items = _items(payload, _ARTICLE_ITEM_FIELDS, _ARTICLE_FIELDS, parent="법령용어명")
         rows = [_row(item, _ARTICLE_FIELDS, i + 1, token) for i, item in enumerate(items)]
         return c.mask_secret_in_rows(rows, self._api_key.secret)
@@ -151,6 +155,8 @@ class WordLinkClient:
             SERVICE_PATH,
             {law.TARGET_PARAM: "joRltLstrm", "ID": checked_id, "JO": jo},
         )
+        if _nothing_found(payload):
+            return []
         items = _items(payload, _TERM_IN_ITEM_FIELDS, _TERM_IN_FIELDS, parent="법령명")
         rows = []
         for i, item in enumerate(items):
@@ -162,6 +168,8 @@ class WordLinkClient:
         """용어 연계 응답을 연결마다 한 행으로 바꾼다."""
         token = _check_word(word)
         payload = self._get(SERVICE_PATH, {law.TARGET_PARAM: target, law.QUERY_PARAM: token})
+        if _nothing_found(payload):
+            return []
         linked = "법령용어명" if target == "dlytrmRlt" else "일상용어명"
         parent = "일상용어명" if target == "dlytrmRlt" else "법령용어명"
         items = _items(payload, _LINK_ITEM_FIELDS | {linked}, _LINK_FIELDS, parent=parent)
@@ -293,6 +301,14 @@ def _relation_is(row: Mapping[str, Any], code: str) -> bool:
 def _code_for(word: str) -> str:
     """관계 이름의 코드를 찾는다."""
     return next((code for code, name in RELATIONS.items() if name == word), "")
+
+
+def _nothing_found(payload: Mapping[str, Any]) -> bool:
+    """`일치하는 … 없습니다`라는 안내 글만 온 응답인지 본다."""
+    notice = payload.get(_NO_ITEM_KEY)
+    return (
+        len(payload) == 1 and isinstance(notice, str) and _NO_ITEM_NOTICE.search(notice) is not None
+    )
 
 
 def _items(

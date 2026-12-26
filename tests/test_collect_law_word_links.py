@@ -205,6 +205,27 @@ def test_bad_answers_are_api_errors_and_key_is_masked(body: tuple[int, bytes]) -
     assert TEST_OC not in str(caught.value)
 
 
+@pytest.mark.parametrize("what", ["일상용어", "법령용어-조문 연계 정보"])
+def test_a_notice_that_nothing_matches_is_an_empty_list(what: str) -> None:
+    """없는 낱말이나 조문을 물으면 오류가 아니라 연결이 없는 것이다."""
+    notice = _json({"Law": f"일치하는 {what}가 없습니다. 검색조건을 확인하여 주십시오."})
+    client = _client(FakeTransport([notice] * 4))
+
+    assert client.legal_terms_for("없는말") == []
+    assert client.everyday_words_for("없는말") == []
+    assert client.articles_for("없는말") == []
+    assert client.terms_in("001234", 9999) == []
+
+
+def test_another_notice_or_a_missing_word_list_is_still_an_error() -> None:
+    other = _json({"Law": "잠시 뒤에 다시 시도하여 주십시오."})
+    with pytest.raises(ApiError):
+        _client(FakeTransport([other])).legal_terms_for("가나다")
+    nothing = _json({"Law": "일치하는 일상용어가 없습니다."})
+    with pytest.raises(ApiError):
+        _client(FakeTransport([nothing])).everyday_words()
+
+
 def test_wrong_input_sends_nothing() -> None:
     transport = FakeTransport([])
     client = _client(transport)
