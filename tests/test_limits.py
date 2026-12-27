@@ -49,6 +49,7 @@ def _stopped(limits: Limits, scope: str = "sample") -> RequestLimitReached:
 def test_the_limits_of_every_connection() -> None:
     assert {name: connection.limits for name, connection in CONNECTIONS.items()} == {
         "data.go.kr": Limits(second=1, day=10_000),
+        "db": Limits(minute=60, day=10_000),
         "ecos": Limits(second=1),
         "edinet": Limits(second=1),
         "edinet_dl": Limits(second=1),

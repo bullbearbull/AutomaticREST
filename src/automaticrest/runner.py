@@ -15,6 +15,7 @@ from automaticrest.datasets import Plan
 from automaticrest.keys import KeyStore
 from automaticrest.load import DataStore, Loaded, RunRecord
 from automaticrest.outbound import Outbound
+from automaticrest.sending import LiveSending, PieceSender, Sent
 
 
 class ResumeError(CollectError):
@@ -48,6 +49,7 @@ def collect(
     audit: AuditLog | None = None,
     on_start: Callable[[str], None] | None = None,
     on_piece: Callable[[Progress], None] | None = None,
+    on_send: Callable[[Sent | CollectError], None] | None = None,
 ) -> RunResult:
     """수집 계획의 조각을 차례로 받아 저장한다. 요청은 켠 연결로만 나간다.
 
@@ -58,6 +60,10 @@ def collect(
 
     요청 한도는 출구가 지키므로 `limiter`를 주지 않으면 요청 사이에 더 기다리지 않는다.
     시작하면 `on_start`에 수집 번호를 넘기고, 조각을 저장할 때마다 `on_piece`를 부른다.
+
+    데이터베이스 연결을 켜 두었으면 저장한 조각을 이어서 보낸다. 그 데이터셋에서 아직 보내지
+    않은 앞의 조각이 있으면 그것부터 보낸다. 보내지 못해도 수집은 이어지고, 보낸 결과나 보내지
+    못한 까닭을 `on_send`에 넘긴다.
     """
     store = DataStore() if store is None else store
     key = _usable_key(plan, keys)
@@ -66,7 +72,8 @@ def collect(
         store.start_run(plan.dataset, run_id, plan.conditions, len(plan.pieces))
         if on_start is not None:
             on_start(run_id)
-        return _fetch(plan, run_id, (), store, limiter, key, audit, on_piece)
+        sending = _sending(plan, store, keys, audit, on_send)
+        return _fetch(plan, run_id, (), store, limiter, key, audit, on_piece, sending)
 
 
 def resume(
@@ -77,6 +84,7 @@ def resume(
     keys: KeyStore | None = None,
     audit: AuditLog | None = None,
     on_piece: Callable[[Progress], None] | None = None,
+    on_send: Callable[[Sent | CollectError], None] | None = None,
 ) -> RunResult:
     """끝나지 않은 수집에서 남은 조각만 받는다. 나머지는 `collect`와 같다.
 
@@ -94,7 +102,20 @@ def resume(
             return RunResult(run_id, Loaded())
         plan = _same_plan(record, done)
         key = _usable_key(plan, keys)
-        return _fetch(plan, run_id, done, store, limiter, key, audit, on_piece)
+        sending = _sending(plan, store, keys, audit, on_send)
+        return _fetch(plan, run_id, done, store, limiter, key, audit, on_piece, sending)
+
+
+def _sending(
+    plan: Plan,
+    store: DataStore,
+    keys: KeyStore | None,
+    audit: AuditLog | None,
+    on_send: Callable[[Sent | CollectError], None] | None,
+) -> LiveSending:
+    """모으는 동안 조각을 이어서 보낼 것을 만든다. 연결이 꺼져 있으면 아무것도 보내지 않는다."""
+    sender = PieceSender(plan.dataset, store=store, keys=keys, audit=audit)
+    return LiveSending(sender, plan.dataset, store=store, on_send=on_send)
 
 
 def _same_plan(record: RunRecord, done: dict[int, dict[str, object]]) -> Plan:
@@ -131,21 +152,29 @@ def _fetch(
     key: str,
     audit: AuditLog | None,
     on_piece: Callable[[Progress], None] | None,
+    sending: LiveSending,
 ) -> RunResult:
-    """`done`에 없는 조각을 차례로 받아 저장한다."""
+    """`done`에 없는 조각을 차례로 받아 저장하고, 이어서 보낸다."""
     limiter = RateLimiter(0.0) if limiter is None else limiter
     total = Loaded()
-    for piece_no, piece in enumerate(plan.pieces, start=1):
-        if piece_no in done:
-            continue
-        ref = PieceRef(plan.dataset.name, run_id, piece_no)
-        send = Outbound(plan.dataset.connection, piece=ref, audit=audit)
-        collected_at = datetime.now(timezone.utc)
-        received = piece.fetch(send, limiter, key)
-        loaded = store.load_piece(
-            plan.dataset, run_id, piece_no, piece.conditions, received, collected_at=collected_at
-        )
-        total += loaded
-        if on_piece is not None:
-            on_piece(Progress(run_id, piece_no, len(plan.pieces), loaded))
+    try:
+        for piece_no, piece in enumerate(plan.pieces, start=1):
+            if piece_no in done:
+                continue
+            ref = PieceRef(plan.dataset.name, run_id, piece_no)
+            send = Outbound(plan.dataset.connection, piece=ref, audit=audit)
+            started = datetime.now(timezone.utc)
+            received = piece.fetch(send, limiter, key)
+            loaded = store.load_piece(
+                plan.dataset, run_id, piece_no, piece.conditions, received, collected_at=started
+            )
+            total += loaded
+            if on_piece is not None:
+                on_piece(Progress(run_id, piece_no, len(plan.pieces), loaded))
+            sending.piece_saved()
+    except CollectError:
+        # 한도에 닿아 멈춘 때에도 그때까지 저장한 조각은 보낸다.
+        sending.finish()
+        raise
+    sending.finish()
     return RunResult(run_id, total)

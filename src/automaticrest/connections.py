@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from automaticrest.audit import AuditLog, AuditLogError
-from automaticrest.collect.client import MASK, ApiKey
+from automaticrest.collect.client import MASK, ApiKey, CollectError
 from automaticrest.collect.presets import (
     data_go_kr,
     ecos,
@@ -24,7 +26,19 @@ from automaticrest.collect.presets import (
     twse,
     worldbank,
 )
+from automaticrest.files import write_private
 from automaticrest.settings import config_dir
+
+#: 모은 데이터를 보낼 데이터베이스 서버의 연결 이름.
+DATABASE = "db"
+#: 이 PC를 가리키는 호스트. 암호화하지 않는 http는 여기로만 보낸다.
+LOOPBACK = frozenset({"localhost", "127.0.0.1", "::1"})
+#: 주소에서 받는 호스트와 포트의 모양.
+_NETLOC = re.compile(r"(?:[a-z0-9.-]+|\[[0-9a-f:]+\])(?::[0-9]{1,5})?", re.ASCII)
+
+
+class AddressError(CollectError):
+    """사용자가 정한 주소를 읽지 못했을 때."""
 
 
 @dataclass(frozen=True)
@@ -69,6 +83,9 @@ class Connection:
     `limits`는 서비스가 정한 요청 한도다. 한도를 API마다 따로 세는 서비스면 `api_segments`가
     API 하나를 가리키는 경로 조각의 수이고, 0이면 연결 전체를 함께 센다. 같은 서비스가 받는 요청을
     한도로 합쳐 세는 연결이면 `counted_with`가 그 연결의 이름이고, 횟수는 그쪽으로 모아서 센다.
+
+    사용자가 주소를 정하는 연결이면 `address`가 정하기 전의 주소다. 이때 요청을 보내는 곳은
+    `host`가 아니라 `ConnectionStore.address`가 알려 준다.
     """
 
     name: str
@@ -85,6 +102,7 @@ class Connection:
     limits: Limits = Limits(second=_PER_SECOND)
     api_segments: int = 0
     counted_with: str | None = None
+    address: str | None = None
 
     def masked(self, key: ApiKey) -> str:
         """키를 화면에 보여 줄 모양 — 끝 4자리나 `****`."""
@@ -297,6 +315,17 @@ CONNECTIONS: Mapping[str, Connection] = {
             worldbank.BASE_URL,
             terms="기본 이용허락은 CC BY 4.0이고, 출처를 표시해야 합니다.",
         ),
+        # 데이터를 받아 오는 곳이 아니라 모은 데이터를 보내는 곳이다. 토큰은 헤더로 보낸다.
+        Connection(
+            DATABASE,
+            "데이터베이스",
+            "localhost:8710",
+            key_env="AUTOMATICREST_DB_TOKEN",
+            client=ApiKey,
+            key_label="토큰",
+            limits=Limits(minute=60, day=10_000),
+            address="http://localhost:8710",
+        ),
     )
 }
 
@@ -315,12 +344,46 @@ def get_key_connection(name: str) -> Connection:
     return connection if connection.key_from is None else get_connection(connection.key_from)
 
 
+def with_particle(word: str, pair: str) -> str:
+    """낱말 뒤에 조사를 붙인다. `pair`는 "을를"처럼 받침이 있을 때와 없을 때의 조사다."""
+    code = ord(word[-1]) - ord("가")
+    has_final = 0 <= code < 11172 and code % 28 > 0
+    return word + (pair[0] if has_final else pair[1])
+
+
+def check_address(text: str) -> str:
+    """데이터베이스 서버의 주소를 `https://호스트:포트` 모양으로 맞춘다. 틀리면 `ValueError`.
+
+    암호화하지 않는 http는 이 PC의 주소로만 받는다.
+    """
+    value = text.strip().lower()
+    try:
+        parts = urllib.parse.urlsplit(value)
+        _ = parts.port
+    except ValueError:
+        raise ValueError("주소의 모양이 틀렸습니다. 예: http://localhost:8710") from None
+    if (
+        parts.scheme not in ("http", "https")
+        or _NETLOC.fullmatch(parts.netloc) is None
+        or value.removesuffix("/") != f"{parts.scheme}://{parts.netloc}"
+    ):
+        raise ValueError(
+            "주소는 http나 https로 시작하고, 호스트와 포트만 적어야 합니다. "
+            "예: http://localhost:8710"
+        )
+    if parts.scheme == "http" and parts.hostname not in LOOPBACK:
+        raise ValueError(
+            "http 주소는 이 PC(localhost)에만 쓸 수 있습니다. 다른 컴퓨터로는 https로 보내세요."
+        )
+    return f"{parts.scheme}://{parts.netloc}"
+
+
 class ConnectionStore:
     """연결을 켜고 끈 상태를 설정 폴더에 둔다.
 
     켠 연결마다 빈 파일 하나가 있고, 파일이 없으면 꺼진 것이다. 그래서 설치 직후에는 모든
     연결이 꺼져 있다. 파일을 열지 않고 있는지만 보므로, 수집하는 도중에도 끌 수 있다.
-    켜고 끈 일은 감사 로그에 남긴다.
+    켜고 끈 일은 감사 로그에 남긴다. 사용자가 정한 주소도 같은 폴더에 둔다.
     """
 
     def __init__(self, folder: Path | None = None, *, audit: AuditLog | None = None) -> None:
@@ -362,6 +425,48 @@ class ConnectionStore:
             return
         self._audit.connection_change("disable", "changed", name)
 
+    def address(self, name: str) -> str:
+        """요청을 보내는 주소(`https://호스트`). 사용자가 정한 주소가 있으면 그것이다."""
+        connection = get_connection(name)
+        if connection.address is None:
+            return f"https://{connection.host}"
+        path = self._address_path(connection)
+        try:
+            return check_address(path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return connection.address
+        except (OSError, ValueError) as exc:
+            raise AddressError(
+                f"{connection.title}의 주소를 읽지 못했습니다({type(exc).__name__}): {path}. "
+                f"automaticrest {connection.name} address 명령으로 다시 정하세요."
+            ) from None
+
+    def host(self, name: str) -> str:
+        """요청을 보내는 호스트와 포트."""
+        return urllib.parse.urlsplit(self.address(name)).netloc
+
+    def move(self, name: str, address: str) -> str:
+        """연결의 주소를 바꾸고, 정한 주소를 돌려준다. 바꿀 수 없는 연결이면 `ValueError`다.
+
+        켜져 있던 연결은 먼저 끈다. 사람이 새 주소를 보고 다시 켜야 그리로 보낸다.
+        """
+        connection = get_connection(name)
+        if connection.address is None:
+            raise ValueError(f"{connection.title} 연결의 주소는 바꿀 수 없습니다.")
+        checked = check_address(address)
+        with suppress(AddressError):
+            if self.address(name) == checked:
+                return checked
+        path = self._address_path(connection)
+        self.disable(name)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        write_private(path, f"{checked}\n")
+        return checked
+
     def _path(self, name: str) -> Path:
         """연결 하나의 상태 파일 경로. 목록에 있는 이름만 받는다."""
         return self._folder / f"{get_connection(name).name}.enabled"
+
+    def _address_path(self, connection: Connection) -> Path:
+        """사용자가 정한 주소를 담는 파일의 경로."""
+        return self._folder / f"{connection.name}.address"

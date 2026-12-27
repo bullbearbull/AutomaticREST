@@ -338,6 +338,38 @@ automaticrest data export apt_trade out/apt_trade.csv
 * 언제 어떤 조건으로 모았는지는 `runs` 표(수집)와 `pieces` 표(끝난 조각)에 남고, `run show`로 봅니다. `pieces`의 `collected_at`은 그 조각을 받기 시작한 시각입니다.
 * `data export`는 이미 있는 파일을 바꾸지 않습니다. 바꾸려면 `--overwrite`를 줍니다.
 
+## 데이터베이스로 보내기
+
+모은 데이터를 데이터베이스 서버의 API로 이어서 보낼 수 있습니다. 켜지 않으면 아무것도 보내지 않고, 켜도 이 PC의 저장소에는 그대로 저장합니다. 서버는 따로 있어야 하고, PostgreSQL 같은 데이터베이스에 직접 붙지는 않습니다.
+
+```bash
+automaticrest db address http://localhost:8710
+automaticrest key set db
+automaticrest connection enable db
+automaticrest db status
+```
+
+* 주소를 정하지 않으면 `http://localhost:8710`입니다. 다른 컴퓨터로는 `https`로만 보냅니다. 주소를 바꾸면 연결이 꺼지므로 다시 켭니다.
+* `key set db`에는 서버에서 발급한 토큰을 넣습니다. 표의 이름은 데이터셋의 이름과 같습니다. 토큰은 [API 키](#api-키)와 같은 방법으로 보관하고, 환경 변수 `AUTOMATICREST_DB_TOKEN`으로도 줄 수 있습니다.
+* 켜 두면 모으는 동안 저장한 조각을 약 10초마다 모아서 보내고, 끝날 때 남은 것을 보냅니다. **켜기 전에 모은 조각도 처음부터 차례로 갑니다.**
+* 서버가 꺼져 있거나 답하지 않아도 수집은 이어집니다. 보내지 못한 조각은 남아 있다가 다음에 모을 때 먼저 갑니다. 바로 보내려면 `automaticrest db send`를 실행합니다.
+* 조각마다 번호가 있고, 다시 보내도 번호와 내용이 같습니다. 서버는 같은 조각을 두 번 넣지 않습니다.
+* 조각에서 새로 넣거나 바뀐 행만 보냅니다. 그대로인 행만 있는 조각은 보내지 않습니다.
+* 처음 보내는 데이터셋이거나 칸이 늘었으면 서버에서 사람이 표의 모양을 확인할 때까지 기다립니다. 확인한 뒤에 `db send`를 실행하거나 다음에 모으면 이어서 갑니다. 기다리는 까닭은 `db status`에 나옵니다.
+* 값은 모두 글자로 보냅니다. 서버에 있는 열의 이름은 영문 소문자와 밑줄로 바꾸고(`corpName`은 `corp_name`), 영문이 아닌 이름은 `c_3fa29b10` 같은 이름으로 바꿉니다. 원래 이름도 함께 보냅니다.
+* 토큰의 한도를 1분 60건, 하루 10,000건으로 보고 [그 90%까지만](#요청-한도) 보냅니다. 토큰의 한도가 다르면 `limit set db`로 고칩니다.
+
+**행마다 번호가 있는 데이터셋만 보냅니다.** OpenDART의 고유번호와 기업 개황, 공시 목록, 세계은행의 지표 값 등이 그렇습니다. 아파트 매매 실거래가나 법령처럼 묶음을 통째로 바꾸는 데이터셋은 아직 보내지 않고, `db status`에 그렇게 나옵니다.
+
+다른 데이터베이스로 바꿨거나 서버의 데이터를 비웠으면 이미 보낸 조각도 처음부터 다시 보냅니다.
+
+```bash
+automaticrest db send --from-start
+automaticrest db send opendart_disclosure --from-start
+```
+
+서버에서 사람이 되돌린 조각은 다시 보내도 들어가지 않습니다. 다시 모아도 값이 그대로면 보낼 행이 없으므로 들어가지 않습니다.
+
 ## 다른 프로그램에서 쓰기
 
 모든 명령에 `--json`을 줄 수 있습니다. 결과는 JSON 하나로 표준 출력에, 진행 상황은 표준 오류에 씁니다.
@@ -377,9 +409,9 @@ print(result.loaded)
 DataStore().export_csv(population.dataset, Path("out/population.csv"))
 ```
 
-끊긴 수집은 `automaticrest.runner`의 `resume(run_id)`으로 이어받습니다. `collect()`의 `on_start`에 함수를 주면 시작할 때 수집 번호를 받습니다. 지금 다른 곳에서 돌고 있는 수집이면 `RunInUseError`(`automaticrest.load`)가 납니다. 한도에 닿으면 `RequestLimitReached`(`automaticrest.limits`)가 나고, `retry_at`에 다시 할 수 있는 시각이 있습니다.
+끊긴 수집은 `automaticrest.runner`의 `resume(run_id)`으로 이어받습니다. `collect()`의 `on_start`에 함수를 주면 시작할 때 수집 번호를 받고, `on_send`에 함수를 주면 [데이터베이스로 보낸](#데이터베이스로-보내기) 결과를 받습니다. 지금 다른 곳에서 돌고 있는 수집이면 `RunInUseError`(`automaticrest.load`)가 납니다. 한도에 닿으면 `RequestLimitReached`(`automaticrest.limits`)가 나고, `retry_at`에 다시 할 수 있는 시각이 있습니다.
 
-데이터베이스에 넣지 않고 CSV로 바로 받으려면 `automaticrest.collect.presets` 아래의 모듈을 씁니다.
+저장소에 넣지 않고 CSV로 바로 받으려면 `automaticrest.collect.presets` 아래의 모듈을 씁니다.
 
 ```python
 from automaticrest.collect.presets.worldbank import collect_worldbank
@@ -408,7 +440,7 @@ automaticrest connection disable worldbank
 
 * 켤 때는 터미널에서 직접 확인을 입력해야 합니다.
 * 수집하는 도중에 끄면 다음 요청부터 나가지 않습니다.
-* 연결마다 정해진 호스트로만 요청을 보냅니다. 연결 이름과 호스트는 `connection list`에 나옵니다.
+* 연결마다 정해진 호스트로만 요청을 보냅니다. 호스트를 바꿀 수 있는 것은 [`db`](#데이터베이스로-보내기)뿐입니다. 연결 이름과 호스트는 `connection list`에 나옵니다.
 
 켜고 끈 상태는 [설정 폴더](#설정-폴더)의 `config`에 저장합니다.
 
