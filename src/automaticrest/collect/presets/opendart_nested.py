@@ -244,4 +244,4 @@ def _objects(value: Any) -> list[dict[str, Any]]:
         return [dict(value)] if value else []
     if not isinstance(value, list):
         return []
-    return [dict(item) for item in value if isinstance(item, dict)]
+    return [dict(item) for item in value if isinstance(item, dict) and item]

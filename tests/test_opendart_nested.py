@@ -251,6 +251,17 @@ def test_registration_skips_entries_that_are_not_objects() -> None:
     assert rows == [{"rcept_no": RCEPT_NO, "title": "일반사항"}]
 
 
+def test_registration_skips_an_empty_object_inside_a_list() -> None:
+    payload = {
+        "status": "000",
+        "message": "정상",
+        "group": [{}, {"title": "일반사항", "list": [{}, {"rcept_no": RCEPT_NO}]}],
+    }
+    transport = FakeTransport({"estkRs.json": [_json_response(payload)]})
+    rows = _client(transport).registration("estkRs", CORP_CODE, "20240101", "20241231")
+    assert rows == [{"rcept_no": RCEPT_NO, "title": "일반사항"}]
+
+
 def test_registration_returns_empty_list_when_no_data() -> None:
     payload = {"status": "013", "message": "조회된 데이타가 없습니다."}
     transport = FakeTransport({"estkRs.json": [_json_response(payload)]})
