@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import html
-import re
 import urllib.parse
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -11,6 +9,7 @@ from typing import Any
 
 from automaticrest.collect import client as collect
 from automaticrest.collect.presets import law_go_kr as law
+from automaticrest.collect.presets.html_text import clean_text
 
 SOURCE = "법제처 국가법령정보센터"
 LANGUAGE_CODES = {"ko": "010202", "en": "010203"}
@@ -23,46 +22,6 @@ _FIELD_NAMES_TEXT = (
     "조약내용 체결일자 체결장소 기탁처 다자조약분야코드 다자조약분야명 수락서기탁일자 국내발효일자"
 )
 FIELD_NAMES = _FIELD_NAMES_TEXT.split()
-_HTML_BLOCK = [
-    "br",
-    "p",
-    "div",
-    "li",
-    "tr",
-    "table",
-    "tbody",
-    "thead",
-    "tfoot",
-    "ul",
-    "ol",
-    "hr",
-    "blockquote",
-]
-_HTML_INLINE = [
-    "img",
-    "span",
-    "a",
-    "b",
-    "i",
-    "u",
-    "em",
-    "strong",
-    "font",
-    "sup",
-    "sub",
-    "td",
-    "th",
-    "pre",
-    "code",
-    "small",
-    "center",
-]
-_HTML_CELL_END = re.compile(r"</\s*t[dh]\s*>", re.IGNORECASE)
-_HTML_BLOCK_TAG = re.compile(r"</?(?:" + "|".join(_HTML_BLOCK) + r")\b[^>]*>", re.IGNORECASE)
-_HTML_TAG = re.compile(
-    r"</?(?:" + "|".join(_HTML_BLOCK + _HTML_INLINE) + r")\b[^>]*>", re.IGNORECASE
-)
-_HTML_ENTITY = re.compile(r"&(?:#\d+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);")
 
 
 class TreatyClient:
@@ -256,20 +215,7 @@ def _clean_text_value(value: Any) -> Any:
     """조약내용의 글자나 글자 목록을 다듬는다."""
     if isinstance(value, list):
         return [_clean_text_value(item) for item in value]
-    return _clean_text(value) if isinstance(value, str) else value
-
-
-def _clean_text(value: str) -> str:
-    """알려진 HTML 태그와 줄바꿈 표기만 다듬고 나머지 글은 그대로 둔다."""
-    if not (_HTML_TAG.search(value) or _HTML_ENTITY.search(value)):
-        return value
-    text = _HTML_BLOCK_TAG.sub("\n", value)
-    text = _HTML_TAG.sub("", _HTML_CELL_END.sub(" ", text))
-    text = html.unescape(text)
-    text = text.replace("\xa0", " ").replace("\u3000", " ")
-    text = re.sub(r"[ \t]+\n", "\n", text)
-    text = re.sub(r"\n{3,}", "\n\n", text)
-    return text.strip()
+    return clean_text(value) if isinstance(value, str) else value
 
 
 def _has_text(value: Any) -> bool:

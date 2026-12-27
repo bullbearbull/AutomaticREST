@@ -32,3 +32,13 @@ def test_surrogate_pair_reference_becomes_one_character() -> None:
 
 def test_numeric_references_in_column_names_are_decoded() -> None:
     assert _rows([{"&#32;公司&#21517;稱 ": "甲公司"}]) == [{"公司名稱": "甲公司"}]
+
+
+def test_a_pair_after_an_unmatched_high_reference_is_still_joined() -> None:
+    rows = _rows([{"公司名稱": "&#xD840;&#xD840;&#xDC00;"}])
+    assert rows[0]["公司名稱"] == "&#xD840;\U00020000"
+
+
+def test_colliding_column_names_keep_both_values() -> None:
+    rows = _rows([{"公司名稱": "甲", "&#20844;司名稱": "乙"}])
+    assert rows == [{"公司名稱": "甲", "&#20844;司名稱": "乙"}]

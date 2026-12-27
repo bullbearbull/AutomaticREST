@@ -86,3 +86,9 @@ def test_number_and_string_duplicate_fields_agree() -> None:
     }
     row = _client(_json(payload)).text(1)
     assert row["조약번호"] == 1
+
+
+def test_picture_tags_are_kept_and_headings_become_lines() -> None:
+    payload = {"x": {"조약번호": 1, "조약내용": "<h2>제1장</h2><p>식 <img src='f.gif'> 참고</p>"}}
+    row = _client(_json(payload)).text(1)
+    assert row["조약내용"] == "제1장\n\n식 <img src='f.gif'> 참고"

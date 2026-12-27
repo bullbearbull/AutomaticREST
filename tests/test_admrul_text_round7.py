@@ -102,3 +102,9 @@ def test_collect_rejects_a_single_id_string(tmp_path: Path) -> None:
             limiter=RateLimiter(0.0),
         )
     assert transport.urls == []
+
+
+def test_whitespace_only_article_text_is_not_a_row() -> None:
+    client = _client(_rule(조문내용=["", " ", "본문"]))
+    rows = client.text(RULE_ID)
+    assert [row["내용"] for row in rows if row["구분"] == "조문"] == ["본문"]

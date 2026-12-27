@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
@@ -104,8 +105,12 @@ class TwseClient:
         cleaned: list[dict[str, Any]] = []
         for row in rows:
             entry: dict[str, Any] = {}
+            names = Counter(_trimmed(_decoded(key)) for key in row)
             for key, value in row.items():
                 column: str = _trimmed(_decoded(key))
+                # 풀어 쓴 이름이 겹치면 한쪽 값이 사라지지 않게 받은 이름을 그대로 쓴다.
+                if names[column] > 1:
+                    column = key
                 text = _trimmed(_decoded(value))
                 entry[column] = _fixed_time(text) if column == SPEAKER_TIME else text
             cleaned.append(entry)
@@ -159,7 +164,8 @@ _NUMERIC_REFERENCE = re.compile("&#(?:[0-9]+|[xX][0-9A-Fa-f]+);")
 _SURROGATE_PAIR = re.compile(
     "&#(?:[xX][dD][89aAbB][0-9A-Fa-f]{2}"
     "|55(?:29[6-9]|[3-9][0-9]{2})|56(?:[0-2][0-9]{2}|3[0-1][0-9]));"
-    "&#(?:[0-9]+|[xX][0-9A-Fa-f]+);"
+    "&#(?:[xX][dD][c-fC-F][0-9A-Fa-f]{2}"
+    "|563[2-9][0-9]|56[4-9][0-9]{2}|57[0-2][0-9]{2}|573[0-3][0-9]|5734[0-3]);"
 )
 #: 전각 숫자를 반각 숫자로 바꾸는 표.
 _FULLWIDTH_DIGITS = str.maketrans(
@@ -186,12 +192,10 @@ def _reference_number(reference: str) -> int:
 
 
 def _paired_reference(match: re.Match[str]) -> str:
-    """낱글자 짝 참조 둘을 한 글자로 합친다. 짝이 어긋나면 참조 모양을 그대로 돌려준다."""
+    """낱글자 짝 참조 둘을 한 글자로 합친다."""
     first, second = _NUMERIC_REFERENCE.findall(match.group())
     high = _reference_number(first)
     low = _reference_number(second)
-    if not 0xDC00 <= low <= 0xDFFF:
-        return match.group()
     return chr(0x10000 + (high - 0xD800) * 0x400 + low - 0xDC00)
 
 

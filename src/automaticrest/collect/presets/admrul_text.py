@@ -367,13 +367,13 @@ def _article_texts(payload: Mapping[str, Any], status: int) -> list[str]:
     texts: list[str] = []
     for node in _iter_objects(payload):
         value = node.get("조문내용")
-        if value is None or value == "":
+        if value is None or (isinstance(value, str) and not value.strip()):
             continue
         if isinstance(value, str):
             texts.append(value)
         elif isinstance(value, list):
             texts.extend(
-                text for item in value if (text := _joined_text(item, status, "조문내용")) != ""
+                text for item in value if (text := _joined_text(item, status, "조문내용")).strip()
             )
         else:
             raise _unknown_shape("조문내용", status)
