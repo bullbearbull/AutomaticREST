@@ -56,9 +56,9 @@ def collect_apt_trades(
 
 
 def _fetch_month(client: DataGoKrClient, lawd_cd: str, deal_ymd: str) -> list[dict[str, Any]]:
-    """한 달치 실거래를 요청해 행 목록으로 돌려준다."""
+    """한 달치 실거래를 요청해 행 목록으로 돌려준다. 다 받지 못했으면 `ApiError`다."""
     params = {"LAWD_CD": _check_lawd_cd(lawd_cd), "DEAL_YMD": _check_deal_ymd(deal_ymd)}
-    return client.get_items(SERVICE_PATH, params)
+    return client.get_items(SERVICE_PATH, params, complete=True)
 
 
 def _check_lawd_cd(value: object) -> str:

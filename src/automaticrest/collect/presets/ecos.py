@@ -15,6 +15,7 @@ from automaticrest.collect.client import (
     RateLimiter,
     Transport,
     check_page_limit,
+    check_row_count,
     decode_json_object,
     mask_secret_in_rows,
     masked_errors,
@@ -140,22 +141,27 @@ class EcosClient:
     def _collect(self, service: str, args: Sequence[str]) -> list[dict[str, Any]]:
         """`ROWS_PER_REQUEST`씩 나눠 `list_total_count`까지 모든 행을 모은다.
 
-        받을 쪽이 상한을 넘으면 `TooManyPagesError`를 낸다.
+        받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 알린 건수보다 적게 받았으면
+        `ApiError`를 낸다.
         """
         rows: list[dict[str, Any]] = []
+        most = 0
         start = 1
         while True:
             end = start + ROWS_PER_REQUEST - 1
             chunk, total = self._fetch(service, start, end, args)
             rows.extend(chunk)
+            most = max(most, total or 0)
             if not chunk or (total is not None and end >= total):
-                return rows
+                break
             if total is None and len(chunk) < ROWS_PER_REQUEST:
-                return rows
+                break
             next_page = end // ROWS_PER_REQUEST + 1
             last_page = None if total is None else pages_for(total, ROWS_PER_REQUEST)
             check_page_limit(SERVICE, next_page, last_page)
             start = end + 1
+        check_row_count(SERVICE, len(rows), most)
+        return rows
 
     def _fetch(
         self, service: str, start: int, end: int, args: Sequence[str]

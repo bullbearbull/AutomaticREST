@@ -55,6 +55,7 @@ HTTP_OK = 200
 INVALID_RESPONSE = "invalid-response"
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
 _BAD_PAGE_COUNT = f"{PAGE_COUNT} 값이 올바르지 않습니다."
+_EMPTY_PAGE = "끝 쪽까지 가기 전에 빈 쪽이 왔습니다. 잠시 뒤에 다시 받으세요."
 
 #: 문서의 서비스 목록 7가지(서비스 이름 → 한국어 이름). 연금저축은 통합연금포탈로 옮겨 없다.
 SERVICES: Mapping[str, str] = {
@@ -133,7 +134,7 @@ class FinlifeClient:
         """`service` 목록을 `group` 권역에서 쪽 1부터 끝 쪽까지 모아 돌려준다.
 
         받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 행이 있는 쪽의 쪽 번호가
-        요청한 값과 다르면 `ApiError`를 낸다.
+        요청한 값과 다르거나 끝 쪽까지 가기 전에 빈 쪽이 오면 `ApiError`를 낸다.
         """
         name = _check_service(service)
         code = _check_group(group)
@@ -147,6 +148,8 @@ class FinlifeClient:
             check_page_echo(SERVICE, "now_page_no", page_no, page.now_page_no, has_rows=has_rows)
             base.extend(page.base)
             options.extend(page.options)
+            if not has_rows and page_no > 1:
+                raise _invalid(_EMPTY_PAGE, HTTP_OK)
             if not has_rows or page.max_page_no is None or page_no >= page.max_page_no:
                 return FinlifeRows(base=base, options=options)
             check_page_limit(SERVICE, page_no + 1, page.max_page_no)

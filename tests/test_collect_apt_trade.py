@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from automaticrest.collect.client import RateLimiter
+from automaticrest.collect.client import ApiError, RateLimiter
 from automaticrest.collect.presets.apt_trade import (
     CSV_NAME,
     SERVICE_PATH,
@@ -102,6 +102,14 @@ def test_apt_trades_rejects_a_bad_deal_ymd(deal_ymd: str) -> None:
     transport = _transport()
     with pytest.raises(ValueError):
         apt_trades("11110", deal_ymd, api_key=TEST_KEY, transport=transport)
+
+
+def test_apt_trades_refuses_a_month_that_came_short() -> None:
+    # 받은 거래만 저장하면, 앞에 모아 둔 그 달의 나머지 거래가 지워진다.
+    with pytest.raises(ApiError, match="전체 5건이라고 했는데 2건만"):
+        apt_trades(
+            "11110", "202411", api_key=TEST_KEY, transport=_transport(5), limiter=RateLimiter(0.0)
+        )
 
 
 def test_collect_apt_trades_writes_one_file_for_every_month(tmp_path: Path) -> None:
