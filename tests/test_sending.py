@@ -360,7 +360,7 @@ def test_a_new_table_waits_until_a_person_confirms(database: FakeDatabase) -> No
     assert len(database.rows(DISCLOSURE.name)) == 4
 
 
-@pytest.mark.parametrize("state", ["outdated", "rolled_back", "refused"])
+@pytest.mark.parametrize("state", ["rolled_back", "refused"])
 def test_a_piece_the_database_keeps_out_is_finished(state: str, database: FakeDatabase) -> None:
     database.forced = {1: {"state": state, "reasons": [], "columns": [], "report": None}}
     _save([_row(1)])

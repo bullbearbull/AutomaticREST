@@ -75,7 +75,6 @@ class FakeDatabase:
         self._columns: dict[str, dict[str, str]] = {}
         self._waiting: set[tuple[str, str]] = set()
         self._pieces: dict[tuple[str, int], tuple[str, dict[str, Any]]] = {}
-        self._newest: dict[tuple[str, str], str] = {}
 
     @property
     def address(self) -> str:
@@ -162,11 +161,6 @@ class FakeDatabase:
     def _load(self, source: dict[str, Any], table: dict[str, Any], lines: list[bytes]) -> str:
         """열쇠의 값마다 표의 행을 온 행으로 바꾼다. 더 나중에 수집한 조각의 행은 그대로 둔다."""
         name, collected_at = table["target_table"], source["collected_at"]
-        if table["increment_mode"] == "upsert":
-            newest = self._newest.get((name, source["slice"]), "")
-            if newest > collected_at:
-                return "outdated"
-            self._newest[name, source["slice"]] = collected_at
         columns = [each["target_column"] for each in table["columns"]]
         groups: dict[tuple[str, ...], list[Row]] = defaultdict(list)
         for line in lines:

@@ -206,10 +206,10 @@ def test_search_ignores_a_superscript_total_count() -> None:
 
 
 def test_search_skips_entries_that_are_not_objects() -> None:
-    payload = {"StatisticSearch": {"list_total_count": 2, "row": ["값", 1]}}
+    payload = {"StatisticSearch": {"row": ["값", 1, _row()]}}
     transport = FakeTransport({"StatisticSearch": [_json(payload)]})
     rows = _client(transport).statistic_search("722Y001", "M", "202401", "202412")
-    assert rows == []
+    assert rows == [_row()]
     assert len(transport.urls) == 1
 
 
@@ -688,6 +688,25 @@ def test_search_collects_two_pages_under_the_page_limit(monkeypatch: pytest.Monk
     rows = _client(transport).statistic_search("722Y001", "M", "202401", "202412")
     assert len(rows) == 20
     assert len(transport.urls) == 2
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        _search_payload([], 15),
+        _search_payload([_row()] * 4, 15),
+        {"RESULT": {"CODE": "INFO-200", "MESSAGE": "해당하는 데이터가 없습니다."}},
+    ],
+)
+def test_fewer_rows_than_the_total_count_is_an_error(
+    second: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ecos, "ROWS_PER_REQUEST", 10)
+    pages = [_json(_search_payload([_row()] * 10, 15)), _json(second)]
+    client = _client(FakeTransport({"StatisticSearch": pages}))
+    with pytest.raises(ApiError, match="전체 15건이라고 했는데") as info:
+        client.statistic_search("722Y001", "M", "202401", "202412")
+    assert info.value.code == "invalid-response"
 
 
 def test_search_raises_when_the_page_limit_leaves_pages_over(

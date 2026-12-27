@@ -49,9 +49,9 @@ SEND_EVERY = 10.0
 FIRST_PAUSE = 60.0
 LONGEST_PAUSE = 600.0
 
-#: 끝난 조각의 답 — 넣음, 더 나중에 받은 것이 있음, 사람이 되돌림, 사람이 받지 않기로 함. 보낼
-#: 것이 없던 조각도 끝난 것으로 본다.
-_FINISHED = ("loaded", "outdated", "rolled_back", "refused")
+#: 끝난 조각의 답 — 넣음, 사람이 되돌림, 사람이 받지 않기로 함. 보낼 것이 없던 조각도 끝난 것으로
+#: 본다.
+_FINISHED = ("loaded", "rolled_back", "refused")
 DONE = (*_FINISHED, EMPTY)
 #: 번호는 같은데 내용이 다르다는 답과, 너무 커서 보내지 않은 조각. 다시 보내지 않는다.
 CONFLICT = "conflict"
@@ -72,7 +72,6 @@ _REASONS = {
     "too_many_wrong": "틀린 행이 많습니다",
     "too_many_superseded": "키가 같고 값이 다른 행이 많습니다",
     "too_many_deleted": "지워지는 행이 많습니다",
-    "emptied": "앞에 넣은 행이 모두 지워집니다",
     "missing_columns": "앞에 넣은 값이 있는 컬럼이 없습니다",
     "wrong_and_deleted": "틀린 행과 지워지는 행이 함께 있습니다",
     "group_split": "같은 수집의 다른 조각이 보낸 묶음의 행이 지워집니다",
@@ -209,9 +208,9 @@ class PieceSender:
     def _pack(self) -> tuple[list[_Packed], list[Answer]]:
         """요청 하나에 담을 조각과, 보낼 행이 없어 끝난 것으로 적을 조각을 고른다.
 
-        서버는 조건이 같은 조각이면 더 나중에 수집한 것만 받는다. 앞의 조각이 들어간 것을 보고
-        뒤의 것을 보내도록, 조건이 같은 조각은 한 요청에 담지 않는다. 묶음으로 바꾸는 데이터셋은
-        서버가 앞뒤를 묶음마다 보므로 함께 담는다.
+        조건이 같은 조각은 같은 행을 담고 있다. 앞의 조각이 확인을 기다리는데 뒤의 것이 먼저
+        들어가지 않도록 한 요청에 담지 않는다. 묶음으로 바꾸는 데이터셋은 조각마다 묶음의 행을
+        모두 보내, 뒤의 것이 먼저 들어가도 끝이 같으므로 함께 담는다.
         """
         packed: list[_Packed] = []
         empty: list[Answer] = []
