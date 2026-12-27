@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from automaticrest.audit import AuditLog, PieceRef
 from automaticrest.catalog import CATALOG
 from automaticrest.collect.client import CollectError, RateLimiter, mask_secret_in_rows
-from automaticrest.datasets import Plan
+from automaticrest.datasets import Piece, Plan
 from automaticrest.keys import KeyStore
 from automaticrest.load import DataStore, Loaded, RunRecord
 from automaticrest.outbound import Outbound
@@ -65,6 +65,7 @@ def collect(
     않은 앞의 조각이 있으면 그것부터 보낸다. 보내지 못해도 수집은 이어지고, 보낸 결과나 보내지
     못한 까닭을 `on_send`에 넘긴다.
     """
+    plan = _snapshot(plan)
     store = DataStore() if store is None else store
     key = _usable_key(plan, keys)
     run_id = f"run_{secrets.token_hex(16)}"
@@ -98,9 +99,9 @@ def resume(
         raise ValueError("그런 번호의 수집이 없습니다. automaticrest run show 명령으로 보세요.")
     with store.running(run_id):
         done = store.finished_pieces(run_id)
-        if len(done) == record.piece_count:
+        if set(done) == set(range(1, record.piece_count + 1)):
             return RunResult(run_id, Loaded())
-        plan = _same_plan(record, done)
+        plan = _snapshot(_same_plan(record, done))
         key = _usable_key(plan, keys)
         sending = _sending(plan, store, keys, audit, on_send)
         return _fetch(plan, run_id, done, store, limiter, key, audit, on_piece, sending)
@@ -121,17 +122,44 @@ def _sending(
 def _same_plan(record: RunRecord, done: dict[int, dict[str, object]]) -> Plan:
     """기록에 남은 조건으로 계획을 다시 만들고, 끝난 조각이 그때와 같은지 확인한다."""
     found = CATALOG.get(record.dataset)
-    if found is not None:
-        plan = found.plan(record.conditions)
-        if len(plan.pieces) == record.piece_count and all(
-            json.loads(json.dumps(dict(plan.pieces[number - 1].conditions))) == conditions
-            for number, conditions in done.items()
+    if found is not None and isinstance(record.conditions, dict):
+        try:
+            plan = found.plan(record.conditions)
+        except ValueError:
+            plan = None
+        if (
+            plan is not None
+            and len(plan.pieces) == record.piece_count
+            and all(1 <= number <= len(plan.pieces) for number in done)
+            and all(
+                json.loads(json.dumps(dict(plan.pieces[number - 1].conditions))) == conditions
+                for number, conditions in done.items()
+            )
         ):
             return plan
     raise ResumeError(
         f"{record.dataset} 수집을 그때와 똑같이 나눌 수 없어 이어받지 못합니다. "
         "같은 조건으로 처음부터 다시 모으세요."
     )
+
+
+def _snapshot(plan: Plan) -> Plan:
+    """계획을 시작할 때 모습으로 베껴 둔다. 도는 동안 원래 계획이 바뀌어도 흔들리지 않는다."""
+    try:
+        conditions = _json_copy(plan.conditions)
+        pieces = tuple(Piece(_json_copy(piece.conditions), piece.fetch) for piece in plan.pieces)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("수집 조건은 JSON으로 적을 수 있어야 합니다.") from exc
+    return Plan(plan.dataset, conditions, pieces)
+
+
+def _json_copy(conditions: object) -> dict[str, object]:
+    """조건을 저장소에 적을 JSON 모양으로 베낀다."""
+    text = json.dumps(conditions, ensure_ascii=False, allow_nan=False)
+    copied = json.loads(text.encode("utf-8"))
+    if not isinstance(copied, dict):
+        raise ValueError("수집 조건은 JSON으로 적을 수 있어야 합니다.")
+    return copied
 
 
 def _usable_key(plan: Plan, keys: KeyStore | None) -> str:

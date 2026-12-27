@@ -16,7 +16,7 @@ from email.message import Message
 from typing import Any
 from xml.sax.saxutils import escape
 
-from automaticrest.collect.presets import krx
+from automaticrest.collect.presets import krx, opendart_nested
 
 Query = Mapping[str, str]
 
@@ -283,9 +283,19 @@ def _opendart(path: str, query: Query, note: str) -> bytes:
     if endpoint == "list.json":
         row = {**corp, "rcept_no": "20240101000001", "report_nm": note}
         return _json({**ok, "page_no": 1, "total_page": 1, "list": [row]})
-    base = {name: query[name] for name in ("corp_code", "bsns_year", "reprt_code")}
+    base = {name: query[name] for name in ("corp_code", "bsns_year", "reprt_code") if name in query}
     names = ("자산총계", "부채총계", "부채총계")
-    return _json({**ok, "list": [{**base, "account_nm": name, "note": note} for name in names]})
+    if endpoint == "fnlttSinglAcntAll.json":
+        return _json({**ok, "list": [{**base, "account_nm": name, "note": note} for name in names]})
+    # 그 밖의 API는 열쇠 칸을 함께 준다. 묶음으로 오는 API는 `group`을 읽는다.
+    keys = {**corp, "rcept_no": "20240101000001"}
+    keys["idx_cl_code"] = query.get("idx_cl_code", "M210000")
+    rows = [{**base, **keys, "account_nm": name, "note": note} for name in names]
+    specs = opendart_nested.REGISTRATION_APIS.values()
+    titles = sorted({group.title for spec in specs for group in spec.groups})
+    return _json(
+        {**ok, "list": rows, "group": [{"title": title, "list": rows} for title in titles]}
+    )
 
 
 def _sec_www(_path: str, _query: Query, note: str) -> bytes:

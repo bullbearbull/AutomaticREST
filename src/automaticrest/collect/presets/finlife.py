@@ -141,15 +141,23 @@ class FinlifeClient:
         base: list[dict[str, Any]] = []
         options: list[dict[str, Any]] = []
         page_no = 1
+        known_last_page: int | None = None
         while True:
             page = self._fetch(name, code, company, page_no)
             has_rows = bool(page.base or page.options)
             check_page_echo(SERVICE, "now_page_no", page_no, page.now_page_no, has_rows=has_rows)
             base.extend(page.base)
             options.extend(page.options)
-            if not has_rows or page.max_page_no is None or page_no >= page.max_page_no:
+            if page.max_page_no is not None:
+                # 뒤쪽 페이지가 전체 쪽 수를 빼먹거나 줄여도 처음 알린 마지막 쪽을 지킨다.
+                known_last_page = (
+                    page.max_page_no
+                    if known_last_page is None
+                    else max(known_last_page, page.max_page_no)
+                )
+            if not has_rows or known_last_page is None or page_no >= known_last_page:
                 return FinlifeRows(base=base, options=options)
-            check_page_limit(SERVICE, page_no + 1, page.max_page_no)
+            check_page_limit(SERVICE, page_no + 1, known_last_page)
             page_no += 1
 
     def _fetch(self, service: str, group: str, company: str | None, page_no: int) -> _Page:
@@ -232,7 +240,7 @@ def _check_service(service: str) -> str:
     """서비스 이름이 목록에 있는지 확인하고 앞뒤 공백만 다듬어 돌려준다."""
     token = service.strip() if isinstance(service, str) else ""
     if token not in SERVICES:
-        raise ValueError(f"서비스 목록에 없는 이름입니다: {service!r}")
+        raise ValueError("서비스 목록에 없는 이름입니다.")
     return token
 
 
@@ -240,7 +248,7 @@ def _check_group(group: str) -> str:
     """권역 코드가 목록에 있는지 확인하고 앞뒤 공백만 다듬어 돌려준다."""
     token = group.strip() if isinstance(group, str) else ""
     if token not in GROUPS:
-        raise ValueError(f"권역 코드 목록에 없는 코드입니다: {group!r}")
+        raise ValueError("권역 코드 목록에 없는 코드입니다.")
     return token
 
 
@@ -265,7 +273,9 @@ def _page_from_body(body: bytes, status: int) -> _Page:
     """응답 본문을 한 쪽으로 푼다. 오류 모양이거나 해석할 수 없으면 `ApiError`."""
     payload = decode_json_object(body)
     result = None if payload is None else _result_object(payload)
-    code = None if result is None else result.get(ERROR_CODE)
+    raw_code = None if result is None else result.get(ERROR_CODE)
+    # 앞뒤 공백이 붙은 코드도 같은 코드로 읽는다(쪽 번호를 읽는 방식과 맞춘다).
+    code = raw_code.strip() or None if isinstance(raw_code, str) else raw_code
     if result is not None and isinstance(code, str) and code != OK_CODE:
         message = _text_or_blank(result.get(ERROR_MESSAGE))
         error_type = ApiLimitExceeded if code == LIMIT_CODE else ApiError
@@ -312,7 +322,7 @@ def _page_count(value: object, status: int) -> int | None:
             raise _invalid(_BAD_PAGE_COUNT, status)
         return value
     if isinstance(value, str):
-        number = ascii_int(value)
+        number = ascii_int(value.strip())
         if number is not None:
             return number
     raise _invalid(_BAD_PAGE_COUNT, status)

@@ -78,6 +78,7 @@ CHANGED_FIELDS = (
 DELETED_FIELDS = ("일련번호", "구분명", "삭제일자")
 KINDS = {"법령": "1", "행정규칙": "2", "자치법규": "3", "학칙공단": "13"}
 _DATE = re.compile(r"[0-9]{8}", re.ASCII)
+_DENIED = "인증에 실패했습니다."
 
 
 class LawChangeClient:
@@ -258,11 +259,16 @@ def _page_from_body(
     if status != HTTP_OK:
         raise _http_error(mapping, status)
     if payload is None:
+        if _error_page(body):
+            raise ApiError(SERVICE, ACCESS_DENIED, _DENIED, status=status)
         envelope = _xml_envelope_text(body)
         if envelope is not None:
             raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
         raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
-    envelope = None if mapping is None else _envelope_text(mapping)
+    if mapping is None:
+        envelope = None
+    else:
+        envelope = _envelope_text(mapping) or _nested_envelope_text(mapping)
     if envelope is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
     section = _find_section(payload)
@@ -288,6 +294,22 @@ def _xml_envelope_text(body: bytes) -> str | None:
     if result is None or msg is None:
         return None
     return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE_RESPONSE
+
+
+def _nested_envelope_text(payload: Mapping[str, Any]) -> str | None:
+    """`Response` 아래에 겹쳐 온 인증 실패 응답이면 두 글을 이어 돌려준다."""
+    nested = payload.get("Response")
+    return _envelope_text(nested) if isinstance(nested, Mapping) else None
+
+
+def _error_page(body: bytes) -> bool:
+    """응답이 브라우저용 오류 문서인지 본다."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
+    if text.startswith("<!doctype html"):
+        return True
+    return text.startswith(("<html>", "<html ")) and any(
+        marker in text for marker in ("errorpage", "error500", "오류페이지")
+    )
 
 
 def _find_section(payload: object) -> dict[str, Any] | None:

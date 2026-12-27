@@ -22,6 +22,7 @@ from automaticrest.collect.presets import (
     law_go_kr,
     law_text,
     opendart,
+    opendart_nested,
     sec,
     twse,
     worldbank,
@@ -1003,6 +1004,261 @@ _CORP_CODES = Condition(
     pattern=_CORP_CODE,
 )
 
+_REPORT_BSNS_YEARS = Condition(
+    "bsns_years",
+    "사업연도",
+    ("2023", "2024"),
+    required=True,
+    many=True,
+    pattern=_YEAR,
+)
+_REPORT_REPRT_CODE = Condition(
+    "reprt_code",
+    "보고서("
+    + ", ".join(f"{code} {title}" for code, title in opendart.REPORT_CODES.items())
+    + "). 기본은 사업보고서",
+    opendart.DEFAULT_REPORT_CODE,
+    choices=tuple(opendart.REPORT_CODES),
+)
+_DART_IDX_CL_CODE = Condition(
+    "idx_cl_code",
+    "지표분류("
+    + ", ".join(f"{code} {title}" for code, title in opendart.INDEX_CODES.items())
+    + ")",
+    "M210000",
+    required=True,
+    choices=tuple(opendart.INDEX_CODES),
+)
+_REPORT_BGN_DE = Condition("bgn_de", "접수 시작일", "20240101", required=True, pattern=_DAY)
+_REPORT_END_DE = Condition("end_de", "접수 마지막 날", "20241231", required=True, pattern=_DAY)
+
+
+def _dart_report_year(
+    name: str,
+    corp_codes: list[str],
+    bsns_years: list[str],
+    reprt_code: str = opendart.DEFAULT_REPORT_CODE,
+) -> list[Piece]:
+    """보고서 한 API — 회사와 사업연도마다 한 조각이다."""
+
+    def piece(corp_code: str, bsns_year: str) -> Piece:
+        added = {"corp_code": corp_code, "bsns_year": bsns_year, "reprt_code": reprt_code}
+
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
+            rows = client.report(name, corp_code, bsns_year=bsns_year, reprt_code=reprt_code)
+            return _with(added, rows)
+
+        return Piece(added, fetch)
+
+    return [piece(code, year) for code in _unique(corp_codes) for year in _unique(bsns_years)]
+
+
+def _dart_report_index(
+    name: str,
+    corp_codes: list[str],
+    bsns_years: list[str],
+    idx_cl_code: str,
+    reprt_code: str = opendart.DEFAULT_REPORT_CODE,
+) -> list[Piece]:
+    """지표 보고서 한 API — 회사와 사업연도마다 지표분류를 더해 한 조각이다."""
+
+    def piece(corp_code: str, bsns_year: str) -> Piece:
+        added = {
+            "corp_code": corp_code,
+            "bsns_year": bsns_year,
+            "reprt_code": reprt_code,
+            "idx_cl_code": idx_cl_code,
+        }
+
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
+            rows = client.report(
+                name,
+                corp_code,
+                bsns_year=bsns_year,
+                reprt_code=reprt_code,
+                idx_cl_code=idx_cl_code,
+            )
+            return _with(added, rows)
+
+        return Piece(added, fetch)
+
+    return [piece(code, year) for code in _unique(corp_codes) for year in _unique(bsns_years)]
+
+
+def _dart_report_company(name: str, corp_codes: list[str]) -> list[Piece]:
+    """보고서 한 API — 회사마다 한 조각이다."""
+
+    def piece(corp_code: str) -> Piece:
+        added = {"corp_code": corp_code}
+
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
+            rows = client.report(name, corp_code)
+            return _with(added, rows)
+
+        return Piece(added, fetch)
+
+    return [piece(code) for code in _unique(corp_codes)]
+
+
+def _dart_report_period(name: str, corp_codes: list[str], bgn_de: str, end_de: str) -> list[Piece]:
+    """기간 보고서 한 API — 회사마다 한 조각이다."""
+    if _calendar_date(end_de) < _calendar_date(bgn_de):
+        raise ValueError("end_de는 bgn_de보다 앞설 수 없습니다.")
+
+    def piece(corp_code: str) -> Piece:
+        added = {"corp_code": corp_code, "bgn_de": bgn_de, "end_de": end_de}
+
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
+            rows = client.report(name, corp_code, bgn_de=bgn_de, end_de=end_de)
+            return _with(added, rows)
+
+        return Piece(added, fetch)
+
+    return [piece(code) for code in _unique(corp_codes)]
+
+
+_REPORT_YEAR_DATASETS = tuple(
+    Collection(
+        Dataset(
+            f"opendart_{name}",
+            opendart.SERVICE,
+            ("corp_code", "bsns_year", "reprt_code"),
+            unique=False,
+        ),
+        api.title,
+        (_CORP_CODES, _REPORT_BSNS_YEARS, _REPORT_REPRT_CODE),
+        partial(_dart_report_year, name),
+    )
+    for name, api in opendart.REPORT_APIS.items()
+    if api.kind == "year"
+)
+_REPORT_INDEX_DATASETS = tuple(
+    Collection(
+        Dataset(
+            f"opendart_{name}",
+            opendart.SERVICE,
+            ("corp_code", "bsns_year", "reprt_code", "idx_cl_code"),
+            unique=False,
+        ),
+        api.title,
+        (_CORP_CODES, _REPORT_BSNS_YEARS, _REPORT_REPRT_CODE, _DART_IDX_CL_CODE),
+        partial(_dart_report_index, name),
+    )
+    for name, api in opendart.REPORT_APIS.items()
+    if api.kind == "index"
+)
+_REPORT_COMPANY_DATASETS = tuple(
+    Collection(
+        Dataset(f"opendart_{name}", opendart.SERVICE, ("corp_code",), unique=False),
+        api.title,
+        (_CORP_CODES,),
+        partial(_dart_report_company, name),
+    )
+    for name, api in opendart.REPORT_APIS.items()
+    if api.kind == "company"
+)
+_REPORT_PERIOD_DATASETS = tuple(
+    Collection(
+        Dataset(f"opendart_{name}", opendart.SERVICE, ("corp_code", "rcept_no"), unique=False),
+        api.title,
+        (_CORP_CODES, _REPORT_BGN_DE, _REPORT_END_DE),
+        partial(_dart_report_period, name),
+    )
+    for name, api in opendart.REPORT_APIS.items()
+    if api.kind == "period"
+)
+
+
+# 증권신고서(DS006)와 보수 보고서 Ver 2.0 — 응답이 그룹과 겹친 목록으로 되어 있다.
+
+_REG_BGN_DE = Condition("bgn_de", "접수 시작일", "20240101", required=True, pattern=_DAY)
+_REG_END_DE = Condition("end_de", "접수 마지막 날", "20241231", required=True, pattern=_DAY)
+
+
+def _dart_registration(
+    endpoint: str, title: str, corp_codes: list[str], bgn_de: str, end_de: str
+) -> list[Piece]:
+    """증권신고서 한 그룹 — 회사마다 한 조각이다."""
+    if _calendar_date(end_de) < _calendar_date(bgn_de):
+        raise ValueError("end_de는 bgn_de보다 앞설 수 없습니다.")
+
+    def piece(corp_code: str) -> Piece:
+        added = {"corp_code": corp_code, "bgn_de": bgn_de, "end_de": end_de}
+
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = opendart_nested.OpenDartNestedClient(key, transport=send, limiter=limiter)
+            rows = client.registration_group(endpoint, title, corp_code, bgn_de, end_de)
+            return _with({"corp_code": corp_code}, rows)
+
+        return Piece(added, fetch)
+
+    return [piece(code) for code in _unique(corp_codes)]
+
+
+def _dart_pay(
+    endpoint: str,
+    corp_codes: list[str],
+    bsns_years: list[str],
+    reprt_code: str = opendart.DEFAULT_REPORT_CODE,
+) -> list[Piece]:
+    """보수 보고서 한 API — 회사와 사업연도마다 한 조각이다."""
+
+    def piece(corp_code: str, bsns_year: str) -> Piece:
+        added = {"corp_code": corp_code, "bsns_year": bsns_year, "reprt_code": reprt_code}
+
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = opendart_nested.OpenDartNestedClient(key, transport=send, limiter=limiter)
+            rows = client.pay(endpoint, corp_code, bsns_year, reprt_code)
+            return _with(added, rows)
+
+        return Piece(added, fetch)
+
+    return [piece(code, year) for code in _unique(corp_codes) for year in _unique(bsns_years)]
+
+
+_DART_REGISTRATION_GROUPS = tuple(
+    Collection(
+        # 한 접수의 그룹 행을 한 묶음으로 바꾼다.
+        Dataset(group.dataset, opendart.SERVICE, ("corp_code", "rcept_no"), unique=False),
+        f"증권신고서 {api.label} — {group.title}",
+        (_CORP_CODES, _REG_BGN_DE, _REG_END_DE),
+        partial(_dart_registration, endpoint, group.title),
+    )
+    for endpoint, api in opendart_nested.REGISTRATION_APIS.items()
+    for group in api.groups
+)
+
+_DART_PAY = tuple(
+    Collection(
+        # 같은 요청의 사람 행들을 한 묶음으로 바꾼다.
+        Dataset(
+            api.dataset,
+            opendart.SERVICE,
+            ("corp_code", "bsns_year", "reprt_code"),
+            unique=False,
+        ),
+        f"{api.label} (Ver 2.0)",
+        (
+            _CORP_CODES,
+            Condition("bsns_years", "사업연도", ("2026",), required=True, many=True, pattern=_YEAR),
+            Condition(
+                "reprt_code",
+                "보고서("
+                + ", ".join(f"{code} {title}" for code, title in opendart.REPORT_CODES.items())
+                + "). 기본은 사업보고서",
+                opendart.DEFAULT_REPORT_CODE,
+                choices=tuple(opendart.REPORT_CODES),
+            ),
+        ),
+        partial(_dart_pay, endpoint),
+    )
+    for endpoint, api in opendart_nested.PAY_APIS.items()
+)
+
 _OPENDART = (
     Collection(
         Dataset("opendart_corp_code", opendart.SERVICE, ("corp_code",)),
@@ -1057,6 +1313,10 @@ _OPENDART = (
         ),
         _dart_statement,
     ),
+    *_REPORT_YEAR_DATASETS,
+    *_REPORT_INDEX_DATASETS,
+    *_REPORT_COMPANY_DATASETS,
+    *_REPORT_PERIOD_DATASETS,
 )
 
 
@@ -1196,6 +1456,8 @@ _SEC = (
         ),
         _sec_frame,
     ),
+    *_DART_REGISTRATION_GROUPS,
+    *_DART_PAY,
 )
 
 

@@ -51,6 +51,13 @@ _NO_ITEM_KEY = "Law"
 # 가운데에 기관과 자료의 이름이 온다. "해양안전심판원 특별행정심판재결례"처럼 길 수 있다.
 _NO_ITEM_NOTICE = re.compile(r"일치하는\s*[^.]{0,40}(?:이|가)\s*없습니다")
 
+# 본문이 아닌 주석·스크립트·스타일은 닫힌 것만 통째로 뺀다.
+_HTML_DROP = re.compile(r"<!--.*?-->|<(script|style)\b[^>]*>.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+# 끝의 `;`가 빠진 빈칸 표기.
+_BARE_SPACE = re.compile(r"&nbsp(?![A-Za-z0-9;])")
+# 코드·일자·일시·번호로 끝나는 필드는 숫자로 와도 글로 바꿔 받는다.
+_PLAIN_NUMBER_SUFFIXES = ("코드", "일자", "일시", "번호")
+
 
 @dataclass(frozen=True)
 class _Service:
@@ -204,7 +211,7 @@ class RulingClient:
             envelope = _response_envelope(body, payload)
             if envelope is not None:
                 raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
-            if _not_found_item(body, payload):
+            if _not_found_item(body, payload, name):
                 return None
             if payload is None and _error_page(body):
                 raise ApiError(SERVICE, ACCESS_DENIED, _DENIED, status=status)
@@ -290,20 +297,32 @@ def _raise_http_error(body: bytes, payload: object, status: int) -> None:
 
 def _response_envelope(body: bytes, payload: object) -> str | None:
     """인증 실패 응답(`result`·`msg`)이면 두 글을 이어 돌려준다."""
-    if isinstance(payload, Mapping):
-        envelope = _envelope_text(payload)
+    candidates: list[Mapping[str, Any]] = []
+
+    def collect(value: object) -> None:
+        if isinstance(value, Mapping):
+            candidates.append(value)
+            collect(value.get("Response"))
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    collect(payload)
+    for candidate in candidates:
+        envelope = _envelope_text(candidate)
         if envelope is not None:
             return envelope
-        nested = payload.get("Response")
-        return _envelope_text(nested) if isinstance(nested, Mapping) else None
+    if candidates:
+        return None
     root = _xml_root(body)
     if root is None or root.tag != "Response":
         return None
     result = root.findtext("result")
     msg = root.findtext("msg")
-    if not isinstance(result, str) or not isinstance(msg, str):
+    if not isinstance(result, str) and not isinstance(msg, str):
         return None
-    return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE
+    parts = [part.strip() for part in (result, msg) if isinstance(part, str)]
+    return " ".join(part for part in parts if part) or _UNREADABLE
 
 
 def _xml_root(body: bytes) -> ElementTree.Element | None:
@@ -318,22 +337,51 @@ def _xml_root(body: bytes) -> ElementTree.Element | None:
         return None
 
 
-def _not_found_item(body: bytes, payload: object) -> bool:
-    """항목이 없다는 안내만 왔는지 본다."""
-    if isinstance(payload, Mapping):
-        value = payload.get(_NO_ITEM_KEY)
-        if not isinstance(value, str):
+def _not_found_item(body: bytes, payload: object, target: str | None = None) -> bool:
+    """항목이 없다는 안내만 왔는지 본다. 실제 항목이 함께 있으면 안내로 보지 않는다."""
+    if isinstance(payload, (Mapping, list)):
+        services = SERVICES.values() if target is None else (SERVICES[target],)
+        if _has_record(payload, frozenset(name for item in services for name in item.fields)):
             return False
-        # 안내 칸이 비어 있어도 자료가 함께 왔으면 없는 항목이 아니다.
-        if any(isinstance(item, (Mapping, list)) and item for item in payload.values()):
-            return False
-        text = value.strip()
-        return not text or _NO_ITEM_NOTICE.search(text) is not None
+        # 안내 옆에 모르는 자료가 함께 왔으면 없는 항목으로 여기지 않는다.
+        if isinstance(payload, Mapping) and _NO_ITEM_KEY in payload:
+            others = (item for name, item in payload.items() if name != _NO_ITEM_KEY)
+            if any(isinstance(item, (Mapping, list)) and item for item in others):
+                return False
+        return _only_no_item_notices(payload)
     root = _xml_root(body)
     if root is None or root.tag != _NO_ITEM_KEY or len(root) != 0:
         return False
     text = (root.text or "").strip()
     return not text or _NO_ITEM_NOTICE.search(text) is not None
+
+
+def _only_no_item_notices(payload: object) -> bool:
+    """안내 칸이 하나 이상 있고, 모두 비었거나 항목이 없다는 말인지 본다."""
+    values: list[object] = []
+
+    def collect(value: object) -> None:
+        if isinstance(value, Mapping):
+            for name, item in value.items():
+                if str(name) == _NO_ITEM_KEY:
+                    values.append(item)
+                collect(item)
+        elif isinstance(value, list):
+            for item in value:
+                collect(item)
+
+    collect(payload)
+    texts: list[str] = []
+    for value in values:
+        if isinstance(value, str):
+            texts.append(value)
+        elif isinstance(value, list) and all(isinstance(item, str) for item in value):
+            texts.extend(value)
+        else:
+            return False
+    return bool(values) and all(
+        not text.strip() or _NO_ITEM_NOTICE.search(text.strip()) is not None for text in texts
+    )
 
 
 def _error_page(body: bytes) -> bool:
@@ -369,13 +417,20 @@ def _row_from_payload(
 
     row: dict[str, str] = {"대상": target}
     for name in service.fields:
-        row[name] = _field_text(values.get(name, []), status, number=name == service.number)
+        row[name] = _field_text(
+            values.get(name, []),
+            status,
+            number=name == service.number,
+            plain_number=name != service.number and name.endswith(_PLAIN_NUMBER_SUFFIXES),
+        )
     returned = read_int(row[service.number])
     if row[service.number] and (returned is None or returned != item_id):
         raise _invalid(status)
     for name in values:
         if name not in known:
-            row[name] = _field_text(values[name], status)
+            row[name] = _field_text(
+                values[name], status, plain_number=name.endswith(_PLAIN_NUMBER_SUFFIXES)
+            )
     row["본문상태"] = "있음" if any(row[name].strip() for name in service.main_fields) else "없음"
     row["출처"] = SOURCE
     return row
@@ -416,9 +471,11 @@ def _has_record(value: object, known: frozenset[str]) -> bool:
     return False
 
 
-def _field_text(values: list[Any], status: int, *, number: bool = False) -> str:
+def _field_text(
+    values: list[Any], status: int, *, number: bool = False, plain_number: bool = False
+) -> str:
     """여러 곳에서 온 같은 필드를 하나의 글로 합친다."""
-    texts = [_text(value, status, number=number) for value in values]
+    texts = [_text(value, status, number=number, plain_number=plain_number) for value in values]
     present = [text for text in texts if text]
     if not present:
         return ""
@@ -427,25 +484,37 @@ def _field_text(values: list[Any], status: int, *, number: bool = False) -> str:
     return present[0]
 
 
-def _text(value: object, status: int, *, number: bool = False) -> str:
-    """문자열·문자열 목록·문자열 목록의 목록을 줄바꿈으로 잇는다."""
+def _text(value: object, status: int, *, number: bool = False, plain_number: bool = False) -> str:
+    """문자열·문자열 목록·문자열 목록의 목록을 줄바꿈으로 잇는다. 빈 조각은 빈 줄이다."""
     if value is None:
         return ""
-    if number and isinstance(value, int) and not isinstance(value, bool):
+    as_number = number or plain_number
+    if as_number and isinstance(value, int) and not isinstance(value, bool):
         return str(value)
     if isinstance(value, str):
-        return clean_text(value)
-    if isinstance(value, list):
-        parts: list[str] = []
-        for item in value:
-            if isinstance(item, str):
-                parts.append(clean_text(item))
-            elif isinstance(item, list) and all(isinstance(part, str) for part in item):
-                parts.extend(clean_text(part) for part in item)
-            else:
-                raise _invalid(status)
-        return "\n".join(parts)
-    raise _invalid(status)
+        return _ruling_text(value)
+    if not isinstance(value, list):
+        raise _invalid(status)
+    parts: list[str] = []
+    for item in value:
+        if isinstance(item, list) and all(part is None or isinstance(part, str) for part in item):
+            parts.extend("" if part is None else _ruling_text(part) for part in item)
+        elif item is None or isinstance(item, str):
+            parts.append("" if item is None else _ruling_text(item))
+        elif as_number and isinstance(item, int) and not isinstance(item, bool):
+            parts.append(str(item))
+        else:
+            raise _invalid(status)
+    return "\n".join(parts)
+
+
+def _ruling_text(value: str) -> str:
+    """주석과 스크립트·스타일을 빼고 줄바꿈과 빈칸 표기를 맞춘 뒤 HTML 표기를 다듬는다."""
+    text = _HTML_DROP.sub("", value)
+    text = _BARE_SPACE.sub("&nbsp;", text)
+    if text != value or "<" in text:
+        text = text.replace("\r\n", "\n").replace("\r", "\n")
+    return clean_text(text)
 
 
 def _empty_target(payload: object, target: str) -> bool:
@@ -468,7 +537,9 @@ def _empty_target(payload: object, target: str) -> bool:
 
 def _empty_value(value: object) -> bool:
     """빈 값·빈 목록·빈 사전과 그 안의 빈 값만 있는지 본다."""
-    if value is None or value == "" or value == [] or value == {}:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return True
+    if value == [] or value == {}:
         return True
     if isinstance(value, Mapping):
         return all(_empty_value(item) for item in value.values())

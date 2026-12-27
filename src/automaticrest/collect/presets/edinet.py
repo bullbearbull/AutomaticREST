@@ -326,8 +326,18 @@ def _invalid(service: str, text: str) -> ApiError:
 
 
 def _filter_list(given: str | Iterable[str]) -> list[str]:
-    """고름값을 목록으로 바꾼다. 글 하나는 목록 하나로 보고 글을 글자로 쪼개지 않는다."""
-    return [given] if isinstance(given, str) else list(given)
+    """고름값을 목록으로 바꾼다. 글 하나는 목록 하나로 보고 글을 글자로 쪼개지 않는다.
+
+    글도 글의 목록도 아니면 보내기 전에 `ValueError`를 낸다.
+    """
+    if isinstance(given, str):
+        return [given]
+    if not isinstance(given, Iterable):
+        raise ValueError("고름값은 글 하나이거나 글의 목록이어야 합니다.")
+    items = list(given)
+    if not all(isinstance(item, str) for item in items):
+        raise ValueError("고름값은 글 하나이거나 글의 목록이어야 합니다.")
+    return items
 
 
 def _looks_like_zip(body: bytes) -> bool:

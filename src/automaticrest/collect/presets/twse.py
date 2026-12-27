@@ -105,7 +105,7 @@ class TwseClient:
         for row in rows:
             entry: dict[str, Any] = {}
             for key, value in row.items():
-                column: str = key.strip()
+                column: str = _trimmed(_decoded(key))
                 text = _trimmed(_decoded(value))
                 entry[column] = _fixed_time(text) if column == SPEAKER_TIME else text
             cleaned.append(entry)
@@ -155,30 +155,59 @@ def _trimmed(value: Any) -> Any:
 
 #: 거래소가 드문 글자를 숫자로 옮겨 보내는 참조. &#22531;와 &#x5803;의 두 모양이다.
 _NUMERIC_REFERENCE = re.compile("&#(?:[0-9]+|[xX][0-9A-Fa-f]+);")
+#: 기본 다국어 평면 밖 글자를 낱글자 짝으로 나눠 보낸 참조의 앞쪽과 뒤쪽 참조.
+_SURROGATE_PAIR = re.compile(
+    "&#(?:[xX][dD][89aAbB][0-9A-Fa-f]{2}"
+    "|55(?:29[6-9]|[3-9][0-9]{2})|56(?:[0-2][0-9]{2}|3[0-1][0-9]));"
+    "&#(?:[0-9]+|[xX][0-9A-Fa-f]+);"
+)
+#: 전각 숫자를 반각 숫자로 바꾸는 표.
+_FULLWIDTH_DIGITS = str.maketrans(
+    "\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff19", "0123456789"
+)
 
 
 def _decoded(value: Any) -> Any:
     """글자 속의 숫자 문자 참조를 원래 글자로 되살린다.
 
     &amp;처럼 이름 붙은 참조와 글자가 아닌 값은 그대로 둔다. 널 문자나 낱글자 짝이 어긋난
-    자리처럼 글자로 쓸 수 없는 수를 가리킨 참조도 그대로 둔다.
+    자리처럼 글자로 쓸 수 없는 수를 가리킨 참조도 그대로 둔다. 짝이 맞는 낱글자 참조 둘은
+    한 글자로 합친다.
     """
     if not isinstance(value, str) or "&#" not in value:
         return value
-    return _NUMERIC_REFERENCE.sub(_reference, value)
+    return _NUMERIC_REFERENCE.sub(_reference, _SURROGATE_PAIR.sub(_paired_reference, value))
+
+
+def _reference_number(reference: str) -> int:
+    """참조 하나가 가리키는 수를 읽는다."""
+    body = reference[2:-1]
+    return int(body[1:], 16) if body[0] in "xX" else int(body, 10)
+
+
+def _paired_reference(match: re.Match[str]) -> str:
+    """낱글자 짝 참조 둘을 한 글자로 합친다. 짝이 어긋나면 참조 모양을 그대로 돌려준다."""
+    first, second = _NUMERIC_REFERENCE.findall(match.group())
+    high = _reference_number(first)
+    low = _reference_number(second)
+    if not 0xDC00 <= low <= 0xDFFF:
+        return match.group()
+    return chr(0x10000 + (high - 0xD800) * 0x400 + low - 0xDC00)
 
 
 def _reference(match: re.Match[str]) -> str:
     """참조 하나를 원래 글자로 바꾼다. 글자로 쓸 수 없는 수면 참조 모양을 그대로 돌려준다."""
-    body = match.group()[2:-1]
-    number = int(body[1:], 16) if body[0] in "xX" else int(body, 10)
+    number = _reference_number(match.group())
     if number == 0 or 0xD800 <= number <= 0xDFFF or number > sys.maxunicode:
         return match.group()
     return chr(number)
 
 
 def _fixed_time(value: Any) -> Any:
-    """발언 시각이 여섯 자리보다 짧은 숫자면 앞을 0으로 채운다."""
-    if isinstance(value, str) and value.isdigit() and len(value) < 6:
-        return value.zfill(6)
-    return value
+    """발언 시각의 전각 숫자를 반각으로 바꾸고, 여섯 자리보다 짧으면 앞을 0으로 채운다."""
+    if not isinstance(value, str):
+        return value
+    text = value.translate(_FULLWIDTH_DIGITS)
+    if text.isascii() and text.isdigit() and len(text) < 6:
+        return text.zfill(6)
+    return text

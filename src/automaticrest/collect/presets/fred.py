@@ -5,8 +5,12 @@
 
 from __future__ import annotations
 
+import csv
 import datetime
+import math
+import os
 import re
+import tempfile
 import urllib.parse
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
@@ -75,6 +79,28 @@ UNITS_LABEL = "units"
 FREQUENCY_LABEL = "frequency"
 AGGREGATION_LABEL = "aggregation_method"
 MAX_ROWS_MESSAGE = "max_rows는 1 이상의 정수여야 합니다."
+TIMEOUT_MESSAGE = "timeout은 0보다 큰 숫자여야 합니다."
+#: 관측값이 없을 때 머리글만으로 저장할 칸.
+OBSERVATION_COLUMNS = ("series_id", "realtime_start", "realtime_end", "date", "value")
+#: 검색 결과가 없을 때 머리글만으로 저장할 칸.
+SEARCH_COLUMNS = (
+    "id",
+    "realtime_start",
+    "realtime_end",
+    "title",
+    "observation_start",
+    "observation_end",
+    "frequency",
+    "frequency_short",
+    "units",
+    "units_short",
+    "seasonal_adjustment",
+    "seasonal_adjustment_short",
+    "last_updated",
+    "popularity",
+    "group_popularity",
+    "notes",
+)
 
 #: 문서의 `units` 값 9가지.
 UNITS = frozenset({"lin", "chg", "ch1", "pch", "pc1", "pca", "cch", "cca", "log"})
@@ -146,7 +172,7 @@ class FredClient:
         self._api_key = _check_key(resolve_api_key(auth_key, KEY_ENV_VAR))
         self._transport: Transport = urllib_transport if transport is None else transport
         self._limiter = RateLimiter() if limiter is None else limiter
-        self._timeout = timeout
+        self._timeout = _check_timeout(timeout)
 
     def __repr__(self) -> str:
         """키 값 대신 가린 표시만 보여 준다."""
@@ -171,7 +197,7 @@ class FredClient:
                 _observations_url(self._api_key, name, query, offset), OBSERVATIONS_KEY
             )
 
-        return _pages(fetch, None)
+        return _pages(fetch, None, OBSERVATIONS_LIMIT)
 
     def search(self, text: str, *, max_rows: int | None = None) -> list[dict[str, Any]]:
         """`text`로 찾은 시계열을 모아 돌려준다(최대 `max_rows`행)."""
@@ -181,7 +207,7 @@ class FredClient:
         def fetch(offset: int) -> _Page:
             return self._fetch(_search_url(self._api_key, words, offset), SERIESS_KEY)
 
-        return _pages(fetch, limit)
+        return _pages(fetch, limit, SEARCH_LIMIT)
 
     def _fetch(self, url: str, row_key: str) -> _Page:
         """한 쪽을 요청하고, 오류의 글과 받은 행에서 키 값을 가린다."""
@@ -220,7 +246,10 @@ def collect_fred(
             aggregation_method=query.aggregation_method,
         )
         rows.extend(_row_with_series_id(name, row) for row in observations)
-    return write_rows_csv(rows, Path(out_dir) / OBSERVATIONS_FILE)
+    path = Path(out_dir) / OBSERVATIONS_FILE
+    if not rows:
+        return _write_header_csv(path, OBSERVATION_COLUMNS)
+    return write_rows_csv(rows, path)
 
 
 def _row_with_series_id(name: str, row: dict[str, Any]) -> dict[str, Any]:
@@ -228,6 +257,21 @@ def _row_with_series_id(name: str, row: dict[str, Any]) -> dict[str, Any]:
     if SERIES_ID_COLUMN in row:
         return {**row, SERIES_ID_COLUMN: name}
     return {SERIES_ID_COLUMN: name, **row}
+
+
+def _write_header_csv(path: Path, columns: tuple[str, ...]) -> Path:
+    """행이 없을 때 머리글만 있는 BOM CSV를 한 번에 바꿔 저장한다."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    temp_path = Path(temp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8-sig", newline="") as stream:
+            csv.writer(stream).writerow(columns)
+        os.replace(temp_path, path)
+    except BaseException:
+        temp_path.unlink(missing_ok=True)
+        raise
+    return path
 
 
 def collect_fred_search(
@@ -242,7 +286,10 @@ def collect_fred_search(
     """`text`로 찾은 시계열을 `fred_search.csv`로 저장하고 경로를 돌려준다."""
     client = FredClient(auth_key, transport=transport, limiter=limiter)
     rows = client.search(text, max_rows=max_rows)
-    return write_rows_csv(rows, Path(out_dir) / SEARCH_FILE)
+    path = Path(out_dir) / SEARCH_FILE
+    if not rows:
+        return _write_header_csv(path, SEARCH_COLUMNS)
+    return write_rows_csv(rows, path)
 
 
 def _check_key(key: ApiKey) -> ApiKey:
@@ -337,6 +384,19 @@ def _check_max_rows(value: object) -> int | None:
     return value
 
 
+def _check_timeout(value: object) -> float:
+    """`timeout`이 0보다 큰 유한한 숫자인지 확인해 실수로 돌려준다."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(TIMEOUT_MESSAGE)
+    try:
+        seconds = float(value)
+    except OverflowError:
+        raise ValueError(TIMEOUT_MESSAGE) from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(TIMEOUT_MESSAGE)
+    return seconds
+
+
 def _series_id_list(series_ids: str | Iterable[str]) -> list[str]:
     """저장 함수의 `series_ids`를 모두 검사해 순서를 지킨 목록으로 바꾼다."""
     if isinstance(series_ids, str):
@@ -401,11 +461,14 @@ def _add_if_present(params: dict[str, str], name: str, value: str | None) -> Non
         params[name] = value
 
 
-def _pages(fetch: Callable[[int], _Page], max_rows: int | None) -> list[dict[str, Any]]:
+def _pages(
+    fetch: Callable[[int], _Page], max_rows: int | None, page_size: int
+) -> list[dict[str, Any]]:
     """`offset` 0부터 쪽을 받아 이어 붙이고, 다 받거나 `max_rows`에 닿으면 멈춘다.
 
     받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 행이 있는 쪽의 `offset`이
-    요청한 값과 다르면 `ApiError`를 낸다.
+    요청한 값과 다르면 `ApiError`를 낸다. 전체 행 수를 모르면 가득 찬 쪽 뒤에는
+    다음 쪽을 한 번 더 읽고, 가득 차지 않은 쪽에서 멈춘다.
     """
     rows: list[dict[str, Any]] = []
     offset = 0
@@ -419,7 +482,10 @@ def _pages(fetch: Callable[[int], _Page], max_rows: int | None) -> list[dict[str
         if not page.rows:
             return rows
         next_offset = offset + len(page.rows)
-        if page.count is None or next_offset >= page.count:
+        if page.count is not None:
+            if next_offset >= page.count:
+                return rows
+        elif len(page.rows) < page_size:
             return rows
         check_page_limit(SERVICE, page_no + 1)
         offset = next_offset

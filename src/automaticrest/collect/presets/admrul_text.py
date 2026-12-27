@@ -188,6 +188,9 @@ def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
         raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
     rule = _find_rule(payload)
     if rule is None:
+        nested = _nested_envelope_text(payload)
+        if nested is not None:
+            raise ApiError(SERVICE, ACCESS_DENIED, nested, status=status)
         message = "응답에서 행정규칙 정보를 찾지 못했습니다."
         raise ApiError(SERVICE, INVALID_RESPONSE, message, status=status)
     return _rows_for_rule(rule, payload, status)
@@ -204,6 +207,15 @@ def _xml_envelope_text(body: bytes) -> str | None:
     if result is None or msg is None:
         return None
     return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE_RESPONSE
+
+
+def _nested_envelope_text(payload: Mapping[str, Any]) -> str | None:
+    """겉이름 아래에 든 인증 실패 응답(`result`·`msg`)을 찾는다."""
+    for node in _iter_objects(payload):
+        envelope = _envelope_text(node)
+        if envelope is not None:
+            return envelope
+    return None
 
 
 def _iter_objects(root: object) -> Iterator[Mapping[str, Any]]:
@@ -264,7 +276,15 @@ def _rows_for_rule(
     for source in _part_sources(
         payload,
         "별표",
-        ("별표번호", "별표가지번호", "별표구분", "별표제목", "별표서식파일링크", "별표내용"),
+        (
+            "별표번호",
+            "별표가지번호",
+            "별표구분",
+            "별표제목",
+            "별표서식파일링크",
+            "별표서식PDF파일링크",
+            "별표내용",
+        ),
         status,
     ):
         sequence += 1
@@ -352,7 +372,9 @@ def _article_texts(payload: Mapping[str, Any], status: int) -> list[str]:
         if isinstance(value, str):
             texts.append(value)
         elif isinstance(value, list):
-            texts.extend(_joined_text(item, status, "조문내용") for item in value)
+            texts.extend(
+                text for item in value if (text := _joined_text(item, status, "조문내용")) != ""
+            )
         else:
             raise _unknown_shape("조문내용", status)
     return texts
@@ -373,6 +395,8 @@ def _part_sources(
         if container in (None, "", [], {}):
             continue
         for item in container if isinstance(container, list) else [container]:
+            if item in (None, "", [], {}):
+                continue
             if not isinstance(item, Mapping) or all(
                 _find_value(item, name) is _MISSING for name in sub_fields
             ):
@@ -382,7 +406,20 @@ def _part_sources(
         for node in _iter_objects(payload)
         if any(name in node for name in sub_fields)
         for part in _split_columns(node, sub_fields)
+        if not _is_empty_part(part, sub_fields)
     ]
+
+
+def _is_empty_part(source: Mapping[str, Any], sub_fields: Sequence[str]) -> bool:
+    """하위 필드가 모두 비어 있는 부분인지 본다."""
+    return all(_is_empty_value(_find_value(source, name)) for name in sub_fields)
+
+
+def _is_empty_value(value: object) -> bool:
+    """빠졌거나 빈 값인지 본다. 빈 값만 든 목록도 빈 값이다."""
+    if value is _MISSING or value in (None, "", {}):
+        return True
+    return isinstance(value, list) and all(_is_empty_value(item) for item in value)
 
 
 def _split_columns(source: Mapping[str, Any], sub_fields: Sequence[str]) -> list[Mapping[str, Any]]:
@@ -462,6 +499,8 @@ def _check_rule_id(value: object) -> int:
 
 def _check_rule_ids(rule_ids: Sequence[object]) -> list[int]:
     """번호 목록을 검사해 중복을 한 번만 남긴다. 검사는 요청을 보내기 전에 끝낸다."""
+    if isinstance(rule_ids, (str, bytes)):
+        raise ValueError("행정규칙 일련번호 목록이 아닙니다.")
     numbers: list[int] = []
     seen: set[int] = set()
     for value in rule_ids:

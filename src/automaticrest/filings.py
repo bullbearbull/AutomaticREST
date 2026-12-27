@@ -119,6 +119,10 @@ def _zip_bytes(value: bytes) -> bytes:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             bad_member = archive.testzip()
+            first = min(
+                (info.header_offset for info in archive.infolist()),
+                default=archive.start_dir,
+            )
     except (
         zipfile.BadZipFile,
         zipfile.LargeZipFile,
@@ -131,7 +135,8 @@ def _zip_bytes(value: bytes) -> bytes:
         OSError,
     ):
         raise ValueError("ZIP 파일이 올바르지 않습니다.") from None
-    if bad_member is not None:
+    # 잘린 ZIP 안쪽의 끝 기록을 찾아 통과할 수 있으므로 첫 항목이 맨 앞에서 시작해야 한다.
+    if bad_member is not None or first != 0:
         raise ValueError("ZIP 파일이 올바르지 않습니다.")
     return data
 

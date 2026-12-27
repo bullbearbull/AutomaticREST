@@ -32,6 +32,7 @@ from automaticrest.collect.presets.law_go_kr import (
     TARGET_PARAM,
     TYPE_PARAM,
     _envelope_text,
+    _xml_envelope_text,
 )
 
 SERVICE_PATH = "/lawService.do"
@@ -121,8 +122,10 @@ def _links_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
     if status != HTTP_OK:
         raise ApiError(SERVICE, str(status), "요청에 실패했습니다.", status=status)
     if payload is None:
+        if _xml_envelope_text(body) is not None or _error_page(body):
+            raise ApiError(SERVICE, ACCESS_DENIED, "인증에 실패했습니다.", status=status)
         raise _invalid("응답을 해석하지 못했습니다.")
-    if _envelope_text(payload) is not None:
+    if _envelope_text(payload) is not None or _nested_envelope_text(payload) is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, "인증에 실패했습니다.", status=status)
     root = payload.get(TARGET)
     law = root.get("법령") if isinstance(root, dict) else None
@@ -146,6 +149,7 @@ def _links_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
 def _links(entry: dict[str, Any]) -> list[dict[str, Any]]:
     """위임정보 하나를 위임받은 쪽의 조문마다 나눈다. 조문이 없으면 하나다."""
     own: dict[str, Any] = {}
+    sizes: dict[str, int] = {}
     parts: list[tuple[str, dict[str, Any]]] = []
     for name, value in entry.items():
         if name.endswith(_PART_SUFFIX):
@@ -154,18 +158,42 @@ def _links(entry: dict[str, Any]) -> list[dict[str, Any]]:
         elif isinstance(value, list):
             texts = [str(_scalar(item)) for item in value]
             own[name] = texts[0] if len(set(texts)) == 1 else SEPARATOR.join(texts)
-            own[COUNT_FIELD] = max(own.get(COUNT_FIELD, 1), len(texts))
+            sizes[name] = len(texts)
         else:
             own[name] = _scalar(value)
     if not parts:
-        return [own] if own else []
+        return [{**own, COUNT_FIELD: max([1, *sizes.values()])}] if own else []
     links = []
     for family, part in parts:
         # 법령과 행정규칙의 조문이 함께 오면, 다른 쪽의 제목과 번호는 물려주지 않는다.
         others = tuple(name for name in _LINK_FAMILIES if name != family)
         kept = {name: value for name, value in own.items() if not name.startswith(others)}
-        links.append({**kept, **{name: _scalar(value) for name, value in part.items()}})
+        # 버린 칸은 빼고, 남긴 칸의 목록 길이로 후보 수를 다시 센다.
+        candidates = max([1, *(size for name, size in sizes.items() if name in kept)])
+        links.append(
+            {
+                **kept,
+                COUNT_FIELD: candidates,
+                **{name: _scalar(value) for name, value in part.items()},
+            }
+        )
     return links
+
+
+def _nested_envelope_text(payload: dict[str, Any]) -> str | None:
+    """`Response` 아래에 겹쳐 온 인증 실패 응답이면 그 글을 돌려준다."""
+    nested = payload.get("Response")
+    return _envelope_text(nested) if isinstance(nested, dict) else None
+
+
+def _error_page(body: bytes) -> bool:
+    """응답이 브라우저용 오류 문서인지 본다."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
+    if text.startswith("<!doctype html"):
+        return True
+    return text.startswith(("<html>", "<html ")) and any(
+        marker in text for marker in ("<head", "<body", "error500")
+    )
 
 
 def _objects(value: Any) -> list[dict[str, Any]]:

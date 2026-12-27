@@ -13,7 +13,7 @@ from pathlib import Path
 
 from automaticrest.collect.client import CollectError
 from automaticrest.connections import Connection, Limits, get_connection
-from automaticrest.files import write_private
+from automaticrest.files import lock_file, write_private
 from automaticrest.settings import config_dir
 
 #: 이보다 오래 기다려야 하면 기다리지 않고 멈춘다(초).
@@ -100,11 +100,21 @@ class LimitStore:
     def save(self, name: str, changes: Mapping[str, int | None]) -> Limits:
         """준 단위의 한도만 고치고, 지금 쓰는 한도를 돌려준다. 수가 틀리면 `ValueError`다."""
         path = self._path(name)
-        merged = {**self.changed(name), **_checked(changes)}
+        checked = _checked(changes)
+        lock_path = path.parent / ".lock"
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            write_private(path, f"{json.dumps(merged)}\n")
-        except OSError as exc:
+            lock_path.touch(mode=0o600)
+            lock = lock_file(lock_path, _LOCK_TIMEOUT)
+            if lock is None:
+                raise LimitError(
+                    "다른 곳에서 같은 한도를 고치고 있어 저장하지 못했습니다. "
+                    "그쪽이 끝난 뒤에 다시 하세요."
+                )
+            with closing(lock):
+                merged = {**self.changed(name), **checked}
+                write_private(path, f"{json.dumps(merged)}\n")
+        except (OSError, sqlite3.Error) as exc:
             raise LimitError(f"요청 한도를 저장하지 못했습니다({type(exc).__name__}).") from None
         return self.get(name)
 

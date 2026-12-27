@@ -52,6 +52,7 @@ INVALID_RESPONSE = "invalid-response"
 #: 인증값(OC)에 등록된 서버 IP·도메인이 없어 거부당했을 때의 오류 코드.
 ACCESS_DENIED = "access-denied"
 _UNREADABLE_RESPONSE = "응답을 해석하지 못했습니다."
+_DENIED = "인증에 실패했습니다."
 
 #: 목록 검색 대상 다섯 가지(문서의 `target` 값).
 TARGETS = ("law", "prec", "admrul", "ordin", "expc")
@@ -290,11 +291,13 @@ def _page_from_body(body: bytes, status: int, target: str) -> _Page:
     if status != HTTP_OK:
         raise _http_error(payload, status)
     if payload is None:
+        if _error_page(body):
+            raise ApiError(SERVICE, ACCESS_DENIED, _DENIED, status=status)
         envelope = _xml_envelope_text(body)
         if envelope is not None:
             raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
         raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
-    envelope = _envelope_text(payload)
+    envelope = _envelope_text(payload) or _nested_envelope_text(payload)
     if envelope is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
     return _page(payload, target, status)
@@ -313,6 +316,22 @@ def _envelope_text(payload: Mapping[str, Any]) -> str | None:
     if not isinstance(result, str) or not isinstance(msg, str):
         return None
     return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE_RESPONSE
+
+
+def _nested_envelope_text(payload: Mapping[str, Any]) -> str | None:
+    """`Response` 아래에 겹쳐 온 인증 실패 응답(`result`·`msg`)이면 두 글을 이어 돌려준다."""
+    nested = payload.get("Response")
+    return _envelope_text(nested) if isinstance(nested, Mapping) else None
+
+
+def _error_page(body: bytes) -> bool:
+    """응답이 브라우저용 오류 문서인지 본다."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
+    if text.startswith("<!doctype html"):
+        return True
+    return text.startswith(("<html>", "<html ")) and any(
+        marker in text for marker in ("<head", "<body", "error500")
+    )
 
 
 def _xml_envelope_text(body: bytes) -> str | None:

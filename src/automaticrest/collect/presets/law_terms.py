@@ -53,21 +53,40 @@ class TermClient:
 
         행은 `검색어`·`순서` 다음에 문서의 필드와 `용어출처`가 오고 끝에 `출처`가 붙는다.
         모르는 용어는 빈 목록이고, 정해진 필드가 없는 응답 가운데 빈 목록이나 0인 전체
-        건수가 있으면 모르는 용어로 본다(짐작). 그 밖에는 `ApiError`다. 용어가 비었거나
-        줄바꿈이 있으면 아무것도 보내지 않고 `ValueError`다.
+        건수가 있으면 모르는 용어로 본다(짐작). 전체 건수가 받은 뜻보다 많으면 다음
+        쪽까지 모으고, 그래도 모자라면 `ApiError`다. 그 밖의 해석할 수 없는 응답도
+        `ApiError`다. 용어가 비었거나 줄바꿈이 있으면 아무것도 보내지 않고
+        `ValueError`다.
         """
         token = _check_term(name)
         with c.masked_errors(self._api_key.secret):
-            query = {
-                law.KEY_PARAM: self._api_key.secret,
-                law.TARGET_PARAM: TARGET_VALUE,
-                law.QUERY_PARAM: token,
-                law.TYPE_PARAM: law.OUTPUT_TYPE,
-            }
-            url = f"{BASE_URL}{SERVICE_PATH}?{urllib.parse.urlencode(query)}"
-            self._limiter.wait()
-            status, body = self._transport(url, 30.0)
-            rows = _rows_from_body(body, status, token)
+            meanings: list[dict[str, Any]] = []
+            page_no = 1
+            while True:
+                query = {
+                    law.KEY_PARAM: self._api_key.secret,
+                    law.TARGET_PARAM: TARGET_VALUE,
+                    law.QUERY_PARAM: token,
+                    law.TYPE_PARAM: law.OUTPUT_TYPE,
+                    law.DISPLAY_PARAM: str(law.DEFAULT_DISPLAY),
+                    law.PAGE_PARAM: str(page_no),
+                }
+                url = f"{BASE_URL}{SERVICE_PATH}?{urllib.parse.urlencode(query)}"
+                self._limiter.wait()
+                status, body = self._transport(url, 30.0)
+                page, total = _meanings_from_body(body, status)
+                if page and meanings and all(item in meanings for item in page):
+                    message = "다음 쪽이 앞쪽과 같은 뜻만 담고 있습니다."
+                    raise c.ApiError(SERVICE, law.INVALID_RESPONSE, message, status=status)
+                meanings.extend(page)
+                if total is None or len(meanings) >= total:
+                    break
+                if not page:
+                    message = "전체 건수보다 뜻이 적게 왔습니다."
+                    raise c.ApiError(SERVICE, law.INVALID_RESPONSE, message, status=status)
+                page_no += 1
+                c.check_page_limit(SERVICE, page_no)
+            rows = [_row(token, i, m) for i, m in enumerate(meanings, start=1)]
         return c.mask_secret_in_rows(rows, self._api_key.secret)
 
 
@@ -90,8 +109,8 @@ def collect_law_terms(
     return c.write_rows_csv(rows, Path(out_dir) / CSV_NAME)
 
 
-def _rows_from_body(body: bytes, status: int, term: str) -> list[dict[str, Any]]:
-    """응답 본문에서 뜻 행 목록을 만든다. 오류 모양이거나 해석할 수 없으면 `ApiError`."""
+def _meanings_from_body(body: bytes, status: int) -> tuple[list[dict[str, Any]], int | None]:
+    """응답 본문에서 뜻 목록과 전체 건수를 만든다. 오류 모양이면 `ApiError`."""
     payload = c.decode_json_object(body)
     envelope = None if payload is None else law._envelope_text(payload)
     if status != law.HTTP_OK:
@@ -103,7 +122,7 @@ def _rows_from_body(body: bytes, status: int, term: str) -> list[dict[str, Any]]
         raise c.ApiError(SERVICE, law.INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
     if envelope is not None:
         raise c.ApiError(SERVICE, law.ACCESS_DENIED, envelope, status=status)
-    return [_row(term, i, m) for i, m in enumerate(_meanings(payload, status), start=1)]
+    return _meanings(payload, status)
 
 
 def _xml_envelope_text(body: bytes) -> str | None:
@@ -119,14 +138,27 @@ def _xml_envelope_text(body: bytes) -> str | None:
     return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE_RESPONSE
 
 
-def _meanings(payload: dict[str, Any], status: int) -> list[dict[str, Any]]:
-    """응답에서 뜻 객체나 뜻 목록을 찾아 뜻마다의 사전 목록으로 돌려준다."""
-    node = _find_fields(payload)
-    if node is None:
-        if _has_empty_marker(payload):
-            return []
+def _meanings(payload: dict[str, Any], status: int) -> tuple[list[dict[str, Any]], int | None]:
+    """응답에서 뜻 묶음을 모두 찾아 뜻마다의 사전 목록과 전체 건수로 돌려준다."""
+    total = _total_count(payload)
+    lists: list[list[Any]] = []
+    dicts: list[dict[str, Any]] = []
+    _find_groups(payload, lists, dicts)
+    # 목록 묶음이 있으면 바깥 객체의 낱개 필드는 요약으로 보고 목록만 뜻으로 본다(짐작).
+    groups: list[Any] = lists if lists else dicts
+    if not groups:
+        if total in (None, 0) and _has_empty_marker(payload):
+            return [], total
         message = "응답에 정해진 필드가 없습니다."
         raise c.ApiError(SERVICE, law.INVALID_RESPONSE, message, status=status)
+    meanings: list[dict[str, Any]] = []
+    for group in groups:
+        meanings.extend(_expand_group(group, status))
+    return meanings, total
+
+
+def _expand_group(node: Any, status: int) -> list[dict[str, Any]]:
+    """뜻 묶음 하나(목록·객체·열 모양)를 뜻마다의 사전 목록으로 편다."""
     if isinstance(node, list):
         if not all(isinstance(item, dict) for item in node):
             message = "목록에 객체가 아닌 값이 있습니다."
@@ -137,7 +169,8 @@ def _meanings(payload: dict[str, Any], status: int) -> list[dict[str, Any]]:
     columns: dict[str, list[Any]] = {
         str(key): value for key, value in node.items() if isinstance(value, list)
     }
-    if len(columns) != len(node):
+    scalars = {str(key): value for key, value in node.items() if not isinstance(value, list)}
+    if any(name in FIELDS for name in scalars):
         message = "응답의 필드 모양이 섞여 있습니다."
         raise c.ApiError(SERVICE, law.INVALID_RESPONSE, message, status=status)
     lengths = {len(column) for column in columns.values()}
@@ -145,22 +178,42 @@ def _meanings(payload: dict[str, Any], status: int) -> list[dict[str, Any]]:
         message = "응답의 필드 길이가 서로 다릅니다."
         raise c.ApiError(SERVICE, law.INVALID_RESPONSE, message, status=status)
     count = next(iter(lengths), 0)
-    return [{name: column[i] for name, column in columns.items()} for i in range(count)]
+    # 전체 건수 같은 낯선 스칼라는 메타데이터로 보고 모든 행에 그대로 붙인다.
+    return [
+        {**scalars, **{name: column[i] for name, column in columns.items()}} for i in range(count)
+    ]
 
 
-def _find_fields(node: Any) -> Any:
-    """정해진 필드를 가진 객체나 그런 객체의 목록을 바깥 키 이름과 상관없이 찾는다."""
-    if isinstance(node, dict) and any(name in node for name in FIELDS):
-        return node
+def _find_groups(node: Any, lists: list[list[Any]], dicts: list[dict[str, Any]]) -> None:
+    """정해진 필드를 가진 목록·객체 묶음을 바깥 키 이름과 상관없이 모두 찾는다."""
     if isinstance(node, list):
         if any(isinstance(i, dict) and any(n in i for n in FIELDS) for i in node):
-            return node
+            lists.append(node)
+            return
         children: list[Any] = node
     elif isinstance(node, dict):
+        if any(name in node for name in FIELDS):
+            dicts.append(node)
+            return
         children = list(node.values())
     else:
+        return
+    for child in children:
+        _find_groups(child, lists, dicts)
+
+
+def _total_count(node: Any) -> int | None:
+    """응답 어딘가의 전체 건수를 읽는다. 없거나 숫자가 아니면 `None`이다."""
+    if isinstance(node, dict):
+        total = c.read_int(node.get(law.TOTAL_COUNT))
+        if total is not None:
+            return total
+        children: list[Any] = list(node.values())
+    elif isinstance(node, list):
+        children = node
+    else:
         return None
-    return next((f for child in children if (f := _find_fields(child)) is not None), None)
+    return next((t for child in children if (t := _total_count(child)) is not None), None)
 
 
 def _has_empty_marker(node: Any) -> bool:
