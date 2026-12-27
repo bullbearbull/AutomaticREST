@@ -253,6 +253,28 @@ def test_get_items_stops_on_an_empty_page_before_the_total_count() -> None:
     assert len(transport.urls) == 2
 
 
+@pytest.mark.parametrize(
+    "second",
+    [
+        _json_page([], total=12, page_no=2),
+        _json_page([{"name": "나"}], total=12, page_no=2),
+        _json_page([], total=0, code="03", page_no=2),
+    ],
+)
+def test_get_items_refuses_fewer_rows_than_the_total_count(second: bytes) -> None:
+    first = _json_page([{"name": "가"}] * 10, total=12)
+    client = _client(FakeTransport([(200, first), (200, second)]))
+    with pytest.raises(ApiError, match="전체 12건이라고 했는데") as caught:
+        client.get_items(PATH, {}, num_of_rows=10, complete=True)
+    assert caught.value.code == INVALID_RESPONSE
+
+
+def test_get_items_cannot_be_complete_with_max_pages() -> None:
+    client = _client(FakeTransport([]))
+    with pytest.raises(ValueError, match="complete"):
+        client.get_items(PATH, {}, max_pages=1, complete=True)
+
+
 def test_get_items_stops_at_max_pages() -> None:
     pages = [
         (200, _json_page([{"name": "가"}], total=100, page_no=1)),

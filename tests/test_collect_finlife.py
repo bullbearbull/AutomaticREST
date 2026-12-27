@@ -319,12 +319,19 @@ def test_pagination_follows_the_page_count_of_three(max_page: str | int) -> None
     assert len(rows.base) == 3
 
 
-def test_pagination_stops_when_a_page_has_no_base_rows() -> None:
+def test_an_empty_page_before_the_last_one_is_an_error() -> None:
+    # 받은 데까지만 저장하면, 두 쪽에 걸친 회사의 나머지 상품이 지워진다.
     responses = [_page([_product()], max_page="3"), _page([], max_page="3")]
     transport = FakeTransport(responses)
-    rows = _client(transport).search(COMPANY_SERVICE, BANK_GROUP)
+    with pytest.raises(ApiError, match="빈 쪽") as caught:
+        _client(transport).search(COMPANY_SERVICE, BANK_GROUP)
+    assert caught.value.code == INVALID_RESPONSE
     assert _pages(transport) == ["1", "2"]
-    assert len(rows.base) == 1
+
+
+def test_an_empty_first_page_gives_no_rows() -> None:
+    transport = FakeTransport([_page([], max_page="1")])
+    assert _client(transport).search(COMPANY_SERVICE, BANK_GROUP).base == []
 
 
 def test_pagination_stops_after_one_page_without_a_page_count() -> None:
@@ -745,11 +752,10 @@ def test_a_page_number_that_does_not_match_is_invalid_response() -> None:
 
 
 def test_a_page_number_on_an_empty_page_is_ignored() -> None:
-    responses = [_numbered_page([_product()], 3, 1), _numbered_page([], 3, 9)]
-    transport = FakeTransport(responses)
+    transport = FakeTransport([_numbered_page([], 3, 9)])
     rows = _client(transport).search(COMPANY_SERVICE, BANK_GROUP)
-    assert len(rows.base) == 1
-    assert len(transport.urls) == 2
+    assert rows.base == []
+    assert len(transport.urls) == 1
 
 
 def test_an_eighteen_digit_page_count_raises_too_many_pages() -> None:

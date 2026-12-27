@@ -59,6 +59,8 @@ _SENDING_SCHEMA = (
     "WHERE status IN ('pending', 'waiting')",
     "CREATE INDEX IF NOT EXISTS sendings_row ON sendings (dataset, piece_row)",
     "CREATE INDEX IF NOT EXISTS replaced_rows_origin ON replaced_rows (dataset, run_id, piece_no)",
+    "CREATE INDEX IF NOT EXISTS replaced_rows_by "
+    "ON replaced_rows (dataset, replaced_by_run_id, replaced_by_piece_no)",
 )
 #: 아직 보내지 않은 조각과, 보냈지만 받는 쪽에서 사람의 확인을 기다리는 조각.
 PENDING = "pending"
@@ -117,7 +119,10 @@ class RunRecord:
 
 @dataclass(frozen=True)
 class SavedPiece:
-    """저장한 조각 하나와, 그 조각이 새로 넣거나 바꾼 행. 언제 다시 꺼내도 내용이 같다."""
+    """저장한 조각 하나와, 그 조각이 새로 넣거나 바꾼 행. 언제 다시 꺼내도 내용이 같다.
+
+    묶음으로 바꾸는 데이터셋이면 조각이 바꾼 묶음마다, 그때의 행을 모두 담는다.
+    """
 
     dataset: str
     run_id: str
@@ -319,9 +324,18 @@ class DataStore:
         with self._errors("저장소를 읽지"), closing(self._connect()) as db:
             # 읽는 도중에 다른 곳에서 행을 옮기지 못하도록 한 트랜잭션에서 읽는다.
             db.execute("BEGIN")
-            for run_id, piece_no, collected_at, frozen, conditions in pieces:
+            later: _LaterRows | None = None
+            for run_id, piece_no, collected_at, piece_row, frozen, conditions in pieces:
                 names = json.loads(frozen)
-                rows = _rows_of_piece(db, dataset, names, (run_id, piece_no)) if names else []
+                piece = (run_id, piece_no)
+                if not names:
+                    rows = []
+                elif dataset.unique:
+                    rows = _rows_of_piece(db, dataset, names, piece)
+                else:
+                    if later is None:
+                        later = _replaced_after(db, dataset, min(each[3] for each in pieces))
+                    rows = _groups_of_piece(db, dataset, names, piece, piece_row, later)
                 given = json.loads(conditions)
                 yield SavedPiece(dataset.name, run_id, piece_no, given, collected_at, names, rows)
 
@@ -642,6 +656,10 @@ def _keep_old(
     )
 
 
+#: 뒤에 바뀐 옛 행 — 열쇠의 값마다 (넣은 조각의 차례, 바꾼 조각의 차례, 행).
+_LaterRows = dict[tuple[str | None, ...], list[tuple[int, int, _Cells]]]
+
+
 def _prepare_sending(db: sqlite3.Connection, dataset: Dataset, columns: Sequence[str]) -> None:
     """보내는 데 쓰는 표와 색인을 만들고, 새로 저장한 조각을 보낼 목록에 더한다."""
     for statement in _SENDING_SCHEMA:
@@ -687,7 +705,7 @@ def _freeze_columns(
         [(json.dumps(columns, ensure_ascii=False), *piece) for piece in pieces],
     )
     query = (
-        "SELECT s.run_id, s.piece_no, s.collected_at, s.columns, p.conditions "
+        "SELECT s.run_id, s.piece_no, s.collected_at, s.piece_row, s.columns, p.conditions "
         "FROM sendings s JOIN pieces p ON p.run_id = s.run_id AND p.piece_no = s.piece_no "
         "WHERE s.run_id = ? AND s.piece_no = ?"
     )
@@ -706,6 +724,62 @@ def _rows_of_piece(
     query = "SELECT row FROM replaced_rows WHERE dataset = ? AND run_id = ? AND piece_no = ?"
     rows += [_only(text, columns) for (text,) in db.execute(query, (dataset.name, *piece))]
     return rows
+
+
+def _groups_of_piece(
+    db: sqlite3.Connection,
+    dataset: Dataset,
+    columns: Sequence[str],
+    piece: tuple[str, int],
+    piece_row: int,
+    later: _LaterRows,
+) -> list[_Cells]:
+    """조각이 바꾼 묶음마다, 조각을 저장한 바로 뒤에 있던 행을 모두 돌려준다."""
+    table = _name(dataset.name)
+    query = (
+        f"SELECT DISTINCT {_names(dataset.key)} FROM {table} "
+        f"WHERE {_ORIGIN[0]} = ? AND {_ORIGIN[1]} = ?"
+    )
+    keys = set(db.execute(query, piece))
+    query = (
+        "SELECT row FROM replaced_rows WHERE dataset = ? AND run_id = ? AND piece_no = ? "
+        "UNION ALL SELECT row FROM replaced_rows "
+        "WHERE dataset = ? AND replaced_by_run_id = ? AND replaced_by_piece_no = ?"
+    )
+    for (text,) in db.execute(query, (dataset.name, *piece, dataset.name, *piece)):
+        row = json.loads(text)
+        keys.add(tuple(row.get(name) for name in dataset.key))
+    where = " AND ".join(f"d.{_name(name)} = ?" for name in dataset.key)
+    query = (
+        f"SELECT {', '.join(f'd.{_name(name)}' for name in columns)} FROM {table} d "
+        f"JOIN pieces p ON p.run_id = d.{_ORIGIN[0]} AND p.piece_no = d.{_ORIGIN[1]} "
+        f"WHERE {where} AND p.rowid <= ?"
+    )
+    rows = []
+    for key in keys:
+        found = db.execute(query, (*key, piece_row))
+        rows += [dict(zip(columns, row, strict=True)) for row in found]
+        rows += [
+            {name: row.get(name) for name in columns}
+            for added, replaced, row in later.get(key, ())
+            if added <= piece_row < replaced
+        ]
+    return rows
+
+
+def _replaced_after(db: sqlite3.Connection, dataset: Dataset, piece_row: int) -> _LaterRows:
+    """`piece_row`번째 조각보다 뒤의 조각이 바꾸거나 뺀 행을 열쇠의 값마다 모은다."""
+    query = (
+        "SELECT a.rowid, b.rowid, o.row FROM pieces b "
+        "JOIN replaced_rows o ON o.dataset = ? AND o.replaced_by_run_id = b.run_id "
+        "AND o.replaced_by_piece_no = b.piece_no "
+        "JOIN pieces a ON a.run_id = o.run_id AND a.piece_no = o.piece_no WHERE b.rowid > ?"
+    )
+    found: _LaterRows = defaultdict(list)
+    for added, replaced, text in db.execute(query, (dataset.name, piece_row)):
+        row = json.loads(text)
+        found[tuple(row.get(name) for name in dataset.key)].append((added, replaced, row))
+    return found
 
 
 def _only(text: str, columns: Sequence[str]) -> _Cells:

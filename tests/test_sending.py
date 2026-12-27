@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import http.client
 import json
+import random
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import closing
@@ -28,7 +29,7 @@ from automaticrest.datasets import Dataset, Piece, Plan
 from automaticrest.keys import KeyStore
 from automaticrest.load import DataStore
 from automaticrest.outbound import ConnectionDisabledError
-from automaticrest.sending import NotSendableError, PieceSender, Sent, column_names
+from automaticrest.sending import PieceSender, Sent, column_names
 from tests.fake_database import TOKEN, FakeDatabase, running
 
 DISCLOSURE = Dataset("opendart_disclosure", "opendart", key=("rcept_no", "corp_code"))
@@ -359,7 +360,7 @@ def test_a_new_table_waits_until_a_person_confirms(database: FakeDatabase) -> No
     assert len(database.rows(DISCLOSURE.name)) == 4
 
 
-@pytest.mark.parametrize("state", ["outdated", "rolled_back", "refused"])
+@pytest.mark.parametrize("state", ["rolled_back", "refused"])
 def test_a_piece_the_database_keeps_out_is_finished(state: str, database: FakeDatabase) -> None:
     database.forced = {1: {"state": state, "reasons": [], "columns": [], "report": None}}
     _save([_row(1)])
@@ -477,11 +478,133 @@ def test_rows_are_split_over_requests_by_size(
     assert [len(batch) for batch in database.batches] == [1, 2, 2, 1]
 
 
-def test_a_dataset_without_a_row_number_stays_here(database: FakeDatabase) -> None:
-    _save([{"lawd_cd": "11110", "deal_ymd": "202511", "amount": "1"}], dataset=TRADES)
-    with pytest.raises(NotSendableError, match="apt_trade"):
-        list(PieceSender(TRADES).send_all())
-    assert database.headers == []
+# 묶음으로 바꾸는 데이터셋
+
+
+def _trade(amount: str, month: str = "202511", **more: str) -> Row:
+    return {"lawd_cd": "11110", "deal_ymd": month, "amount": amount, **more}
+
+
+def _trades(rows: Sequence[Row], minute: int) -> str:
+    return _save(rows, minute, dataset=TRADES)
+
+
+def _send_trades() -> list[Sent]:
+    return list(PieceSender(TRADES).send_all())
+
+
+def _amounts(body: bytes) -> list[list[Any]]:
+    """본문에 담긴 조각마다, 행의 달과 금액."""
+    found: list[list[Any]] = []
+    for line in map(json.loads, body.splitlines()):
+        if isinstance(line, dict):
+            found.append([])
+        else:
+            found[-1].append((line[1][-2:], line[2]))
+    return found
+
+
+def test_a_group_goes_with_all_of_its_rows(database: FakeDatabase) -> None:
+    october = _trade("7", "202510")
+    _trades([_trade("1"), _trade("1"), _trade("2"), october], 0)
+    # 한 행만 바뀐 묶음, 행이 빠지기만 한 묶음, 그대로인 묶음.
+    _trades([_trade("1"), _trade("1"), _trade("3"), october], 1)
+    _trades([_trade("1"), _trade("3")], 2)
+    _trades([_trade("3"), _trade("1")], 3)
+    _send_trades()
+    sent = [piece for body in database.bodies for piece in _amounts(body)]
+    assert sent == [
+        [("10", "7"), ("11", "1"), ("11", "1"), ("11", "2")],
+        [("11", "1"), ("11", "1"), ("11", "3")],
+        [("11", "1"), ("11", "3")],
+    ]
+    _assert_same(database, TRADES)
+    assert DataStore().sending_counts() == {TRADES.name: {"loaded": 3, "empty": 1}}
+
+
+def test_a_group_tells_how_it_is_replaced(database: FakeDatabase) -> None:
+    _trades([_trade("1")], 0)
+    _send_trades()
+    (table,) = json.loads(database.bodies[0].splitlines()[0])["tables"]
+    assert table["increment_mode"] == "replace"
+    assert table["upsert_keys"] == ["lawd_cd", "deal_ymd"]
+    assert table["primary_key"] == []
+
+
+def test_a_lost_answer_sends_the_same_group_again(database: FakeDatabase) -> None:
+    _trades([_trade("1"), _trade("2")], 0)
+    _trades([_trade("1"), _trade("3")], 1)
+    database.lost_replies = 1
+    with pytest.raises(ApiConnectionError):
+        _send_trades()
+    # 그 사이에 묶음이 바뀌고 칸이 늘어도, 이미 보낸 조각은 처음과 같은 내용으로 간다.
+    _trades([_trade("4", cancelled="O")], 2)
+    _send_trades()
+    first, again = database.bodies[:2]
+    assert _without_anchor(first) == _without_anchor(again)
+    _assert_same(database, TRADES)
+
+
+def test_groups_with_the_same_conditions_go_together(database: FakeDatabase) -> None:
+    for minute in range(4):
+        _save([_trade(str(minute))], minute, dataset=TRADES, deal_ymd="202511")
+    _send_trades()
+    assert [len(batch) for batch in database.batches] == [1, 3]
+    _assert_same(database, TRADES)
+
+
+def test_a_group_saved_late_does_not_go_over_the_newer(database: FakeDatabase) -> None:
+    _trades([_trade("5")], 5)
+    _send_trades()
+    _trades([_trade("1"), _trade("2"), _trade("3", "202510")], 1)
+    _send_trades()
+    assert _amounts(database.bodies[1]) == [[("10", "3")]]
+    _assert_same(database, TRADES)
+
+
+@pytest.mark.parametrize("seed", range(5))
+def test_every_piece_can_be_made_again(database: FakeDatabase, seed: int) -> None:
+    """조각을 되는대로 저장하며 그때의 묶음을 적어 두고, 나중에 꺼낸 것과 하나씩 견준다."""
+    pick = random.Random(seed)
+    store = DataStore()
+    expected: dict[str, list[str]] = {}
+    before: dict[str, list[str]] = {}
+    for turn in range(60):
+        run_id = f"run_{turn}"
+        rows = [
+            _trade(str(pick.randrange(3)), f"2025{month:02}", **pick.choice([{}, {"floor": "2"}]))
+            for month in pick.sample(range(1, 7), 3)
+            for _ in range(pick.randrange(1, 5))
+        ]
+        started = START + timedelta(minutes=pick.randrange(60))
+        store.start_run(TRADES, run_id, {}, 1)
+        store.load_piece(TRADES, run_id, 1, {"turn": turn}, rows, collected_at=started)
+        after: dict[str, list[str]] = {}
+        for row in store.rows(TRADES):
+            text = json.dumps([row["amount"], row.get("floor")])
+            after.setdefault(str(row["deal_ymd"]), []).append(text)
+        after = {month: sorted(group) for month, group in after.items()}
+        expected[run_id] = sorted(
+            month + text
+            for month, group in after.items()
+            if group != before.get(month)
+            for text in group
+        )
+        before = after
+        if pick.random() < 0.2:
+            _send_trades()
+            _assert_same(database, TRADES)
+    store.send_again(TRADES)
+    made = {
+        piece.run_id: sorted(
+            str(row["deal_ymd"]) + json.dumps([row["amount"], row.get("floor")])
+            for row in piece.rows
+        )
+        for piece in store.unsent(TRADES, 100, careful=False)
+    }
+    assert made == expected
+    _send_trades()
+    _assert_same(database, TRADES)
 
 
 # 묶음의 모양
@@ -644,16 +767,15 @@ def test_the_commands_from_setting_up_to_sending(
     database.confirms_at_once = False
     assert main(["db", "send"]) == 0
     output = capsys.readouterr()
-    assert output.out == "opendart_disclosure: 조각 0개를 보냈습니다.\n"
-    assert "처음 보낸 자료라" in output.err
-    assert "apt_trade" not in output.err
+    names = ("apt_trade", "opendart_disclosure")
+    assert output.out == "".join(f"{name}: 조각 0개를 보냈습니다.\n" for name in names)
+    assert output.err.count("처음 보낸 자료라") == 2
     assert main(["db", "status"]) == 0
     text = capsys.readouterr().out
     assert f"연결: 켜짐, {database.address}" in text
     assert f"****{TOKEN[-4:]}" in text
     assert "보낼 조각 1  보낸 조각 0" in text
     assert "서버에서 확인을 기다림: 처음 보낸 자료라" in text
-    assert "아직 보낼 수 없는 데이터셋" in text
     database.confirm()
     assert main(["db", "send", "opendart_disclosure", "--json"]) == 0
     (found,) = json.loads(capsys.readouterr().out)["datasets"]
@@ -665,10 +787,26 @@ def test_the_commands_from_setting_up_to_sending(
     assert status["has_token"]
     assert {each["dataset"]: (each["left"], each["done"]) for each in status["datasets"]} == {
         "opendart_disclosure": (0, 1),
-        "apt_trade": (1, 0),
+        "apt_trade": (0, 1),
     }
-    assert main(["db", "send", "apt_trade"]) == 1
-    assert "아직 데이터베이스로 보낼 수 없습니다" in capsys.readouterr().err
+
+
+def test_a_refused_dataset_does_not_stop_the_others(
+    database: FakeDatabase, capsys: pytest.CaptureFixture[str]
+) -> None:
+    error = {"code": "invalid_request", "message": "묶음마다 바꾸는 것은 아직 받지 않습니다."}
+    store = DataStore()
+    store.start_run(TRADES, "run_trades", {}, 9)
+    store.load_piece(TRADES, "run_trades", 9, {}, [_trade("1")], collected_at=START)
+    _save([_row(1)], 1)
+    database.forced = {9: {"error": error}}
+    assert main(["db", "send"]) == 1
+    output = capsys.readouterr()
+    assert "서버가 받지 않은 조각이 있습니다: apt_trade" in output.err
+    assert "opendart_disclosure: 조각 1개를 보냈습니다." in output.out
+    database.forced = {}
+    assert main(["db", "send"]) == 0
+    _assert_same(database, TRADES)
 
 
 def test_the_commands_before_setting_up(capsys: pytest.CaptureFixture[str]) -> None:

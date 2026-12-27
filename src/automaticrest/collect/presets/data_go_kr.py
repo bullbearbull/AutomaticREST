@@ -19,6 +19,7 @@ from automaticrest.collect.client import (
     ascii_int,
     check_page_echo,
     check_page_limit,
+    check_row_count,
     decode_json,
     mask_secret_in_rows,
     masked_errors,
@@ -135,11 +136,13 @@ class DataGoKrClient:
         data_type: str | None = None,
         num_of_rows: int = DEFAULT_NUM_OF_ROWS,
         max_pages: int | None = None,
+        complete: bool = False,
     ) -> list[dict[str, Any]]:
         """`pageNo`를 1부터 넘기며 `totalCount`만큼 결과를 모은다.
 
         `max_pages`를 주면 그 수만큼만 받고, 데이터 없음(03)은 빈 목록으로 본다.
-        `totalCount`가 남았더라도 정상 응답의 빈 쪽이 오면 거기서 멈춘다.
+        `totalCount`가 남았더라도 정상 응답의 빈 쪽이 오면 거기서 멈춘다. `complete`가 참이면
+        그렇게 `totalCount`보다 적게 받았을 때 `ApiError`를 낸다.
         받을 쪽이 상한을 넘으면 `TooManyPagesError`를 내고, 행이 있는 쪽의 쪽 번호가
         요청한 값과 다르면 `ApiError`를 낸다. `path`는 `/`로 시작해야 하고, 빈칸·`#`·`?`처럼
         주소의 경로에 쓸 수 없는 글자가 있으면 `ValueError`다.
@@ -150,7 +153,10 @@ class DataGoKrClient:
             raise ValueError("num_of_rows는 1 이상이어야 합니다.")
         if max_pages is not None and max_pages < 1:
             raise ValueError("max_pages는 1 이상이어야 합니다.")
+        if complete and max_pages is not None:
+            raise ValueError("complete와 max_pages는 함께 쓸 수 없습니다.")
         rows: list[dict[str, Any]] = []
+        most = 0
         page_no = 1
         while True:
             page = self._fetch_page(
@@ -162,6 +168,7 @@ class DataGoKrClient:
             )
             check_page_echo(SERVICE, "pageNo", page_no, page.page_no, has_rows=bool(page.items))
             rows.extend(page.items)
+            most = max(most, page.total_count or 0)
             if not page.items:
                 break
             if max_pages is not None and page_no >= max_pages:
@@ -174,6 +181,8 @@ class DataGoKrClient:
                 last_page = min(last_page, max_pages)
             check_page_limit(SERVICE, next_page, last_page)
             page_no = next_page
+        if complete:
+            check_row_count(SERVICE, len(rows), most)
         return rows
 
     def _fetch_page(

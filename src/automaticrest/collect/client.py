@@ -181,6 +181,19 @@ def check_page_echo(
     )
 
 
+def check_row_count(service: str, received: int, total: int | None) -> None:
+    """응답이 알린 전체 건수보다 적게 받았으면 `ApiError`를 낸다. 건수를 모르면 그냥 지나간다.
+
+    뒤쪽 쪽이 비어서 온 것을 모두 받은 것으로 알고 저장하면, 앞에 모아 둔 나머지 행이 지워진다.
+    """
+    if total is not None and received < total:
+        raise ApiError(
+            service,
+            INVALID_RESPONSE,
+            f"전체 {total:,}건이라고 했는데 {received:,}건만 받았습니다. 잠시 뒤에 다시 받으세요.",
+        )
+
+
 @dataclass(frozen=True)
 class ApiKey:
     """API 키 값을 감싸 화면·로그에 값이 그대로 드러나지 않게 한다."""
