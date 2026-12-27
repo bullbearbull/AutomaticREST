@@ -62,6 +62,10 @@ def test_nested_json_error_envelope_on_http_200_is_access_denied() -> None:
             '<div id="error500">미신청된 목록/본문에 대한 접근입니다.</div></body></html>'
         ).encode(),
         (
+            "<html><head><title>국가법령정보센터</title></head><body>"
+            "<p>일시적인 오류입니다.</p></body></html>"
+        ).encode(),
+        (
             "<!DOCTYPE html><html><head><title>오류</title></head><body>"
             '<div id="error500">일시적인 오류가 발생하였습니다.</div></body></html>'
         ).encode(),

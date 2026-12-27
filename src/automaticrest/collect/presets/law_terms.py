@@ -26,6 +26,8 @@ _FIELD_TEXT = (
 FIELDS = tuple(_FIELD_TEXT.split())
 #: 서비스의 `출처`는 우리 칸 `출처`와 겹쳐 `용어출처`로 담는다.
 COLUMN_NAMES = {"출처": "용어출처"}
+#: 열 모양 응답에서 목록 옆에 낱값으로 올 수 있는 응답 정보.
+_RESPONSE_SCALARS = frozenset({"totalCnt", "page", "numOfRows", "target", "키워드"})
 TERM_COLUMN = "검색어"
 ORDER_COLUMN = "순서"
 SOURCE_COLUMN = "출처"
@@ -170,7 +172,9 @@ def _expand_group(node: Any, status: int) -> list[dict[str, Any]]:
         str(key): value for key, value in node.items() if isinstance(value, list)
     }
     scalars = {str(key): value for key, value in node.items() if not isinstance(value, list)}
-    if any(name in FIELDS for name in scalars):
+    # 전체 건수 같은 응답 정보만 모든 행에 붙인다. 뜻마다 다를 수 있는 값(용례 등)이 하나만
+    # 오면 어느 행의 것인지 알 수 없으므로 섞인 모양으로 본다.
+    if any(name not in _RESPONSE_SCALARS for name in scalars):
         message = "응답의 필드 모양이 섞여 있습니다."
         raise c.ApiError(SERVICE, law.INVALID_RESPONSE, message, status=status)
     lengths = {len(column) for column in columns.values()}
@@ -178,7 +182,6 @@ def _expand_group(node: Any, status: int) -> list[dict[str, Any]]:
         message = "응답의 필드 길이가 서로 다릅니다."
         raise c.ApiError(SERVICE, law.INVALID_RESPONSE, message, status=status)
     count = next(iter(lengths), 0)
-    # 전체 건수 같은 낯선 스칼라는 메타데이터로 보고 모든 행에 그대로 붙인다.
     return [
         {**scalars, **{name: column[i] for name, column in columns.items()}} for i in range(count)
     ]

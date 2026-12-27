@@ -88,3 +88,14 @@ def test_column_shape_keeps_unknown_scalar_metadata() -> None:
     rows = _client(Fake(_json({"목록": cols}))).term("가상의말")
     assert [row["용어출처"] for row in rows] == ["가법", "나법"]
     assert [row["totalCnt"] for row in rows] == ["2", "2"]
+
+
+def test_column_shape_does_not_copy_a_single_entry_value_to_every_row() -> None:
+    """용례처럼 뜻마다 다를 수 있는 값이 하나만 오면 모든 행에 복사하지 않는다."""
+    cols = {
+        "법령용어명_한글": ["가상의말", "가상의말"],
+        "법령용어정의": ["뜻 1", "뜻 2"],
+        "용례": "예문",
+    }
+    with pytest.raises(c.ApiError):
+        _client(Fake(_json({"목록": cols}))).term("가상의말")

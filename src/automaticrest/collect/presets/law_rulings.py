@@ -344,16 +344,28 @@ def _not_found_item(body: bytes, payload: object, target: str | None = None) -> 
         if _has_record(payload, frozenset(name for item in services for name in item.fields)):
             return False
         # 안내 옆에 모르는 자료가 함께 왔으면 없는 항목으로 여기지 않는다.
-        if isinstance(payload, Mapping) and _NO_ITEM_KEY in payload:
-            others = (item for name, item in payload.items() if name != _NO_ITEM_KEY)
-            if any(isinstance(item, (Mapping, list)) and item for item in others):
-                return False
+        if _data_beside_notice(payload):
+            return False
         return _only_no_item_notices(payload)
     root = _xml_root(body)
     if root is None or root.tag != _NO_ITEM_KEY or len(root) != 0:
         return False
     text = (root.text or "").strip()
     return not text or _NO_ITEM_NOTICE.search(text) is not None
+
+
+def _data_beside_notice(payload: object) -> bool:
+    """어느 깊이에서든 안내 칸 옆에 비지 않은 객체나 목록이 있는지 본다."""
+    if isinstance(payload, list):
+        return any(_data_beside_notice(item) for item in payload)
+    if not isinstance(payload, Mapping):
+        return False
+    if _NO_ITEM_KEY in payload and any(
+        name != _NO_ITEM_KEY and isinstance(item, (Mapping, list)) and item
+        for name, item in payload.items()
+    ):
+        return True
+    return any(_data_beside_notice(item) for item in payload.values())
 
 
 def _only_no_item_notices(payload: object) -> bool:

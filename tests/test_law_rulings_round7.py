@@ -108,3 +108,11 @@ def test_missing_item_shapes_return_none(payload: object) -> None:
     """겹쳐 오거나 목록으로 온 없음 안내는 빈 결과로 돌려준다."""
     transport = FakeTransport([_json(payload)])
     assert _client(transport).ruling("moelCgmExpc", 5) is None
+
+
+def test_notice_beside_other_data_is_not_missing_at_any_depth() -> None:
+    """겹쳐 온 안내 옆에 모르는 자료가 있으면 없는 항목으로 여기지 않는다."""
+    payload = {"CgmExpcService": {"Law": "일치하는 법령해석이 없습니다.", "extra": [1, 2]}}
+    with pytest.raises(ApiError) as info:
+        _client(FakeTransport([_json(payload)])).ruling("moelCgmExpc", 5)
+    assert info.value.code == "invalid-response"

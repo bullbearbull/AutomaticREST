@@ -308,7 +308,7 @@ def _error_page(body: bytes) -> bool:
     if text.startswith("<!doctype html"):
         return True
     return text.startswith(("<html>", "<html ")) and any(
-        marker in text for marker in ("errorpage", "error500", "오류페이지")
+        marker in text for marker in ("<head", "errorpage", "error500", "오류페이지")
     )
 
 
