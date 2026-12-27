@@ -12,19 +12,13 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict
 from datetime import datetime
 from functools import cache
-from http import HTTPStatus
 from pathlib import Path
 from types import TracebackType
 from typing import Any
 
 from automaticrest.audit import AuditLog, AuditLogError, AuditRecord
 from automaticrest.catalog import CATALOG, Collection, Condition
-from automaticrest.collect.client import (
-    ApiError,
-    ApiLimitExceeded,
-    CollectError,
-    MissingApiKeyError,
-)
+from automaticrest.collect.client import ApiLimitExceeded, CollectError, MissingApiKeyError
 from automaticrest.connections import (
     CONNECTIONS,
     DATABASE,
@@ -63,6 +57,7 @@ from automaticrest.sending import (
     TOO_LARGE,
     PieceSender,
     Sent,
+    is_sendable,
 )
 
 EXIT_OK = 0
@@ -904,12 +899,16 @@ def _db_status(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     for name, counts in store.sending_counts().items():
         found = {
             "dataset": name,
+            "sendable": name in CATALOG and is_sendable(CATALOG[name].dataset),
             "left": counts.get(PENDING, 0) + counts.get(WAITING, 0),
             "done": sum(counts.get(status, 0) for status in DONE),
             "problems": sum(counts.get(status, 0) for status in PROBLEMS),
             "waiting": reasons.get(name),
         }
         datasets.append(found)
+        if not found["sendable"]:
+            out.line(f"{name:<30}  아직 보낼 수 없는 데이터셋")
+            continue
         text = f"{name:<30}  보낼 조각 {found['left']:,}  보낸 조각 {found['done']:,}"
         if found["problems"]:
             text += f"  보내지 못한 조각 {found['problems']:,}"
@@ -955,16 +954,14 @@ def _db_address(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
 
 
 def _db_send(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
-    """아직 보내지 않은 조각을 데이터셋마다 차례로 모두 보낸다.
-
-    서버가 요청은 받았지만 어떤 조각을 받지 않았으면, 다른 데이터셋을 마저 보내고 오류로 끝낸다.
-    """
+    """아직 보내지 않은 조각을 데이터셋마다 차례로 모두 보낸다."""
     store = DataStore()
     names = list(dict.fromkeys(args.datasets)) or [
-        name for name in store.sending_counts() if name in CATALOG
+        name
+        for name in store.sending_counts()
+        if name in CATALOG and is_sendable(CATALOG[name].dataset)
     ]
     results = []
-    refused: ApiError | None = None
     for name in names:
         dataset = CATALOG[name].dataset
         sender = PieceSender(dataset, store=store, keys=KeyStore(audit=audit), audit=audit)
@@ -976,20 +973,12 @@ def _db_send(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
             if args.from_start:
                 store.send_again(dataset)
             total = Sent(name)
-            try:
-                for sent in sender.send_all():
-                    total += sent
-                    for line in _sent_lines(sent):
-                        out.note(line)
-            except ApiError as exc:
-                if exc.status != HTTPStatus.OK:
-                    raise
-                refused = refused or exc
-                out.note(masked(f"서버가 받지 않은 조각이 있습니다: {name}, {_one_line(str(exc))}"))
+            for sent in sender.send_all():
+                total += sent
+                for line in _sent_lines(sent):
+                    out.note(line)
         out.line(f"{name}: 조각 {total.done:,}개를 보냈습니다.")
         results.append(asdict(total))
-    if refused is not None:
-        raise refused
     if not names:
         out.line("보낼 데이터가 없습니다.")
     out.result({"datasets": results})

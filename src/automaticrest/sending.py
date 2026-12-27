@@ -66,8 +66,6 @@ _REASONS = {
     "new_columns": "처음 보는 컬럼이 있어 표의 모양을 다시 정해야 합니다",
     "missing_required": "비면 안 되는 컬럼이 없습니다",
     "table_not_available": "숨긴 표입니다",
-    "mode_changed": "넣는 방법이 확인한 것과 달라 표의 모양을 다시 정해야 합니다",
-    "keys_changed": "묶음을 가르는 열쇠가 확인한 것과 달라 표의 모양을 다시 정해야 합니다",
     "numbers_found": "주민등록번호나 카드번호처럼 보이는 값이 있습니다",
     "too_many_wrong": "틀린 행이 많습니다",
     "too_many_superseded": "키가 같고 값이 다른 행이 많습니다",
@@ -75,7 +73,6 @@ _REASONS = {
     "emptied": "앞에 넣은 행이 모두 지워집니다",
     "missing_columns": "앞에 넣은 값이 있는 컬럼이 없습니다",
     "wrong_and_deleted": "틀린 행과 지워지는 행이 함께 있습니다",
-    "group_split": "같은 수집의 다른 조각이 보낸 묶음의 행이 지워집니다",
 }
 _HINTS = {
     401: "토큰은 automaticrest key set db 명령으로 넣습니다.",
@@ -90,6 +87,10 @@ _NAME_LENGTH = 63
 #: 조각의 조건과, 데이터의 출처와 이용 조건을 적을 수 있는 길이.
 _SLICE_LENGTH = 500
 _NOTES_LENGTH = 500
+
+
+class NotSendableError(CollectError):
+    """보내는 방법이 아직 없는 데이터셋일 때."""
 
 
 @dataclass(frozen=True)
@@ -138,6 +139,11 @@ class _Reply:
     trouble: ApiError | None
 
 
+def is_sendable(dataset: Dataset) -> bool:
+    """보낼 수 있는 데이터셋인지 본다. 행 하나를 가리키는 열쇠가 있어야 한다."""
+    return dataset.unique
+
+
 class PieceSender:
     """데이터셋 하나의 조각을 보낸다."""
 
@@ -165,6 +171,11 @@ class PieceSender:
         서버에 연결하지 못하거나 서버가 받지 않은 조각이 있으면 오류를 낸다. 그 조각은 보내지 않은
         것으로 남는다. 서버가 이미 넣었는데 답을 받지 못한 것이어도, 다시 보내면 같은 답이 온다.
         """
+        if not is_sendable(self._dataset):
+            raise NotSendableError(
+                "행 하나를 가리키는 번호가 없는 데이터셋은 아직 데이터베이스로 보낼 수 없습니다: "
+                f"{self._dataset.name}. 모은 것은 이 PC의 저장소에 그대로 있습니다."
+            )
         token = self._keys.require(DATABASE)
         packed, empty = self._pack()
         if empty:
@@ -364,8 +375,7 @@ def _json_line(value: object) -> bytes:
 def _bundle(dataset: Dataset, packed: _Packed, anchor: Anchor | None) -> dict[str, object]:
     """조각 하나를 알리는 묶음 — 어디에서 온 것인지와 표의 모양.
 
-    타입은 짐작하지 않고 모두 글자라고 적는다. 표의 모양은 서버에서 사람이 정한다. 묶음으로 바꾸는
-    데이터셋이면 열쇠의 값마다 표의 행을 보낸 행으로 모두 바꿔 달라고 적는다.
+    타입은 짐작하지 않고 모두 글자라고 적는다. 표의 모양은 서버에서 사람이 정한다.
     """
     piece = packed.piece
     names = dict(zip(piece.columns, column_names(piece.columns), strict=True))
@@ -388,9 +398,9 @@ def _bundle(dataset: Dataset, packed: _Packed, anchor: Anchor | None) -> dict[st
         "tables": [
             {
                 "target_table": dataset.name,
-                "increment_mode": "upsert" if dataset.unique else "replace",
+                "increment_mode": "upsert",
                 "upsert_keys": keys,
-                "primary_key": keys if dataset.unique else [],
+                "primary_key": keys,
                 "rows_read": len(piece.rows),
                 "row_count": len(piece.rows),
                 "columns": [

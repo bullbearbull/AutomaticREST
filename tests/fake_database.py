@@ -1,8 +1,7 @@
 """조각을 받는 데이터베이스 서버의 대역 — 이 PC의 빈 포트에서 실제 HTTP로 듣는다.
 
-보내는 쪽이 지켜야 할 모양을 하나하나 검사하고, 맞는 조각의 행만 표에 넣는다. `upsert`이면 열쇠의
-값마다 한 행을 덮어쓰고, `replace`이면 온 행에 나온 열쇠의 값마다 표의 행을 온 행으로 모두 바꾼다.
-형식에 맞지 않은 것은 `problems`에 적는다. 서버를 끄고 켜도 넣은 것은 남는다.
+보내는 쪽이 지켜야 할 모양을 하나하나 검사하고, 맞는 조각의 행만 열쇠의 값으로 덮어써 표에
+넣는다. 형식에 맞지 않은 것은 `problems`에 적는다. 서버를 끄고 켜도 넣은 것은 남는다.
 """
 
 from __future__ import annotations
@@ -12,7 +11,6 @@ import hashlib
 import json
 import re
 import threading
-from collections import defaultdict
 from collections.abc import Iterator
 from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -70,8 +68,7 @@ class FakeDatabase:
         #: 답에 붙일 알림.
         self.notes: list[dict[str, str]] = []
         self.port = 0
-        #: 표마다, 열쇠의 값에 (수집한 시각, 수집 번호, 조각 번호, 행들).
-        self._tables: dict[str, dict[tuple[str, ...], tuple[str, str, int, list[Row]]]] = {}
+        self._tables: dict[str, dict[tuple[str, ...], tuple[str, Row]]] = {}
         self._columns: dict[str, dict[str, str]] = {}
         self._waiting: set[tuple[str, str]] = set()
         self._pieces: dict[tuple[str, int], tuple[str, dict[str, Any]]] = {}
@@ -91,7 +88,7 @@ class FakeDatabase:
     def rows(self, table: str) -> list[Row]:
         """표에 들어 있는 모든 행을, 원본의 칸 이름으로 바꿔 돌려준다."""
         names = self._columns.get(table, {})
-        rows = [row for *_, group in self._tables.get(table, {}).values() for row in group]
+        rows = [row for _, row in self._tables.get(table, {}).values()]
         return [{source: row.get(name) for name, source in names.items()} for row in rows]
 
     def answer(self, headers: dict[str, str], body: bytes) -> Answer:
@@ -160,27 +157,19 @@ class FakeDatabase:
         return reply
 
     def _load(self, source: dict[str, Any], table: dict[str, Any], lines: list[bytes]) -> str:
-        """열쇠의 값마다 표의 행을 온 행으로 바꾼다. 더 나중에 수집한 조각의 행은 그대로 둔다."""
+        """행을 열쇠의 값으로 덮어쓴다. 더 나중에 수집한 조각이 넣은 행은 그대로 둔다."""
         name, collected_at = table["target_table"], source["collected_at"]
-        if table["increment_mode"] == "upsert":
-            newest = self._newest.get((name, source["slice"]), "")
-            if newest > collected_at:
-                return "outdated"
-            self._newest[name, source["slice"]] = collected_at
+        newest = self._newest.get((name, source["slice"]), "")
+        if newest > collected_at:
+            return "outdated"
+        self._newest[name, source["slice"]] = collected_at
         columns = [each["target_column"] for each in table["columns"]]
-        groups: dict[tuple[str, ...], list[Row]] = defaultdict(list)
+        kept = self._tables.setdefault(name, {})
         for line in lines:
             row = dict(zip(columns, json.loads(line), strict=True))
-            groups[tuple(row[each] for each in table["upsert_keys"])].append(row)
-        kept = self._tables.setdefault(name, {})
-        origin = source["run_id"], source["piece_no"]
-        for key, rows in groups.items():
-            before = kept.get(key)
-            if before is not None and before[0] > collected_at:
-                continue
-            split = before is not None and before[1] == origin[0] and before[2] != origin[1]
-            self._check(not split or table["increment_mode"] == "upsert", "나눠 보낸 묶음")
-            kept[key] = (collected_at, *origin, rows)
+            key = tuple(row[each] for each in table["upsert_keys"])
+            if key not in kept or kept[key][0] <= collected_at:
+                kept[key] = (collected_at, row)
         return "loaded"
 
     def _check_shape(self, bundle: dict[str, Any], lines: list[bytes]) -> bool:
@@ -192,7 +181,6 @@ class FakeDatabase:
         content = b"".join(line + b"\n" for line in lines)
         places = [names.index(key) for key in keys]
         values = [tuple(row[place] for place in places) for row in rows]
-        is_group = table["increment_mode"] == "replace"
         checks = {
             "묶음의 칸": _has(bundle, _BUNDLE) and bundle["format_version"] == "1",
             "notes": 0 < len(bundle.get("notes", "-")) <= 500,
@@ -208,13 +196,11 @@ class FakeDatabase:
             "이름": all(_NAME.fullmatch(name) for name in (table["target_table"], *names)),
             "겹친 이름": len(set(names)) == len(names) <= 300,
             "타입": all(column["type"] == "text" for column in columns),
-            "방법": table["increment_mode"] in ("upsert", "replace"),
-            "열쇠": len(keys) > 0 and table["primary_key"] == ([] if is_group else keys),
+            "방법과 열쇠": table["increment_mode"] == "upsert" and table["primary_key"] == keys,
             "행의 수": len(lines) == table["row_count"] == table["rows_read"] > 0,
             "행의 칸": all(type(row) is list and len(row) == len(names) for row in rows),
             "행의 값": all(cell is None or type(cell) is str for row in rows for cell in row),
-            "열쇠의 값": not any(None in value for value in values),
-            "겹친 열쇠": is_group or len(set(values)) == len(values),
+            "열쇠의 값": len(set(values)) == len(values) and not any(None in v for v in values),
         }
         wrong = [what for what, right in checks.items() if not right]
         self.problems += wrong
