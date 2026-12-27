@@ -57,6 +57,8 @@ DONE = (*_FINISHED, EMPTY)
 CONFLICT = "conflict"
 TOO_LARGE = "too_large"
 PROBLEMS = (CONFLICT, TOO_LARGE)
+#: `conflict`라는 답이 조각의 번호를 가리킬 때의 자리. 다른 자리이면 서버에서 고치고 다시 보낸다.
+_PIECE_NUMBER = "source.piece_no"
 
 #: 사람의 확인을 기다리는 까닭.
 _REASONS = {
@@ -67,6 +69,10 @@ _REASONS = {
     "numbers_found": "주민등록번호나 카드번호처럼 보이는 값이 있습니다",
     "too_many_wrong": "틀린 행이 많습니다",
     "too_many_superseded": "키가 같고 값이 다른 행이 많습니다",
+    "too_many_deleted": "지워지는 행이 많습니다",
+    "emptied": "앞에 넣은 행이 모두 지워집니다",
+    "missing_columns": "앞에 넣은 값이 있는 컬럼이 없습니다",
+    "wrong_and_deleted": "틀린 행과 지워지는 행이 함께 있습니다",
 }
 _HINTS = {
     401: "토큰은 automaticrest key set db 명령으로 넣습니다.",
@@ -424,7 +430,7 @@ def _read_reply(status: int, content: bytes, pieces: Sequence[SavedPiece]) -> _R
     trouble: ApiError | None = None
     for piece, item in zip(pieces, items, strict=False):
         error = item.get("error") if isinstance(item, dict) else None
-        if isinstance(error, dict) and error.get("code") != CONFLICT:
+        if isinstance(error, dict) and not _is_other_content(error):
             trouble = trouble or _refusal(status, item)
             continue
         read = _answer(piece, item)
@@ -436,6 +442,11 @@ def _read_reply(status: int, content: bytes, pieces: Sequence[SavedPiece]) -> _R
     if len(items) != len(pieces):
         trouble = trouble or _unreadable(status)
     return _Reply(answers, left_out, _notes(reply.get("notes")), trouble)
+
+
+def _is_other_content(error: Mapping[str, Any]) -> bool:
+    """같은 번호로 다른 내용을 이미 받았다는 오류인지 본다. 다시 보내도 답이 같다."""
+    return error.get("code") == CONFLICT and error.get("where") == _PIECE_NUMBER
 
 
 def _answer(piece: SavedPiece, item: object) -> tuple[Answer, int] | None:

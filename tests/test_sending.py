@@ -394,13 +394,24 @@ def test_a_refused_piece_does_not_lose_the_others(database: FakeDatabase) -> Non
 
 def test_a_conflict_is_kept_and_told(database: FakeDatabase) -> None:
     error = {"code": "conflict", "message": "내용이 다릅니다.", "what_to_do": "확인하세요."}
-    database.forced = {1: {"error": error}}
+    database.forced = {1: {"error": {**error, "where": "source.piece_no"}}}
     _save([_row(1)])
     (sent,) = _send()
     assert [(each.status, each.message) for each in sent.problems] == [
         ("conflict", "내용이 다릅니다. 확인하세요.")
     ]
     assert _send() == []
+
+
+def test_a_conflict_about_the_server_is_sent_again(database: FakeDatabase) -> None:
+    error = {"code": "conflict", "message": "확정하지 않은 자료가 너무 많습니다."}
+    database.forced = {1: {"error": {**error, "where": "source.dataset"}}}
+    _save([_row(1)])
+    with pytest.raises(ApiError, match="너무 많습니다"):
+        _send()
+    database.forced = {}
+    _send()
+    _assert_same(database)
 
 
 @pytest.mark.parametrize(

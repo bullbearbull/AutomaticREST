@@ -139,7 +139,8 @@ class FakeDatabase:
         if number in self._pieces:
             before, first = self._pieces[number]
             text = "같은 번호로 다른 내용이 왔습니다."
-            return first if before == content else {**reply, **_error("conflict", text, "")}
+            wrong = _error("conflict", text, "", "source.piece_no")
+            return first if before == content else {**reply, **wrong}
         if number[1] in self.forced:
             return {**reply, **self.forced[number[1]]}
         reply |= {"reasons": [], "columns": [], "report": {"rejected": {}}}
@@ -212,8 +213,8 @@ def _has(found: dict[str, Any], names: tuple[set[str], set[str]]) -> bool:
     return needed <= set(found) <= needed | allowed
 
 
-def _error(code: str, message: str, what_to_do: str) -> dict[str, Any]:
-    error = {"code": code, "message": message, "where": None, "what_to_do": what_to_do}
+def _error(code: str, message: str, what_to_do: str, where: str | None = None) -> dict[str, Any]:
+    error = {"code": code, "message": message, "where": where, "what_to_do": what_to_do}
     return {"ok": False, "error": {**error, "retry": "after_fix"}}
 
 
