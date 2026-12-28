@@ -193,15 +193,10 @@ def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
     parts: list[dict[str, Any]] = []
     for item in objects:
         if ARTICLE_FIELDS.intersection(item):
-            part = _article_row(item)
+            pieces = [(item, _article_row(item))]
         elif ADDITIVE_FIELDS.intersection(item):
-            part = {
-                "구분": "부칙",
-                "번호": _cell(item.get("부칙공포번호")),
-                "가지번호": "",
-                "제목": "",
-                "내용": _text(item.get("부칙내용")),
-            }
+            sources = _split_columns(item, ADDITIVE_FIELDS)
+            pieces = [(source, _additive_row(source)) for source in sources]
         elif APPENDIX_FIELDS.intersection(item):
             part = {
                 "구분": "별표",
@@ -210,12 +205,14 @@ def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
                 "제목": _text(item.get("별표제목")),
                 "내용": _text(item.get("별표내용")),
             }
+            pieces = [(item, part)]
         else:
             continue
-        for name, value in item.items():
-            if name not in base and name not in part and name not in PART_SOURCES | OMIT_FIELDS:
-                part[name] = _cell(value)
-        parts.append(part)
+        for source, part in pieces:
+            for name, value in source.items():
+                if name not in base and name not in part and name not in PART_SOURCES | OMIT_FIELDS:
+                    part[name] = _cell(value)
+            parts.append(part)
     # 부칙이 조보다 먼저 온다.
     parts.sort(key=lambda part: _PART_ORDER.get(part["구분"], 0))
     return [{**base, "순서": order, **part, "출처": SOURCE} for order, part in enumerate(parts, 1)]
@@ -232,6 +229,33 @@ def _ordinance_row(ordinance: dict[str, Any]) -> dict[str, Any]:
         if name not in row and name not in OMIT_FIELDS:
             row[name] = _cell(value)
     return row
+
+
+def _additive_row(item: dict[str, Any]) -> dict[str, Any]:
+    """부칙 한 건을 한 행으로 만든다."""
+    return {
+        "구분": "부칙",
+        "번호": _cell(item.get("부칙공포번호")),
+        "가지번호": "",
+        "제목": "",
+        "내용": _text(item.get("부칙내용")),
+    }
+
+
+def _split_columns(item: dict[str, Any], fields: frozenset[str]) -> list[dict[str, Any]]:
+    """부칙은 필드마다 나란한 목록으로 온다. 같은 자리의 값끼리 묶어 나눈다.
+
+    목록이 아닌 필드가 있거나 길이가 다르면 짝을 알 수 없으므로 받은 그대로 둔다.
+    """
+    columns = [item[name] for name in fields if name in item]
+    if len(columns) < 2 or not all(isinstance(column, list) for column in columns):
+        return [item]
+    size = len(columns[0])
+    if size == 0 or any(len(column) != size for column in columns):
+        return [item]
+    return [
+        {**item, **{name: item[name][at] for name in fields if name in item}} for at in range(size)
+    ]
 
 
 def _article_row(item: dict[str, Any]) -> dict[str, Any]:

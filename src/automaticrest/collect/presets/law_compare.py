@@ -36,6 +36,7 @@ TARGET = "oldAndNew"
 ID_PARAM = "MST"
 OUTPUT_TYPE = "JSON"
 SOURCE = "법제처 국가법령정보센터"
+_DENIED = "인증에 실패했습니다."
 
 _INFO_FIELDS = (
     "법령일련번호",
@@ -131,8 +132,12 @@ def _payload(body: bytes, status: int) -> dict[str, Any]:
         message = _xml_envelope_text(body)
         if message is not None:
             raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
+        if _error_page(body):
+            raise ApiError(SERVICE, ACCESS_DENIED, _DENIED, status=status)
         raise _invalid(status)
     message = _envelope_text(payload)
+    if message is None:
+        message = _nested_envelope_text(payload)
     if message is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
     return payload
@@ -149,6 +154,22 @@ def _xml_envelope_text(body: bytes) -> str | None:
     if result is None or msg is None:
         return None
     return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE_RESPONSE
+
+
+def _nested_envelope_text(payload: Mapping[str, Any]) -> str | None:
+    """`Response` 아래에 겹쳐 온 인증 실패 응답이면 그 글을 돌려준다."""
+    nested = payload.get("Response")
+    return _envelope_text(nested) if isinstance(nested, Mapping) else None
+
+
+def _error_page(body: bytes) -> bool:
+    """응답이 브라우저용 오류 문서인지 본다."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
+    if text.startswith("<!doctype html"):
+        return True
+    return text.startswith(("<html>", "<html ")) and any(
+        marker in text for marker in ("<head", "<body", "error500")
+    )
 
 
 def _invalid(status: int = HTTP_OK) -> ApiError:
@@ -268,7 +289,8 @@ def _articles(container: object, status: int) -> list[_Article]:
     """조문 값을 문자열 또는 content/no 객체로 정규화한다."""
     articles: list[_Article] = []
     for value in _article_values(container):
-        if value is None:
+        # 빈 글자·빈 객체는 조문이 아니라 빈 자리다.
+        if value is None or value == "" or value == {}:
             continue
         if isinstance(value, list):
             articles.extend(_articles(value, status))

@@ -36,12 +36,14 @@ from automaticrest.collect.presets.law_go_kr import (
     KEY_PARAM,
     SERVICE,
     _envelope_text,
+    _xml_envelope_text,
 )
 
 TARGET = "lsJoHstInf"
 OUTPUT_TYPE = "JSON"
 DISPLAY = 100
 SOURCE = "법제처 국가법령정보센터"
+_DENIED = "인증에 실패했습니다."
 
 LAW_FIELDS = (
     "법령ID",
@@ -115,12 +117,20 @@ class ArticleHistoryClient:
             records = _extract_article_records(payload)
             if total == 0:
                 return mask_secret_in_rows(rows, self._api_key.secret)
-            if total is not None and total > 0 and not records:
-                raise _invalid()
             if not records:
                 if page_no == 1 and not _has_named_fields(payload):
                     raise _invalid()
-                break
+                if total is None:
+                    break
+                if not _has_named_fields(payload):
+                    raise _invalid()
+                check_page_echo(SERVICE, "page", page_no, echoed, has_rows=True)
+                if page_no * DISPLAY >= total:
+                    break
+                next_page = page_no + 1
+                check_page_limit(SERVICE, next_page, pages_for(total, DISPLAY))
+                page_no = next_page
+                continue
             signature = _signature(records)
             if page_no > 1 and total is None and signature == previous_signature:
                 break
@@ -145,6 +155,7 @@ class ArticleHistoryClient:
             "target": TARGET,
             "fromRegDt": start,
             "toRegDt": end,
+            "display": str(DISPLAY),
             "type": OUTPUT_TYPE,
         }
         rows: list[dict[str, Any]] = []
@@ -270,18 +281,23 @@ def _article_code(value: object, branch: int) -> str:
         number, subnumber = value, branch
     elif isinstance(value, str):
         token = value.strip()
-        match = _ARTICLE.fullmatch(token)
-        if match is None:
-            match = _PLAIN_ARTICLE.fullmatch(token)
-            if match is None:
-                raise ValueError("조문이 올바르지 않습니다.")
-            number, subnumber = int(match.group(1)), branch
-        else:
-            number = int(match.group(1))
-            text_branch = int(match.group(2)) if match.group(2) is not None else branch
-            if branch and match.group(2) is not None and text_branch != branch:
+        if len(token) == 6 and token.isascii() and token.isdigit():
+            number, subnumber = int(token[:4]), int(token[4:])
+            if branch and branch != subnumber:
                 raise ValueError("조문의 가지가 일치하지 않습니다.")
-            subnumber = text_branch
+        else:
+            match = _ARTICLE.fullmatch(token)
+            if match is None:
+                match = _PLAIN_ARTICLE.fullmatch(token)
+                if match is None:
+                    raise ValueError("조문이 올바르지 않습니다.")
+                number, subnumber = int(match.group()), branch
+            else:
+                number = int(match.group(1))
+                text_branch = int(match.group(2)) if match.group(2) is not None else branch
+                if branch and match.group(2) is not None and text_branch != branch:
+                    raise ValueError("조문의 가지가 일치하지 않습니다.")
+                subnumber = text_branch
     else:
         raise ValueError("조문이 올바르지 않습니다.")
     if not 1 <= number <= 9999 or not 0 <= subnumber <= 99:
@@ -304,12 +320,37 @@ def _payload(body: bytes, status: int) -> Mapping[str, Any]:
     if status != HTTP_OK:
         message = None if payload is None else _envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
-    if payload is None:
-        raise _invalid()
-    message = _envelope_text(payload)
+    message = _denied_message(body, payload)
     if message is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
+    if payload is None:
+        raise _invalid()
     return payload
+
+
+def _denied_message(body: bytes, payload: Mapping[str, Any] | None) -> str | None:
+    """HTTP 200으로 온 인증 오류 응답이면 안내 글을 돌려준다."""
+    if payload is not None:
+        for candidate in (payload, payload.get("Response")):
+            if isinstance(candidate, Mapping):
+                message = _envelope_text(candidate)
+                if message is not None:
+                    return message
+        return None
+    message = _xml_envelope_text(body)
+    if message is not None:
+        return message
+    return _DENIED if _error_page(body) else None
+
+
+def _error_page(body: bytes) -> bool:
+    """응답이 브라우저용 오류 문서인지 본다."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
+    if text.startswith("<!doctype html"):
+        return True
+    return text.startswith(("<html>", "<html ")) and any(
+        marker in text for marker in ("<head", "<body", "error500")
+    )
 
 
 def _invalid() -> ApiError:
@@ -356,8 +397,12 @@ def _has_named_fields(payload: object) -> bool:
 def _has_article(node: Mapping[str, Any]) -> bool:
     if _ARTICLE_MARKERS.intersection(node):
         return True
-    value = node.get("조문정보")
-    return "조문정보" in node and not isinstance(value, (Mapping, list))
+    if "조문정보" not in node:
+        return False
+    value = node["조문정보"]
+    if isinstance(value, (Mapping, list)) or value is None:
+        return False
+    return value.strip() != "" if isinstance(value, str) else True
 
 
 def _extract_article_records(root: object) -> list[dict[str, Any]]:
@@ -384,9 +429,15 @@ def _find_law_nodes(root: object) -> list[Mapping[str, Any]]:
     """바깥쪽 법령 객체를 문서 순서대로 찾는다."""
     laws: list[Mapping[str, Any]] = []
 
+    def holds_law(node: Mapping[str, Any]) -> bool:
+        if set(LAW_FIELDS).intersection(node):
+            return True
+        info = node.get("법령정보")
+        return isinstance(info, Mapping) and bool(set(LAW_FIELDS).intersection(info))
+
     def walk(node: object) -> None:
         if isinstance(node, Mapping):
-            if set(LAW_FIELDS).intersection(node):
+            if holds_law(node):
                 laws.append(node)
                 return
             for value in node.values():
@@ -403,9 +454,15 @@ def _merge_record(chain: list[Mapping[str, Any]]) -> dict[str, Any]:
     """이름 있는 조상·조문 객체의 필드를 안쪽 값이 우선하도록 합친다."""
     record: dict[str, Any] = {}
     for node in chain:
+        info = node.get("법령정보")
+        if isinstance(info, Mapping):
+            for name, value in info.items():
+                record[name] = value
         if not _NAMED_FIELDS.intersection(node):
             continue
         for name, value in node.items():
+            if name == "법령정보":
+                continue
             if name == "조문정보" and isinstance(value, (Mapping, list)):
                 continue
             record[name] = value
@@ -423,8 +480,9 @@ def _normalize(record: Mapping[str, Any]) -> dict[str, Any]:
     number = record.get("조문번호")
     token = number.strip() if isinstance(number, str) else ""
     if len(token) == 6 and token.isascii() and token.isdigit():
-        row["조"] = int(token[:4])
-        row["가지"] = int(token[4:])
+        article_no = int(token[:4])
+        row["조"] = article_no if article_no > 0 else ""
+        row["가지"] = int(token[4:]) if article_no > 0 else ""
     else:
         row["조"] = ""
         row["가지"] = ""

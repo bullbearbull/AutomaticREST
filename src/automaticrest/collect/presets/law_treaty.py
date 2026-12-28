@@ -9,6 +9,7 @@ from typing import Any
 
 from automaticrest.collect import client as collect
 from automaticrest.collect.presets import law_go_kr as law
+from automaticrest.collect.presets.html_text import clean_text
 
 SOURCE = "법제처 국가법령정보센터"
 LANGUAGE_CODES = {"ko": "010202", "en": "010203"}
@@ -136,6 +137,8 @@ def _row_from_body(body: bytes, status: int) -> dict[str, Any]:
     if status != law.HTTP_OK:
         raise _error(str(status), "조약 응답을 받지 못했습니다.", status)
     if payload is None:
+        if law._xml_envelope_text(body) is not None:
+            raise _error(law.ACCESS_DENIED, "인증에 실패했습니다.", status)
         raise _error(law.INVALID_RESPONSE, "응답이 JSON 객체가 아닙니다.", status)
     fields, found = _objects(payload, status)
     if not found:
@@ -178,15 +181,41 @@ def _objects(payload: Mapping[str, Any], status: int) -> tuple[dict[str, Any], b
                     name = str(raw_name)
                     # 추가정보의 빈 칸은 글자 "null"로 온다.
                     value = "" if raw_value in (None, "null") else raw_value
-                    if name in fields and fields[name] != value:
+                    if name == "조약내용":
+                        value = _clean_text_value(value)
+                    if name in fields:
+                        if _same_value(fields[name], value) or value == "":
+                            continue
+                        if fields[name] == "":
+                            fields[name] = value
+                            continue
                         raise _error(
                             law.INVALID_RESPONSE, "응답의 같은 필드가 서로 다릅니다.", status
                         )
-                    fields.setdefault(name, value)
+                    fields[name] = value
             pending.extend(reversed(list(node.values())))
         elif isinstance(node, list):
             pending.extend(reversed(node))
     return fields, found
+
+
+def _same_value(left: Any, right: Any) -> bool:
+    """같은 값이거나 숫자와 그 글자 모양이면 같은 값으로 본다."""
+    if left == right:
+        return True
+    pair = (left, right)
+    return (
+        any(isinstance(item, int) and not isinstance(item, bool) for item in pair)
+        and all(isinstance(item, (int, str)) and not isinstance(item, bool) for item in pair)
+        and str(left) == str(right)
+    )
+
+
+def _clean_text_value(value: Any) -> Any:
+    """조약내용의 글자나 글자 목록을 다듬는다."""
+    if isinstance(value, list):
+        return [_clean_text_value(item) for item in value]
+    return clean_text(value) if isinstance(value, str) else value
 
 
 def _has_text(value: Any) -> bool:

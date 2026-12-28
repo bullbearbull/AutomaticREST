@@ -9,6 +9,7 @@ import xml.etree.ElementTree as ElementTree
 import zipfile
 import zlib
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -57,6 +58,13 @@ REPORT_CODES: dict[str, str] = {
 }
 #: `fs_div` 값(문서: OFS 개별, CFS 연결).
 FS_DIVISIONS = ("CFS", "OFS")
+#: `fnlttSinglIndx`의 지표분류코드(문서: 수익성·안정성·성장성·활동성).
+INDEX_CODES: dict[str, str] = {
+    "M210000": "수익성지표",
+    "M220000": "안정성지표",
+    "M230000": "성장성지표",
+    "M240000": "활동성지표",
+}
 #: 개발 가이드(공시정보·재무정보 상세)의 공통 상태 코드 표.
 STATUS_CODES: dict[str, str] = {
     "000": "정상",
@@ -74,10 +82,102 @@ STATUS_CODES: dict[str, str] = {
     "901": "사용자 계정의 개인정보 보유기간이 만료되어 사용할 수 없는 키입니다.",
 }
 
+
+@dataclass(frozen=True)
+class ReportApi:
+    """목록 응답을 주는 OpenDART 보고서 API 하나 — 한글 제목과 요청 인자 종류."""
+
+    title: str
+    kind: str
+
+
+#: 목록 응답을 주는 OpenDART 보고서 API 68가지(주소 이름 → 제목·인자 종류).
+#: kind: year=사업연도·보고서, index=사업연도·보고서·지표분류, company=고유번호, period=기간.
+REPORT_APIS: dict[str, ReportApi] = {
+    "stockTotqySttus": ReportApi("주식의 총수 현황", "year"),
+    "tesstkAcqsDspsSttus": ReportApi("자기주식 취득 및 처분 현황", "year"),
+    "alotMatter": ReportApi("배당에 관한 사항", "year"),
+    "irdsSttus": ReportApi("증자(감자) 현황", "year"),
+    "detScritsIsuAcmslt": ReportApi("채무증권 발행실적", "year"),
+    "entrprsBilScritsNrdmpBlce": ReportApi("기업어음증권 미상환 잔액", "year"),
+    "srtpdPsndbtNrdmpBlce": ReportApi("단기사채 미상환 잔액", "year"),
+    "cprndNrdmpBlce": ReportApi("회사채 미상환 잔액", "year"),
+    "newCaplScritsNrdmpBlce": ReportApi("신종자본증권 미상환 잔액", "year"),
+    "cndlCaplScritsNrdmpBlce": ReportApi("조건부 자본증권 미상환 잔액", "year"),
+    "pssrpCptalUseDtls": ReportApi("공모자금의 사용내역", "year"),
+    "prvsrpCptalUseDtls": ReportApi("사모자금의 사용내역", "year"),
+    "accnutAdtorNmNdAdtOpinion": ReportApi("회계감사인의 명칭 및 감사의견", "year"),
+    "adtServcCnclsSttus": ReportApi("감사용역체결현황", "year"),
+    "accnutAdtorNonAdtServcCnclsSttus": ReportApi(
+        "회계감사인과의 비감사용역 계약체결 현황", "year"
+    ),
+    "outcmpnyDrctrNdChangeSttus": ReportApi("독립(사외)이사 및 그 변동현황", "year"),
+    "hyslrSttus": ReportApi("최대주주 현황", "year"),
+    "hyslrChgSttus": ReportApi("최대주주 변동현황", "year"),
+    "mrhlSttus": ReportApi("소액주주 현황", "year"),
+    "exctvSttus": ReportApi("임원 현황", "year"),
+    "empSttus": ReportApi("직원 현황", "year"),
+    "unrstExctvMendngSttus": ReportApi("미등기임원 보수현황", "year"),
+    "drctrAdtAllMendngSttusGmtsckConfmAmount": ReportApi(
+        "이사·감사 전체의 보수현황(주주총회 승인금액)", "year"
+    ),
+    "hmvAuditAllSttus": ReportApi(
+        "이사·감사 전체의 보수현황(보수지급금액 - 이사·감사 전체)", "year"
+    ),
+    "drctrAdtAllMendngSttusMendngPymntamtTyCl": ReportApi(
+        "이사·감사 전체의 보수현황(보수지급금액 - 유형별)", "year"
+    ),
+    "hmvAuditIndvdlBySttus": ReportApi("이사·감사의 개인별 보수현황(5억원 이상)", "year"),
+    "indvdlByPay": ReportApi("개인별 보수지급 금액(5억이상 상위5인)", "year"),
+    "otrCprInvstmntSttus": ReportApi("타법인 출자현황", "year"),
+    "fnlttSinglAcnt": ReportApi("단일회사 주요계정", "year"),
+    "fnlttSinglIndx": ReportApi("단일회사 주요 재무지표", "index"),
+    "majorstock": ReportApi("대량보유 상황보고", "company"),
+    "elestock": ReportApi("임원ㆍ주요주주 소유보고", "company"),
+    "astInhtrfEtcPtbkOpt": ReportApi("자산양수도(기타), 풋백옵션", "period"),
+    "dfOcr": ReportApi("부도발생", "period"),
+    "bsnSp": ReportApi("영업정지", "period"),
+    "ctrcvsBgrq": ReportApi("회생절차 개시신청", "period"),
+    "dsRsOcr": ReportApi("해산사유 발생", "period"),
+    "piicDecsn": ReportApi("유상증자 결정", "period"),
+    "fricDecsn": ReportApi("무상증자 결정", "period"),
+    "pifricDecsn": ReportApi("유무상증자 결정", "period"),
+    "crDecsn": ReportApi("감자 결정", "period"),
+    "bnkMngtPcbg": ReportApi("채권은행 등의 관리절차 개시", "period"),
+    "lwstLg": ReportApi("소송 등의 제기", "period"),
+    "ovLstDecsn": ReportApi("해외 증권시장 주권등 상장 결정", "period"),
+    "ovDlstDecsn": ReportApi("해외 증권시장 주권등 상장폐지 결정", "period"),
+    "ovLst": ReportApi("해외 증권시장 주권등 상장", "period"),
+    "ovDlst": ReportApi("해외 증권시장 주권등 상장폐지", "period"),
+    "cvbdIsDecsn": ReportApi("전환사채권 발행결정", "period"),
+    "bdwtIsDecsn": ReportApi("신주인수권부사채권 발행결정", "period"),
+    "exbdIsDecsn": ReportApi("교환사채권 발행결정", "period"),
+    "bnkMngtPcsp": ReportApi("채권은행 등의 관리절차 중단", "period"),
+    "wdCocobdIsDecsn": ReportApi("상각형 조건부자본증권 발행결정", "period"),
+    "tsstkAqDecsn": ReportApi("자기주식 취득 결정", "period"),
+    "tsstkDpDecsn": ReportApi("자기주식 처분 결정", "period"),
+    "tsstkAqTrctrCnsDecsn": ReportApi("자기주식취득 신탁계약 체결 결정", "period"),
+    "tsstkAqTrctrCcDecsn": ReportApi("자기주식취득 신탁계약 해지 결정", "period"),
+    "bsnInhDecsn": ReportApi("영업양수 결정", "period"),
+    "bsnTrfDecsn": ReportApi("영업양도 결정", "period"),
+    "tgastInhDecsn": ReportApi("유형자산 양수 결정", "period"),
+    "tgastTrfDecsn": ReportApi("유형자산 양도 결정", "period"),
+    "otcprStkInvscrInhDecsn": ReportApi("타법인 주식 및 출자증권 양수결정", "period"),
+    "otcprStkInvscrTrfDecsn": ReportApi("타법인 주식 및 출자증권 양도결정", "period"),
+    "stkrtbdInhDecsn": ReportApi("주권 관련 사채권 양수 결정", "period"),
+    "stkrtbdTrfDecsn": ReportApi("주권 관련 사채권 양도 결정", "period"),
+    "cmpMgDecsn": ReportApi("회사합병 결정", "period"),
+    "cmpDvDecsn": ReportApi("회사분할 결정", "period"),
+    "cmpDvmgDecsn": ReportApi("회사분할합병 결정", "period"),
+    "stkExtrDecsn": ReportApi("주식교환·이전 결정", "period"),
+}
+
 _STATUS_KEYS = frozenset({"status", "message"})
 _CORP_CODE_FIELDS = ("corp_code", "corp_name", "corp_eng_name", "stock_code", "modify_date")
 _NO_FILE_STATUSES = frozenset({STATUS_NO_DATA, STATUS_NO_FILE})
 _RCEPT_NO = re.compile(r"[0-9]{14}", re.ASCII)
+_YEAR_TEXT = re.compile(r"[0-9]{4}", re.ASCII)
+_DAY_TEXT = re.compile(r"[0-9]{8}", re.ASCII)
 _SJ_DIV = re.compile(r"[A-Z]+[0-9]", re.ASCII)
 _REPORT_NM = re.compile(
     r"(?:\[[^\[\]]+\]\s*)*(사업보고서|반기보고서|분기보고서)\s*\(([0-9]{4})\.([0-9]{2})\)"
@@ -206,6 +306,49 @@ class OpenDartClient:
         rows = _rows(self._call("fnlttSinglAcntAll.json", params))
         return mask_secret_in_rows(rows, self._api_key.secret)
 
+    def report(
+        self,
+        name: str,
+        corp_code: str,
+        *,
+        bsns_year: str | None = None,
+        reprt_code: str = DEFAULT_REPORT_CODE,
+        idx_cl_code: str | None = None,
+        bgn_de: str | None = None,
+        end_de: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """목록으로 답하는 보고서 API 하나를 이름으로 불러 평평한 행 목록을 돌려준다.
+
+        표에 없는 이름은 요청을 보내지 않고 `ValueError`로 거부한다. 데이터 없음(013)은 빈
+        목록이고, 다른 오류 상태와 키 가리기는 `financial_statements`와 같다.
+        """
+        api = REPORT_APIS.get(name)
+        if api is None:
+            raise ValueError("OpenDART 보고서 API 이름이 아닙니다.")
+        params = {"corp_code": _text(corp_code)}
+        if api.kind in ("year", "index"):
+            if bsns_year is None or _YEAR_TEXT.fullmatch(_text(bsns_year)) is None:
+                raise ValueError("bsns_year는 4자리 숫자여야 합니다.")
+            if reprt_code not in REPORT_CODES:
+                raise ValueError(f"보고서 코드는 {', '.join(REPORT_CODES)} 중 하나여야 합니다.")
+            params["bsns_year"] = _text(bsns_year)
+            params["reprt_code"] = reprt_code
+        if api.kind == "index":
+            if idx_cl_code is None or idx_cl_code not in INDEX_CODES:
+                raise ValueError(f"idx_cl_code는 {', '.join(INDEX_CODES)} 중 하나여야 합니다.")
+            params["idx_cl_code"] = idx_cl_code
+        if api.kind == "period":
+            if bgn_de is None or _DAY_TEXT.fullmatch(_text(bgn_de)) is None:
+                raise ValueError("bgn_de는 8자리 날짜여야 합니다.")
+            if end_de is None or _DAY_TEXT.fullmatch(_text(end_de)) is None:
+                raise ValueError("end_de는 8자리 날짜여야 합니다.")
+            if _text(end_de) < _text(bgn_de):
+                raise ValueError("end_de는 bgn_de보다 앞설 수 없습니다.")
+            params["bgn_de"] = _text(bgn_de)
+            params["end_de"] = _text(end_de)
+        rows = _rows(self._call(f"{name}.json", params))
+        return mask_secret_in_rows(rows, self._api_key.secret)
+
     def xbrl_file(self, rcept_no: str, reprt_code: str) -> bytes | None:
         """원본 XBRL ZIP을 받은 그대로 돌려준다. 파일이 없으면(013·014) `None`.
 
@@ -323,6 +466,8 @@ def collect_opendart(
     만든 파일 경로를 저장 순서대로 돌려준다. 저장 파일은 `company.csv`,
     `disclosures.csv`, 그리고 `bsns_year`가 있을 때만 `financial_statements.csv`다.
     """
+    if bsns_year is not None and not isinstance(bsns_year, str):
+        raise ValueError("bsns_year는 문자열이어야 합니다.")
     client = OpenDartClient(api_key, transport=transport, limiter=limiter)
     directory = Path(out_dir)
     company = client.company(corp_code)
@@ -353,11 +498,16 @@ def _int_field(payload: Mapping[str, Any], name: str) -> int | None:
 
 
 def _optional_params(**values: str | None) -> dict[str, str]:
-    """값을 다듬어 남은 것만 요청 인자 사전으로 만든다(빈 값·공백뿐인 값은 뺀다)."""
+    """값을 다듬어 남은 것만 요청 인자 사전으로 만든다(빈 값·공백뿐인 값은 뺀다).
+
+    값이 글도 `None`도 아니면 보내기 전에 `ValueError`를 낸다.
+    """
     params: dict[str, str] = {}
     for name, value in values.items():
         if value is None:
             continue
+        if not isinstance(value, str):
+            raise ValueError(f"{name}는 문자열이어야 합니다.")
         cleaned = value.strip()
         if cleaned:
             params[name] = cleaned
@@ -408,7 +558,10 @@ def _error_from_body(body: bytes, http_status: int) -> ApiError:
 
 
 def _rows(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
-    """응답의 `list`를 행 목록으로 꺼낸다. 객체 하나도 행 하나로 받는다."""
+    """응답의 `list`를 행 목록으로 꺼낸다. 객체 하나도 행 하나로 받는다.
+
+    빈 객체는 행으로 받지 않는다.
+    """
     if _text(payload.get("status")) == STATUS_NO_DATA:
         return []
     raw = payload.get("list")
@@ -417,7 +570,9 @@ def _rows(payload: Mapping[str, Any]) -> list[dict[str, Any]]:
     if not isinstance(raw, list):
         return []
     return [
-        {str(key): value for key, value in item.items()} for item in raw if isinstance(item, dict)
+        {str(key): value for key, value in item.items()}
+        for item in raw
+        if isinstance(item, dict) and item
     ]
 
 
@@ -443,7 +598,8 @@ def _zip_xml(data: bytes, *, max_bytes: int) -> bytes:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             return _first_xml(archive, max_bytes)
-    except zipfile.BadZipFile:
+    except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, ValueError):
+        # 암호가 걸렸거나 압축 방법을 모르는 ZIP이면 RuntimeError나 NotImplementedError가 난다.
         raise ApiError(SERVICE, "invalid-zip", "고유번호 ZIP을 열 수 없습니다.") from None
 
 

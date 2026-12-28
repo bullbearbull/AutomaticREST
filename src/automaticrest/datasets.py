@@ -99,8 +99,8 @@ def worldbank_data(
                 source=source,
                 with_source=True,
             )
-            # `mrnev`로 부르면 단위 칸이 오지 않는다. 다른 요청처럼 빈 글자로 둬야 같은 행이 된다.
-            return [{**row, "unit": row.get("unit", "")} for row in rows]
+            # `mrnev`로 부르면 단위 칸이 오지 않거나 비어 온다. 빈 글자로 둬야 같은 행이 된다.
+            return [{**row, "unit": "" if row.get("unit") is None else row["unit"]} for row in rows]
 
         return Piece({"indicator": indicator, **shared}, fetch)
 

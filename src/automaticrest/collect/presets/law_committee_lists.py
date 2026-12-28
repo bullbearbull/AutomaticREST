@@ -41,6 +41,8 @@ from automaticrest.collect.presets.law_go_kr import (
 DISPLAY = 100
 OUTPUT_TYPE = "JSON"
 SOURCE = "법제처 국가법령정보센터"
+#: JSON이 아닌 오류 안내(브라우저용 오류 문서)에 대한 인증 실패 글.
+_DENIED = "인증에 실패했습니다."
 _NO_DATE_ORDER = frozenset({"fsc", "nhrck"})
 
 _TABLES: dict[str, tuple[str, tuple[str, ...]]] = {
@@ -232,14 +234,45 @@ def _payload(body: bytes, status: int) -> Mapping[str, Any]:
         message = None if payload is None else _envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
-        message = _xml_envelope_text(body)
+        message = _unreadable_message(body)
         if message is not None:
             raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
         raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
-    message = _envelope_text(payload)
+    message = _json_envelope_text(payload)
     if message is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
     return payload
+
+
+def _json_envelope_text(payload: Mapping[str, Any]) -> str | None:
+    """인증 실패 JSON의 `result`·`msg` 두 글을 이어 돌려준다. `Response` 아래 겹친 것도 읽는다."""
+    message = _envelope_text(payload)
+    if message is not None:
+        return message
+    nested = payload.get("Response")
+    if isinstance(nested, Mapping):
+        return _envelope_text(nested)
+    return None
+
+
+def _unreadable_message(body: bytes) -> str | None:
+    """JSON이 아닌 HTTP 200 본문이 인증 실패 안내(XML 봉투·오류 문서)면 그 안내를 돌려준다."""
+    message = _xml_envelope_text(body)
+    if message is not None:
+        return message
+    if _error_page(body):
+        return _DENIED
+    return None
+
+
+def _error_page(body: bytes) -> bool:
+    """응답이 브라우저용 오류 문서인지 본다."""
+    text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
+    if text.startswith("<!doctype html"):
+        return True
+    return text.startswith(("<html>", "<html ")) and any(
+        marker in text for marker in ("<head", "<body", "error500")
+    )
 
 
 def _xml_envelope_text(body: bytes) -> str | None:

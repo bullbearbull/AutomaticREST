@@ -28,6 +28,8 @@ _RUN_LOCK_TIMEOUT = 1.0
 _ORIGIN = ("_run_id", "_piece_no")
 #: 행마다 붙는 칸 — 그 값을 마지막으로 받은 조각의 `collected_at`. CSV에는 내보내지 않는다.
 _COLLECTED = "_collected_at"
+#: SQLite가 열 이름에서 가리지 않는 ASCII 영문 대소문자.
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
 
 _SCHEMA = (
     # 수집 하나. 조각이 `piece_count`개 모두 `pieces`에 있으면 끝난 수집이다.
@@ -233,6 +235,7 @@ class DataStore:
             loaded = Loaded(len(rows), unchanged=len(rows) - len(cells))
             if cells:
                 columns = _prepare_table(db, dataset, cells)
+                cells = _canonical_cells(cells, columns)
                 store = _upsert if dataset.unique else _replace_groups
                 loaded += store(db, dataset, columns, cells, (run_id, piece_no), started)
             db.execute(
@@ -455,8 +458,17 @@ def _checked_cells(dataset: Dataset, rows: Sequence[Mapping[str, Any]]) -> list[
     """
     found: dict[tuple[str | None, ...], _Cells] = {}
     every: list[_Cells] = []
+    names: dict[str, str] = {_fold_name(name): name for name in dataset.key}
     for row in rows:
-        cells = {name: _text(value) for name, value in row.items()}
+        cells: _Cells = {}
+        for name, value in row.items():
+            canonical = names.setdefault(_fold_name(name), name)
+            text = _text(value)
+            if canonical in cells and cells[canonical] != text:
+                raise LoadError(
+                    f"{dataset.name}: 한 행에 대소문자만 다른 칸 이름이 서로 다른 값으로 있습니다."
+                )
+            cells[canonical] = text
         key = tuple(cells.get(name) for name in dataset.key)
         if None in key:
             raise LoadError(
@@ -471,24 +483,52 @@ def _checked_cells(dataset: Dataset, rows: Sequence[Mapping[str, Any]]) -> list[
 
 def _prepare_table(db: sqlite3.Connection, dataset: Dataset, rows: Sequence[_Cells]) -> list[str]:
     """받은 칸이 모두 있도록 표를 만들거나 열을 더하고, 데이터 열의 이름을 돌려준다."""
-    received = list(dict.fromkeys(name for row in rows for name in row))
+    received = _first_names([name for row in rows for name in row])
     columns = _data_columns(db, dataset)
     if not columns:
         _create_table(db, dataset, received)
     else:
         if not dataset.unique and _has_primary_key(db, dataset):
             _rebuild_table(db, dataset, columns)
-        existing = _table_columns(db, dataset)
+        known = {_fold_name(name): name for name in _table_columns(db, dataset)}
         for name in (*received, _COLLECTED):
-            if name not in existing:
+            folded = _fold_name(name)
+            if folded not in known:
                 db.execute(f"ALTER TABLE {_name(dataset.name)} ADD COLUMN {_name(name)} TEXT")
+                known[folded] = name
     return _data_columns(db, dataset)
+
+
+def _fold_name(name: str) -> str:
+    """SQLite가 열 이름을 가릴 때처럼 ASCII 영문 대소문자를 접는다."""
+    return name.translate(_ASCII_LOWER)
+
+
+def _first_names(names: Sequence[str]) -> list[str]:
+    """ASCII 대소문자만 다른 이름은 처음 나온 것만 남긴다."""
+    seen: set[str] = set()
+    kept: list[str] = []
+    for name in names:
+        folded = _fold_name(name)
+        if folded not in seen:
+            seen.add(folded)
+            kept.append(name)
+    return kept
+
+
+def _canonical_cells(rows: Sequence[_Cells], columns: Sequence[str]) -> list[_Cells]:
+    """행의 칸 이름을 표에 있는 칸 이름에 맞춘다."""
+    names = {_fold_name(name): name for name in columns}
+    return [
+        {names.get(_fold_name(name), name): value for name, value in row.items()} for row in rows
+    ]
 
 
 def _create_table(db: sqlite3.Connection, dataset: Dataset, columns: Sequence[str]) -> None:
     """데이터셋의 표를 만든다. 열쇠마다 한 행이면 열쇠를 기본 키로, 묶음이면 색인으로 둔다."""
+    reserved = {_fold_name(name) for name in (*dataset.key, *_ORIGIN, _COLLECTED)}
     parts = [f"{_name(name)} TEXT NOT NULL" for name in dataset.key]
-    parts += [f"{_name(name)} TEXT" for name in columns if name not in dataset.key]
+    parts += [f"{_name(name)} TEXT" for name in columns if _fold_name(name) not in reserved]
     parts += [f"{_ORIGIN[0]} TEXT NOT NULL", f"{_ORIGIN[1]} INTEGER NOT NULL"]
     parts.append(f"{_COLLECTED} TEXT")
     if dataset.unique:

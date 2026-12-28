@@ -22,6 +22,7 @@ from automaticrest.collect.presets.law_go_kr import (
     SERVICE,
     LawClient,
     _envelope_text,
+    _xml_envelope_text,
 )
 
 BASIC_FIELDS = (
@@ -141,6 +142,9 @@ def _payload(body: bytes, status: int) -> dict[str, Any]:
         message = None if payload is None else _envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
+        message = _xml_envelope_text(body)
+        if message is not None:
+            raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
         raise _invalid()
     message = _envelope_text(payload)
     if message is not None:
@@ -181,9 +185,22 @@ def _rules(container: object) -> list[dict[str, Any]]:
 
 def _rows(basic: dict[str, Any], values: list[object]) -> list[dict[str, Any]]:
     rows: list[dict[str, Any]] = []
+    # 한 시행령 조문에 시행규칙이 여럿이면 이어지는 행은 시행령조문의 법령명을 빈 글자로 보낸다.
+    last_decree: tuple[tuple[object, object], tuple[object, object], str] | None = None
     for value in values:
         law = _article(value, ("시행령조문", "시행규칙조문목록", "시행규칙조문"))
-        decrees = [_article(item, ("시행규칙조문목록",)) for item in _items(law.get("시행령조문"))]
+        article = (law.get("조번호"), law.get("조가지번호"))
+        decrees: list[dict[str, Any]] = []
+        for item in _items(law.get("시행령조문")):
+            decree = _article(item, ("시행규칙조문목록",))
+            number = (decree.get("조번호"), decree.get("조가지번호"))
+            name = decree.get("하위법령명") or decree.get("법령명") or ""
+            if not name and last_decree is not None and last_decree[:2] == (article, number):
+                name = last_decree[2]
+                decree = {**decree, "법령명": name}
+            if name:
+                last_decree = (article, number, name)
+            decrees.append(decree)
         # 시행규칙 조문은 목록에 싸여 오기도 하고 법률 조문에 바로 붙어 오기도 한다.
         direct_rules = [
             *_rules(law.get("시행규칙조문목록")),
