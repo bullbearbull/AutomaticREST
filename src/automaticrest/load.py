@@ -339,6 +339,13 @@ class DataStore:
                 given = json.loads(conditions)
                 yield SavedPiece(dataset.name, run_id, piece_no, given, collected_at, names, rows)
 
+    def is_unconfirmed(self, dataset: Dataset) -> bool:
+        """받는 쪽이 이 데이터셋의 모양을 아직 확인하지 않았을 수 있는지 본다."""
+        if not self.path.is_file():
+            return True
+        with self._errors("저장소를 읽지"), closing(self._connect()) as db:
+            return not _has_table(db, "sendings") or _is_unconfirmed(db, dataset)
+
     def settle(self, answers: Sequence[Answer]) -> None:
         """보낸 조각의 답을 적는다."""
         with self._errors("저장소에 쓰지"), self._transaction() as db:

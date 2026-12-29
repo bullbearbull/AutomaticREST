@@ -16,6 +16,7 @@ import pytest
 
 from automaticrest import outbound, runner, sending
 from automaticrest.audit import AuditLog
+from automaticrest.catalog import CATALOG
 from automaticrest.cli import _Watch, main
 from automaticrest.collect.client import (
     ApiConnectionError,
@@ -26,6 +27,7 @@ from automaticrest.collect.client import (
 from automaticrest.connections import ConnectionStore, check_address
 from automaticrest.console import Output
 from automaticrest.datasets import Dataset, Piece, Plan
+from automaticrest.descriptions import DESCRIPTIONS
 from automaticrest.keys import KeyStore
 from automaticrest.load import DataStore
 from automaticrest.outbound import ConnectionDisabledError
@@ -833,6 +835,77 @@ def test_the_bundle_tells_where_the_rows_came_from(database: FakeDatabase) -> No
     assert [column["nullable"] for column in table["columns"]] == [False, False, True, True]
 
 
+def test_names_and_meanings_go_before_the_data(database: FakeDatabase) -> None:
+    database.confirms_at_once = False
+    _save([_row(1)])
+    _save([_trade("1")], 1, dataset=TRADES)
+    _send()
+    _send_trades()
+    ((before, told),) = database.described
+    assert (before, told["dataset"], told["target"]) == (0, DISCLOSURE.name, DISCLOSURE.name)
+    assert (told["label"], told["row_meaning"]) == ("공시 목록", "회사 한 곳의 공시 한 건")
+    columns = {column["name"]: column for column in told["columns"]}
+    assert columns["report_nm"]["label"] == "보고서명"
+    # 확인을 기다리는 동안에는 새로 켤 때 다시 알리고, 확인한 뒤에는 알리지 않는다.
+    _send()
+    assert len(database.described) == 2
+    database.confirm()
+    PieceSender(DISCLOSURE).send()
+    _save([_row(2)], 2)
+    _send()
+    assert len(database.described) == 3
+    _assert_same(database)
+
+
+def test_a_new_column_is_described_when_it_waits(database: FakeDatabase) -> None:
+    _save([_row(1)])
+    _send()
+    database.confirms_at_once = False
+    database.described = []
+    _save([_row(2, rm="정")], 1)
+    (sent,) = _send()
+    assert sent.waiting
+    assert len(database.described) == 1
+
+
+@pytest.mark.parametrize("status", [404, 405])
+def test_a_server_that_takes_no_descriptions_gets_only_the_data(
+    status: int, database: FakeDatabase
+) -> None:
+    database.refuses_descriptions = (status, {"ok": False, "error": {"code": "not_found"}})
+    _save([_row(1)])
+    assert _send() == [Sent(DISCLOSURE.name, 1)]
+    _assert_same(database)
+
+
+def test_a_refused_description_does_not_stop_the_data(database: FakeDatabase) -> None:
+    error = {"code": "conflict", "message": "설명을 받아 둔 데이터가 너무 많습니다."}
+    database.refuses_descriptions = (409, {"ok": False, "error": error})
+    _save([_row(1)])
+    (sent,) = _send()
+    assert sent.done == 1
+    (note,) = sent.notes
+    assert note.startswith("opendart_disclosure의 이름과 뜻은 받지 않았습니다.")
+    assert "너무 많습니다" in note
+
+
+@pytest.mark.parametrize("name", DESCRIPTIONS)
+def test_every_description_can_be_sent(name: str, database: FakeDatabase) -> None:
+    dataset, described = CATALOG[name].dataset, DESCRIPTIONS[name]
+    row = dict.fromkeys(described.columns, "1")
+    _save([row], dataset=dataset)
+    list(PieceSender(dataset).send_all())
+    ((_, told),) = database.described
+    names = [column["name"] for column in told["columns"]]
+    assert names == list(described.columns)
+    assert all(column["label"] for column in told["columns"])
+    # 행을 가르는 열쇠는 글자로 두고, 정정될 때 달라진다고 적지 않는다.
+    for key in dataset.key:
+        assert described.columns[key].type == "text"
+        assert key not in described.renewed
+    assert not (dataset.unique and described.renewed)
+
+
 def test_names_become_names_a_database_can_use() -> None:
     names = ["STAT_CODE", "elementId", "公司代號", "2026", "법령ID", "a.b", "a_b", "x" * 80, "__"]
     found = column_names(names)
@@ -930,7 +1003,8 @@ def test_the_log_keeps_the_sending_without_what_was_sent(
     read = AuditLog().read(100)
     records = [json.loads(record.body) for record in read]
     requests = [record for record in records if record["action"] == "request"]
-    assert [record["result"] for record in requests] == ["sending", "received"]
+    # 이름과 뜻을 알리는 요청과, 조각을 보내는 요청이다.
+    assert [record["result"] for record in requests] == ["sending", "received"] * 2
     assert {record["connection"] for record in requests} == {"db"}
     assert requests[0]["sent_bytes"] > 0
     kept = b"".join(path.read_bytes() for path in (fresh_home / "audit").iterdir())

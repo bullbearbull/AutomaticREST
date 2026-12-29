@@ -12,7 +12,7 @@ import json
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
@@ -26,14 +26,19 @@ from automaticrest.collect.client import (
 )
 from automaticrest.connections import DATABASE, ConnectionStore, get_connection
 from automaticrest.datasets import Dataset
+from automaticrest.descriptions import DESCRIPTIONS, ColumnDescription, DatasetDescription
 from automaticrest.keys import KeyStore
 from automaticrest.load import EMPTY, PENDING, WAITING, Answer, DataStore, SavedPiece
 from automaticrest.outbound import Outbound
 
 #: 묶음의 모양을 정한 형식의 번호.
 FORMAT_VERSION = "1"
+#: 서버에 알리는 이 프로그램의 이름.
+SERVICE = "rest"
 #: 조각을 받는 자리.
 PIECES_PATH = "/v1/batches/pieces"
+#: 데이터셋의 이름과 뜻을 받는 자리. 없는 서버도 있다.
+DESCRIPTIONS_PATH = "/v1/batches/datasets"
 #: 한 요청에 담는 조각의 수와, 압축하지 않은 행의 크기. 조각 하나가 더 크면 혼자 보낸다.
 MAX_PIECES = 100
 MAX_ROW_BYTES = 20 * 1024 * 1024
@@ -91,6 +96,8 @@ _HINTS = {
 _TOO_LARGE_STATUS = 413
 #: 서버가 요청을 받았다는 상태. 조각마다의 결과는 답에 있다.
 ANSWERED = 200
+#: 이 주소로는 받지 않는다는 상태.
+_NO_SUCH_PLACE = (404, 405)
 _NOT_ASCII = re.compile(r"[^\x00-\x7f]")
 _HUMP = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
 #: 표와 열의 이름이 될 수 있는 길이.
@@ -166,6 +173,7 @@ class PieceSender:
         self._connections = ConnectionStore() if connections is None else connections
         self._most = MAX_PIECES
         self._careful = True
+        self._described = False
 
     def send(self, timeout: float = TIMEOUT) -> Sent | None:
         """요청 하나에 담을 만큼 보낸다. 보낼 조각이 없으면 `None`이다.
@@ -183,6 +191,8 @@ class PieceSender:
         if len(body) > MAX_BODY_BYTES:
             return self._shrink(packed)
         out = Outbound(DATABASE, store=self._connections, audit=self._audit)
+        is_new = self._careful and self._store.is_unconfirmed(self._dataset)
+        notes = self._describe(out, token, timeout) if is_new else []
         headers = {
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/x-ndjson",
@@ -194,6 +204,11 @@ class PieceSender:
         reply = _read_reply(status, content, [each.piece for each in packed])
         self._store.settle(reply.answers)
         waiting = [answer for answer in reply.answers if answer.status == WAITING]
+        if waiting and not is_new:
+            # 확인한 뒤에 새 칸이 왔다. 늦게 알려도 화면에는 나온다. 여기에서 알리지 못하면 다음에
+            # 물어볼 때 알리므로, 보낸 결과를 버리지 않는다.
+            with suppress(CollectError):
+                notes = self._describe(out, token, timeout)
         self._careful = bool(waiting) or reply.trouble is not None
         if reply.trouble is not None:
             raise reply.trouble
@@ -203,8 +218,25 @@ class PieceSender:
             reply.left_out,
             waiting[0].message or "까닭을 알 수 없음" if waiting else "",
             [answer for answer in reply.answers if answer.status in PROBLEMS],
-            reply.notes,
+            [*notes, *reply.notes],
         )
+
+    def _describe(self, out: Outbound, token: str, timeout: float) -> list[str]:
+        """데이터셋의 이름과 뜻을 알린다. 서버가 받지 않아도 데이터는 보내므로, 까닭만 돌려준다.
+
+        받았다는 답을 들으면 다시 알리지 않는다. 받을 자리가 없는 서버이면 아무 말도 하지 않는다.
+        """
+        described = DESCRIPTIONS.get(self._dataset.name)
+        if described is None or self._described:
+            return []
+        body = json.dumps(_description(self._dataset, described), ensure_ascii=False)
+        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        status, content = out.post(DESCRIPTIONS_PATH, body.encode("utf-8"), timeout, headers)
+        reply = decode_json_object(content)
+        self._described = status == ANSWERED and reply is not None and reply.get("ok") is True
+        if self._described or status in _NO_SUCH_PLACE:
+            return []
+        return [f"{self._dataset.name}의 이름과 뜻은 받지 않았습니다. {_refusal(status, reply)}"]
 
     def send_all(self) -> Iterator[Sent]:
         """남은 조각이 없거나 확인을 기다려야 할 때까지 보내며, 요청마다 결과를 돌려준다."""
@@ -555,7 +587,7 @@ def _bundle(dataset: Dataset, packed: _Packed, anchor: Anchor | None) -> dict[st
         "format_version": FORMAT_VERSION,
         "notes": f"{connection.title}. {connection.terms}".strip()[:_NOTES_LENGTH],
         "source": {
-            "service": "rest",
+            "service": SERVICE,
             "service_version": __version__,
             "dataset": dataset.name,
             "run_id": piece.run_id,
@@ -585,6 +617,42 @@ def _bundle(dataset: Dataset, packed: _Packed, anchor: Anchor | None) -> dict[st
             }
         ],
     }
+
+
+def _description(dataset: Dataset, found: DatasetDescription) -> dict[str, object]:
+    """데이터셋 하나의 이름과 뜻을 알리는 글. 넣는 방법과 열쇠는 조각마다 알리므로 적지 않는다."""
+    names = dict(zip(found.columns, column_names(list(found.columns)), strict=True))
+    return {
+        "format_version": FORMAT_VERSION,
+        "service": SERVICE,
+        "datasets": [
+            {
+                "dataset": dataset.name,
+                "target": dataset.name,
+                "label": found.label,
+                "row_meaning": found.row_meaning,
+                "description": found.description,
+                "renewed": [names[name] for name in found.renewed],
+                "columns": [
+                    _described_column(names[name], column) for name, column in found.columns.items()
+                ],
+            }
+        ],
+    }
+
+
+def _described_column(name: str, column: ColumnDescription) -> dict[str, str]:
+    """열 하나의 이름과 뜻."""
+    found = {
+        "name": name,
+        "label": column.label,
+        "description": column.description,
+        "type": column.type,
+        "sensitivity": column.sensitivity,
+    }
+    if column.not_personal:
+        found |= {"replacement": "keep", "reason": column.not_personal}
+    return found
 
 
 def _read_reply(status: int, content: bytes, pieces: Sequence[SavedPiece]) -> _Reply:

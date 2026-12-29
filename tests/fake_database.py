@@ -20,6 +20,7 @@ from typing import Any
 
 TOKEN = "zq7xk2wv9mj4ht6rp3ny8gs5lu0ozqxw"
 PLACE = "/v1/batches/pieces"
+DESCRIPTIONS_PLACE = "/v1/batches/datasets"
 _NAME = re.compile(r"[a-z][a-z0-9_]{0,62}")
 _TIME = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(\+\d\d:\d\d|Z)")
 #: 칸마다 (꼭 있어야 하는 것, 있어도 되는 것). 그 밖의 칸이 있으면 받지 않는다.
@@ -39,6 +40,11 @@ _TABLE = (
         "columns",
     },
     {"quarantined", "superseded", "foreign_keys"},
+)
+_DESCRIBED = {"dataset", "target"}, {"label", "row_meaning", "description", "renewed", "columns"}
+_DESCRIBED_COLUMN = (
+    {"name"},
+    {"label", "description", "unit", "type", "sensitivity", "replacement", "reason"},
 )
 _COLUMN = {"target_column", "type"}, {"source_column", "nullable", "sensitivity", "pii_types"}
 
@@ -67,6 +73,10 @@ class FakeDatabase:
         self.failing: Answer | None = None
         #: 이 조각들의 답에 덧쓸 것. 들어 있으면 넣지 않는다.
         self.forced: dict[int, dict[str, Any]] = {}
+        #: 알려 온 이름과 뜻. 받은 차례대로, 그때까지 받은 조각의 요청 수와 함께 둔다.
+        self.described: list[tuple[int, dict[str, Any]]] = []
+        #: 이름과 뜻을 알려 오면 이 답을 돌려준다. 받을 자리가 없는 서버이면 404다.
+        self.refuses_descriptions: Answer | None = None
         #: 답에 붙일 알림.
         self.notes: list[dict[str, str]] = []
         self.port = 0
@@ -122,6 +132,35 @@ class FakeDatabase:
         answers = [{"index": n, **self._piece(*piece)} for n, piece in enumerate(pieces)]
         data = {"pieces": answers}
         return 200, {"request_id": "req_1", "ok": True, "data": data, "notes": self.notes}
+
+    def describe(self, headers: dict[str, str], body: bytes) -> Answer:
+        """데이터셋의 이름과 뜻을 알리는 요청에 (상태 코드, 답)을 돌려준다."""
+        found = self.failing or self.refuses_descriptions
+        if found is not None:
+            return found
+        if headers.get("authorization") != f"Bearer {TOKEN}":
+            return 401, _error("not_authenticated", "토큰이 맞지 않습니다.", "새로 발급하세요.")
+        self._check(headers.get("content-type") == "application/json", "Content-Type")
+        told = json.loads(body)
+        self._check(set(told) == {"format_version", "service", "datasets"}, "설명")
+        for one in told["datasets"]:
+            self._check_described(one)
+            self.described.append((len(self.batches), one))
+        return 200, {"ok": True, "data": {"described": len(told["datasets"])}, "notes": []}
+
+    def _check_described(self, one: dict[str, Any]) -> None:
+        columns = one.get("columns", [])
+        names = [column["name"] for column in columns]
+        self._check(_has(one, _DESCRIBED), "설명의 데이터")
+        self._check(all(_has(column, _DESCRIBED_COLUMN) for column in columns), "설명의 컬럼")
+        self._check(len(set(names)) == len(names), "설명의 컬럼 이름")
+        self._check(set(one.get("renewed", [])) <= set(names), "renewed")
+        for each in (one, *columns):
+            for name, most in (("label", 60), ("row_meaning", 60), ("description", 1000)):
+                self._check(len(each.get(name, "")) <= most, f"{name}의 길이")
+        for column in columns:
+            is_kept = column.get("replacement") == "keep"
+            self._check(is_kept == bool(column.get("reason")), "reason")
 
     def _check(self, right: bool, what: str) -> bool:
         if not right:
@@ -234,8 +273,10 @@ def running(database: FakeDatabase) -> Iterator[FakeDatabase]:
         def do_POST(self) -> None:
             body = self.rfile.read(int(self.headers["Content-Length"]))
             headers = {name.lower(): value for name, value in self.headers.items()}
-            status, reply = database.answer(headers, body) if self.path == PLACE else (404, None)
-            if status == 200 and database.lost_replies:
+            places = {PLACE: database.answer, DESCRIPTIONS_PLACE: database.describe}
+            answer = places.get(self.path)
+            status, reply = (404, None) if answer is None else answer(headers, body)
+            if self.path == PLACE and status == 200 and database.lost_replies:
                 database.lost_replies -= 1
                 return
             content = b"" if reply is None else json.dumps(reply, ensure_ascii=False).encode()
