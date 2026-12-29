@@ -22,7 +22,7 @@ INT_DIGIT_LIMIT = 4300
 
 
 def openfiscal_request(key: str, transport: Transport | None, year: str = "2026") -> object:
-    """열린재정에 요청을 한 번 보내 응답을 읽는다. 데이터를 모으는 코드가 아직 없어 직접 보낸다."""
+    """열린재정에 요청을 한 번 보내 응답을 읽는다. 클라이언트를 거치지 않고 직접 보낸다."""
     send = urllib_transport if transport is None else transport
     pairs = {openfiscal.KEY_PARAM: key, "Type": "json", "pIndex": 1, "pSize": 100, "FSCL_YY": year}
     url = f"{openfiscal.BASE_URL}/ExpenditureBudgetInit5?{urllib.parse.urlencode(pairs)}"
