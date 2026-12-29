@@ -91,6 +91,7 @@ def test_the_catalog_covers_every_preset() -> None:
         "kosis": 3,
         "krx": len(krx.APIS),
         "law": 6,
+        "openfiscal": 6,
         "opendart": 98,
         "sec": 4,
         "sec_www": 1,

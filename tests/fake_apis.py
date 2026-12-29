@@ -70,7 +70,16 @@ def _sent_key(request: urllib.request.Request, path: str, query: Query) -> str:
         return str(request.get_header("User-agent")).split(" ")[1]
     if request.host == "ecos.bok.or.kr":
         return urllib.parse.unquote(path.split("/")[3])
-    names = ("serviceKey", "auth", "api_key", "apiKey", "OC", "crtfc_key", "Subscription-Key")
+    names = (
+        "serviceKey",
+        "auth",
+        "api_key",
+        "apiKey",
+        "OC",
+        "crtfc_key",
+        "Subscription-Key",
+        "Key",
+    )
     return next((query[name] for name in names if name in query), "")
 
 
@@ -128,6 +137,13 @@ def _ecos(path: str, _query: Query, note: str) -> bytes:
     }
     row = {**rows[service], "NOTE": note}
     return _json({service: {"list_total_count": 1, "row": [row]}})
+
+
+def _openfiscal(path: str, query: Query, note: str) -> bytes:
+    name = path.split("/")[-1]
+    sent = {k: v for k, v in query.items() if k not in ("Key", "Type", "pIndex", "pSize")}
+    head = [{"list_total_count": 1}, {"RESULT": {"CODE": "INFO-000", "MESSAGE": "정상"}}]
+    return _json({name: [{"head": head}, {"row": [{**sent, "NOTE": note}]}]})
 
 
 def _zip(name: str, content: bytes) -> bytes:
@@ -392,6 +408,7 @@ _ROWS: dict[str, Callable[[str, Query, str], bytes]] = {
     "data-dbg.krx.co.kr": _krx,
     "www.law.go.kr": _law,
     "opendart.fss.or.kr": _opendart,
+    "openapi.openfiscaldata.go.kr": _openfiscal,
     "data.sec.gov": _sec,
     "www.sec.gov": _sec_www,
     "openapi.twse.com.tw": _twse,
@@ -409,6 +426,9 @@ _ERRORS: dict[str, Callable[[str, Query, str], bytes]] = {
     "data-dbg.krx.co.kr": lambda _p, _q, note: _json({"respCode": "401", "respMsg": note}),
     "www.law.go.kr": lambda _p, _q, note: _json({"result": note, "msg": note}),
     "opendart.fss.or.kr": lambda _p, _q, note: _json({"status": "010", "message": note}),
+    "openapi.openfiscaldata.go.kr": lambda _p, _q, note: _json(
+        {"RESULT": {"CODE": "ERROR-300", "MESSAGE": note}}
+    ),
     "data.sec.gov": lambda _p, _q, note: f"<html>{escape(note)}</html>".encode(),
     "www.sec.gov": lambda _p, _q, note: f"<html>{escape(note)}</html>".encode(),
     "openapi.twse.com.tw": lambda _p, _q, note: f"<html>{escape(note)}</html>".encode(),

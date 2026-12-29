@@ -45,7 +45,7 @@ KEYS = {name: SYMBOL_KEY for name, found in CONNECTIONS.items() if found.key_env
 KEYS |= {"fred": PLAIN_KEY, "krx": PLAIN_KEY, "law": SHORT_KEY}
 KEYS |= {"sec": CONTACT, "sec_www": CONTACT}
 #: 키는 넣을 수 있지만 모을 데이터셋이 없는 연결.
-WITHOUT_DATASETS = {"db", "openfiscal"}
+WITHOUT_DATASETS = {"db"}
 #: 키를 써서 데이터를 모으는 연결.
 COLLECTED = [name for name in KEYS if name not in WITHOUT_DATASETS]
 PIECE = 5
