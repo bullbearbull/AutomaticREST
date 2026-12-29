@@ -23,6 +23,7 @@ from automaticrest.collect.presets import (
     law_text,
     opendart,
     opendart_nested,
+    openfiscal,
     sec,
     twse,
     worldbank,
@@ -1320,6 +1321,124 @@ _OPENDART = (
 )
 
 
+# 열린재정
+
+
+def _openfiscal_revenue_structure(acnt_yr: str) -> list[Piece]:
+    added = {"ACNT_YR": acnt_yr}
+
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = openfiscal.OpenFiscalClient(key, transport=send, limiter=limiter)
+        rows = client.rows(openfiscal.REVENUE_STRUCTURE, ACNT_YR=acnt_yr)
+        return _with(added, rows)
+
+    return [Piece({"acnt_yr": acnt_yr}, fetch)]
+
+
+def _openfiscal_national_tax_revenue(acnt_yr: str) -> list[Piece]:
+    added = {"ACNT_YR": acnt_yr}
+
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = openfiscal.OpenFiscalClient(key, transport=send, limiter=limiter)
+        rows = client.rows(openfiscal.NATIONAL_TAX_REVENUE, ACNT_YR=acnt_yr)
+        return _with(added, rows)
+
+    return [Piece({"acnt_yr": acnt_yr}, fetch)]
+
+
+def _openfiscal_budget_by_program(fscl_yy: str) -> list[Piece]:
+    added = {"FSCL_YY": fscl_yy}
+
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = openfiscal.OpenFiscalClient(key, transport=send, limiter=limiter)
+        rows = client.rows(openfiscal.BUDGET_BY_PROGRAM, FSCL_YY=fscl_yy)
+        return _with(added, rows)
+
+    return [Piece({"fscl_yy": fscl_yy}, fetch)]
+
+
+def _openfiscal_spending_of_programs(fscl_yy: str, offc_cd: str) -> list[Piece]:
+    added = {"FSCL_YY": fscl_yy, "OFFC_CD": offc_cd}
+
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = openfiscal.OpenFiscalClient(key, transport=send, limiter=limiter)
+        rows = client.rows(openfiscal.SPENDING_OF_PROGRAMS, FSCL_YY=fscl_yy, OFFC_CD=offc_cd)
+        return _with(added, rows)
+
+    return [Piece({"fscl_yy": fscl_yy, "offc_cd": offc_cd}, fetch)]
+
+
+def _openfiscal_year(api_name: str, oj_yy: str) -> list[Piece]:
+    # 요청한 해를 덧씌우지 않는다. 서비스가 조건을 무시해도 행의 해는 응답의 것이 남는다.
+    def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+        client = openfiscal.OpenFiscalClient(key, transport=send, limiter=limiter)
+        return client.rows(api_name, OJ_YY=oj_yy)
+
+    return [Piece({"oj_yy": oj_yy}, fetch)]
+
+
+def _openfiscal_national_debt(oj_yy: str) -> list[Piece]:
+    return _openfiscal_year(openfiscal.NATIONAL_DEBT, oj_yy)
+
+
+def _openfiscal_state_property(oj_yy: str) -> list[Piece]:
+    return _openfiscal_year(openfiscal.STATE_PROPERTY, oj_yy)
+
+
+_OPENFISCAL = (
+    Collection(
+        Dataset("openfiscal_revenue_structure", openfiscal.SERVICE, ("ACNT_YR",), unique=False),
+        "재정수입구조(본예산 총수입 기준)",
+        (Condition("acnt_yr", "회계연도", "2024", required=True, pattern=_YEAR),),
+        _openfiscal_revenue_structure,
+    ),
+    Collection(
+        Dataset("openfiscal_national_tax_revenue", openfiscal.SERVICE, ("ACNT_YR",), unique=False),
+        "국세수입추이",
+        (Condition("acnt_yr", "회계연도", "2024", required=True, pattern=_YEAR),),
+        _openfiscal_national_tax_revenue,
+    ),
+    Collection(
+        Dataset("openfiscal_budget_by_program", openfiscal.SERVICE, ("FSCL_YY",), unique=False),
+        "세부사업 예산편성현황(총액)",
+        (Condition("fscl_yy", "회계연도", "2026", required=True, pattern=_YEAR),),
+        _openfiscal_budget_by_program,
+    ),
+    Collection(
+        Dataset(
+            "openfiscal_spending_of_programs",
+            openfiscal.SERVICE,
+            ("FSCL_YY", "OFFC_CD"),
+            unique=False,
+        ),
+        "월별 지출집행상황",
+        (
+            Condition("fscl_yy", "회계연도", "2024", required=True, pattern=_YEAR),
+            Condition(
+                "offc_cd",
+                "소관코드(숫자 3자리, 예: 기획재정부 069)",
+                "069",
+                required=True,
+                pattern=r"\d{3}",
+            ),
+        ),
+        _openfiscal_spending_of_programs,
+    ),
+    Collection(
+        Dataset("openfiscal_national_debt", openfiscal.SERVICE, ("OJ_YY",), unique=False),
+        "국가채무",
+        (Condition("oj_yy", "기준년도", "2024", required=True, pattern=_YEAR),),
+        _openfiscal_national_debt,
+    ),
+    Collection(
+        Dataset("openfiscal_state_property", openfiscal.SERVICE, ("OJ_YY",), unique=False),
+        "국유재산현황",
+        (Condition("oj_yy", "기준년도", "2024", required=True, pattern=_YEAR),),
+        _openfiscal_state_property,
+    ),
+)
+
+
 # 미국 SEC
 
 
@@ -1616,6 +1735,7 @@ CATALOG: Mapping[str, Collection] = {
         _KRX,
         _LAW,
         _OPENDART,
+        _OPENFISCAL,
         _SEC,
         _TWSE,
         _WORLDBANK,
