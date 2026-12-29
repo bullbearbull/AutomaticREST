@@ -29,7 +29,7 @@ from automaticrest.datasets import Dataset, Piece, Plan
 from automaticrest.keys import KeyStore
 from automaticrest.load import DataStore
 from automaticrest.outbound import ConnectionDisabledError
-from automaticrest.sending import PieceSender, Sent, column_names
+from automaticrest.sending import PieceSender, Sent, StandingSending, column_names
 from tests.fake_database import TOKEN, FakeDatabase, running
 
 DISCLOSURE = Dataset("opendart_disclosure", "opendart", key=("rcept_no", "corp_code"))
@@ -203,6 +203,24 @@ def test_a_failure_is_tried_again_later_each_time(
     assert len(database.batches) == 2
 
 
+def test_a_waiting_dataset_is_asked_less_often(
+    database: FakeDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = 1000.0
+    monkeypatch.setattr("time.monotonic", lambda: now)
+    database.confirms_at_once = False
+    live = sending.LiveSending(PieceSender(DISCLOSURE), DISCLOSURE, store=DataStore())
+    _save([_row(1)])
+    asked = []
+    for second in range(1100):
+        now = 1000.0 + second
+        before = len(database.batches)
+        live.piece_saved()
+        if len(database.batches) > before:
+            asked.append(second)
+    assert asked == [0, 30, 90, 210, 450, 750, 1050]
+
+
 def test_a_missing_token_does_not_stop_collecting(database: FakeDatabase) -> None:
     KeyStore().remove("db")
     told = _collect(_plan([_row(1)]))
@@ -358,6 +376,188 @@ def test_a_new_table_waits_until_a_person_confirms(database: FakeDatabase) -> No
     database.confirm()
     _send()
     assert len(database.rows(DISCLOSURE.name)) == 4
+
+
+# 켜 두기
+
+
+class _Standing:
+    """켜 둔 보내기를, 실제로 기다리지 않고 시각만 옮겨 가며 돌린다."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.now = 1000.0
+        self.told: list[Sent | CollectError] = []
+        monkeypatch.setattr("time.monotonic", lambda: self.now)
+        datasets = {each.name: each for each in (DISCLOSURE, TRADES, *_OTHERS)}
+        self._sending = StandingSending(datasets, on_send=self.told.append)
+
+    def run(self, seconds: float) -> None:
+        """이만큼 지날 때까지 돌린다."""
+        until = self.now + seconds
+        while self.now < until:
+            self.now += self._sending.step()
+
+
+_OTHERS = [Dataset(f"other_{number}", "opendart", key=("rcept_no",)) for number in range(9)]
+
+
+@pytest.fixture
+def standing(database: FakeDatabase, monkeypatch: pytest.MonkeyPatch) -> _Standing:
+    return _Standing(monkeypatch)
+
+
+def test_a_confirmed_dataset_goes_on_by_itself(database: FakeDatabase, standing: _Standing) -> None:
+    database.confirms_at_once = False
+    for minute in range(250):
+        _save([_row(minute)], minute)
+    standing.run(3600)
+    # 확인을 기다리는 동안에는 맨 앞의 조각 하나로만, 점점 뜸하게 물어본다.
+    assert {tuple(batch) for batch in database.batches} == {(("run_0", 1),)}
+    assert len(database.batches) == 15
+    assert [sent.waiting for sent in standing.told if isinstance(sent, Sent)] == [
+        "처음 보낸 자료라 표의 모양을 정해야 합니다"
+    ]
+    database.confirm()
+    standing.run(330)
+    assert [len(batch) for batch in database.batches[15:]] == [1, 100, 100, 49]
+    _assert_same(database)
+    # 다 보냈으면 더 묻지 않고, 새로 모은 조각은 곧 보낸다.
+    standing.run(3600)
+    assert len(database.batches) == 19
+    _save([_row(1, "기재정정")], 300)
+    standing.run(60)
+    assert len(database.batches) == 20
+    _assert_same(database)
+
+
+def test_a_new_column_waits_and_goes_on_by_itself(
+    database: FakeDatabase, standing: _Standing
+) -> None:
+    _save([_row(1)])
+    standing.run(60)
+    database.confirms_at_once = False
+    _save([_row(2, new_column="값")], 1)
+    standing.run(600)
+    assert len(database.rows(DISCLOSURE.name)) == 1
+    database.confirm()
+    standing.run(330)
+    _assert_same(database)
+
+
+def test_many_waiting_datasets_are_asked_apart(database: FakeDatabase, standing: _Standing) -> None:
+    database.confirms_at_once = False
+    for number, dataset in enumerate(_OTHERS):
+        _save([_row(number)], number, dataset)
+    standing.run(7200)
+    asked = [batch[0][0] for batch in database.batches]
+    # 모두 고르게 묻고, 하루로 치면 3,000번을 넘지 않는다.
+    assert len(asked) * 12 < 3000
+    counts = [asked.count(run_id) for run_id in set(asked)]
+    assert len(counts) == len(_OTHERS)
+    assert max(counts) - min(counts) <= 2
+    # 하나를 확인하면 나머지에도 곧 다시 물어본다.
+    database.confirm()
+    standing.run(300 + 30 * len(_OTHERS))
+    assert DataStore().sending_counts() == {each.name: {"loaded": 1} for each in _OTHERS}
+
+
+def test_the_others_go_while_one_waits_or_is_refused(
+    database: FakeDatabase, standing: _Standing
+) -> None:
+    for minute in range(3):
+        _save([_row(minute)], minute, _OTHERS[minute])
+    store = DataStore()
+    store.start_run(TRADES, "run_trades", {}, 9)
+    store.load_piece(TRADES, "run_trades", 9, {}, [_trade("1")], collected_at=START)
+    error = {"code": "out_of_scope", "message": "토큰에 없는 표입니다."}
+    database.forced = {9: {"error": error}}
+    standing.run(3600)
+    counts = store.sending_counts()
+    assert counts.pop(TRADES.name) == {"pending": 1}
+    assert set(map(str, counts.values())) == {"{'loaded': 1}"}
+    # 같은 까닭은 한 번만 알리고, 점점 뜸하게 다시 해 본다.
+    assert sum(isinstance(each, ApiError) for each in standing.told) == 1
+    assert sum(("run_trades", 9) in batch for batch in database.batches) == 9
+    database.forced = {}
+    standing.run(630)
+    _assert_same(database, TRADES)
+
+
+def test_standing_goes_on_after_the_database_was_off(
+    database: FakeDatabase, standing: _Standing
+) -> None:
+    _save([_row(1)])
+    database.failing = (503, None)
+    standing.run(3600)
+    assert len(database.headers) == 9
+    assert [type(each) for each in standing.told] == [ApiError]
+    database.failing = None
+    standing.run(630)
+    _assert_same(database)
+    # 다시 꺼지면 다시 알린다.
+    database.failing = (503, None)
+    _save([_row(2)], 1)
+    standing.run(60)
+    assert [type(each) for each in standing.told] == [ApiError, Sent, ApiError]
+
+
+def test_standing_waits_while_the_connection_is_off(
+    database: FakeDatabase, standing: _Standing
+) -> None:
+    _save([_row(1)])
+    ConnectionStore().disable("db")
+    standing.run(600)
+    assert (database.headers, standing.told) == ([], [])
+    ConnectionStore().enable("db")
+    standing.run(60)
+    _assert_same(database)
+
+
+def test_standing_leaves_a_dataset_another_place_is_sending(
+    database: FakeDatabase, standing: _Standing
+) -> None:
+    _save([_row(1)])
+    with DataStore().sending(DISCLOSURE, 0.0):
+        standing.run(120)
+    assert database.batches == []
+    standing.run(60)
+    _assert_same(database)
+
+
+def test_the_watch_command_sends_until_it_is_stopped(
+    database: FakeDatabase, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    database.confirms_at_once = False
+    database.notes = [{"message": "토큰의 기한이 3일 남았습니다."}]
+    _save([_row(1)])
+    ConnectionStore().disable("db")
+    rests: list[float] = []
+
+    def rest(seconds: float) -> None:
+        rests.append(seconds)
+        if len(rests) == 1:
+            ConnectionStore().enable("db")
+        elif len(rests) == 2:
+            database.confirm()
+            monkeypatch.setattr(sending, "ASK_APART", 0.0)
+        elif len(rests) == 6:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(sending, "FIRST_ASK", 0.0)
+    monkeypatch.setattr(sending, "ASK_APART", 0.0)
+    monkeypatch.setattr("automaticrest.cli.time.sleep", rest)
+    assert main(["db", "watch"]) == 130
+    _assert_same(database)
+    output = capsys.readouterr()
+    assert output.out == ""
+    lines = [line[20:] for line in output.err.splitlines()]
+    assert lines[:2] == [
+        "보내기를 켰습니다. Ctrl+C를 누르면 멈춥니다.",
+        "연결이 꺼져 있습니다. automaticrest connection enable db로 켜면 보냅니다.",
+    ]
+    assert lines[2].endswith("데이터베이스 화면에서 확인하면 저절로 이어서 보냅니다.")
+    assert "데이터베이스로 보냄: opendart_disclosure 조각 1개" in lines
+    assert sum("기한이 3일" in line for line in lines) == 1
 
 
 @pytest.mark.parametrize("state", ["rolled_back", "refused"])

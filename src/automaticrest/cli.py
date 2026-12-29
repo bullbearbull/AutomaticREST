@@ -6,10 +6,11 @@ import argparse
 import getpass
 import json
 import sys
+import time
 import traceback
 import warnings
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import datetime
 from functools import cache
 from pathlib import Path
@@ -63,6 +64,7 @@ from automaticrest.sending import (
     TOO_LARGE,
     PieceSender,
     Sent,
+    StandingSending,
 )
 
 EXIT_OK = 0
@@ -95,6 +97,11 @@ _AUDIT_LABELS = {
 
 #: 서버가 넣지 않은 조각의 까닭을 화면에 보여 주는 말.
 _PROBLEM_LABELS = {CONFLICT: "번호가 같은데 내용이 다름", TOO_LARGE: "너무 큼"}
+#: 서버에서 확인을 기다리는 데이터셋이 있을 때 할 일.
+_SEND_LATER = (
+    "데이터베이스 화면에서 확인한 뒤 automaticrest db send로 보내세요. automaticrest db watch를 "
+    "켜 두면 저절로 이어서 갑니다."
+)
 
 _Command = Callable[[argparse.Namespace, Output, AuditLog], int]
 
@@ -266,6 +273,7 @@ def _parser() -> Parser:
     send.add_argument(
         "--from-start", action="store_true", help="이미 보낸 조각도 처음부터 다시 보낸다"
     )
+    _leaf(actions, "watch", "켜 둔 동안 새로 모은 조각과 확인된 데이터를 저절로 보낸다", _db_watch)
 
     actions = _group(commands, "audit", "감사 로그를 보고 검사한다")
     _add_limit(_leaf(actions, "show", "마지막 기록을 본다", _audit_show), 20, "볼 기록의 수")
@@ -996,8 +1004,44 @@ def _db_send(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     return EXIT_OK
 
 
-def _sent_lines(sent: Sent) -> list[str]:
-    """요청 하나의 결과를 사람이 읽는 말로 적는다."""
+def _db_watch(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """멈출 때까지 저장소를 보며 남은 조각을 보낸다. 줄마다 앞에 이 PC의 시각을 적는다."""
+    connections = ConnectionStore(audit=audit)
+    told: set[str] = set()
+
+    def tell(line: str) -> None:
+        out.note(f"{datetime.now():%Y-%m-%d %H:%M:%S} {line}")
+
+    def report(found: Sent | CollectError) -> None:
+        if isinstance(found, Sent):
+            # 서버의 알림은 답마다 붙어 오므로 한 번만 적는다.
+            news = [note for note in found.notes if note not in told]
+            told.update(news)
+            after = "데이터베이스 화면에서 확인하면 저절로 이어서 보냅니다."
+            lines = _sent_lines(replace(found, notes=news), after)
+        else:
+            lines = [
+                masked(f"보내지 못했습니다. 나중에 다시 보냅니다. 까닭: {_one_line(str(found))}")
+            ]
+        for line in lines:
+            tell(line)
+
+    sending = StandingSending(
+        {name: collection.dataset for name, collection in CATALOG.items()},
+        keys=KeyStore(audit=audit),
+        audit=audit,
+        connections=connections,
+        on_send=report,
+    )
+    tell("보내기를 켰습니다. Ctrl+C를 누르면 멈춥니다.")
+    if not connections.is_enabled(DATABASE):
+        tell(f"연결이 꺼져 있습니다. automaticrest connection enable {DATABASE}로 켜면 보냅니다.")
+    while True:
+        time.sleep(sending.step())
+
+
+def _sent_lines(sent: Sent, after_waiting: str = _SEND_LATER) -> list[str]:
+    """요청 하나의 결과를 사람이 읽는 말로 적는다. `after_waiting`은 확인을 기다릴 때 할 일이다."""
     lines = []
     if sent.done:
         lines.append(f"데이터베이스로 보냄: {sent.dataset} 조각 {sent.done:,}개")
@@ -1006,8 +1050,7 @@ def _sent_lines(sent: Sent) -> list[str]:
     if sent.waiting:
         lines.append(
             f"데이터베이스에서 확인을 기다림: {sent.dataset}, {_one_line(sent.waiting)}. "
-            "데이터베이스 화면에서 확인한 뒤 automaticrest db send로 보내세요. 다음에 모을 때도 "
-            "이어서 갑니다."
+            f"{after_waiting}"
         )
     lines += [
         f"보내지 못한 조각: {sent.dataset} {answer.run_id} 조각 {answer.piece_no}, "
