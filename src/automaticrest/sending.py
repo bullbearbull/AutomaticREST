@@ -27,7 +27,7 @@ from automaticrest.collect.client import (
 from automaticrest.connections import DATABASE, ConnectionStore, get_connection
 from automaticrest.datasets import Dataset
 from automaticrest.keys import KeyStore
-from automaticrest.load import EMPTY, WAITING, Answer, DataStore, SavedPiece
+from automaticrest.load import EMPTY, PENDING, WAITING, Answer, DataStore, SavedPiece
 from automaticrest.outbound import Outbound
 
 #: 묶음의 모양을 정한 형식의 번호.
@@ -48,6 +48,14 @@ SEND_EVERY = 10.0
 #: 보내지 못했을 때 다시 해 보기 전에 쉬는 시간(초). 거듭 실패하면 두 배씩, 끝의 값까지 늘린다.
 FIRST_PAUSE = 60.0
 LONGEST_PAUSE = 600.0
+#: 사람의 확인을 기다리는 데이터셋에 다시 물어보기 전에 쉬는 시간(초). 물을 때마다 두 배씩, 끝의
+#: 값까지 늘린다.
+FIRST_ASK = 30.0
+LONGEST_ASK = 300.0
+#: 켜 두었을 때 데이터셋이 많아도 이만큼은 띄어서 물어본다(초). 하루에 2,880번을 넘지 않는다.
+ASK_APART = 30.0
+#: 켜 두었을 때 보낼 것이 없으면 이만큼 지난 뒤에 저장소를 다시 본다(초).
+LOOK_EVERY = 30.0
 
 #: 끝난 조각의 답 — 넣음, 사람이 되돌림, 사람이 받지 않기로 함. 보낼 것이 없던 조각도 끝난 것으로
 #: 본다.
@@ -271,7 +279,8 @@ class LiveSending:
         self._connections = ConnectionStore() if connections is None else connections
         self._on_send = on_send
         self._next = 0.0
-        self._pause = FIRST_PAUSE
+        self._pause = _Pause(FIRST_PAUSE, LONGEST_PAUSE)
+        self._ask = _Pause(FIRST_ASK, LONGEST_ASK)
 
     def piece_saved(self) -> None:
         """조각을 하나 저장했을 때 부른다. 보낸 지 얼마 되지 않았으면 다음에 모아서 보낸다."""
@@ -292,13 +301,13 @@ class LiveSending:
                     return
                 waiting = self._send_all() if finishing else self._send_once()
         except (CollectError, OSError) as exc:
-            error = exc if isinstance(exc, CollectError) else CollectError(type(exc).__name__)
-            self._report(error)
-            self._next = time.monotonic() + self._pause
-            self._pause = min(self._pause * 2, LONGEST_PAUSE)
+            self._report(_as_collect_error(exc))
+            self._next = time.monotonic() + self._pause.longer()
         else:
-            self._next = time.monotonic() + (LONGEST_PAUSE if waiting else SEND_EVERY)
-            self._pause = FIRST_PAUSE
+            self._pause.reset()
+            if not waiting:
+                self._ask.reset()
+            self._next = time.monotonic() + (self._ask.longer() if waiting else SEND_EVERY)
 
     def _send_all(self) -> bool:
         """남은 조각을 모두 보낸다. 서버에서 확인을 기다려야 하면 참이다."""
@@ -319,6 +328,175 @@ class LiveSending:
         """보낸 결과나 보내지 못한 까닭을 알린다."""
         if self._on_send is not None:
             self._on_send(found)
+
+
+class StandingSending:
+    """켜 둔 동안 저장소를 보며 남은 조각을 보낸다. 새로 모은 것도, 앞에서 보내지 못한 것도 간다.
+
+    사람의 확인을 기다리는 데이터셋은 맨 앞의 조각 하나로 가끔 다시 물어보고, 확인되면 나머지를
+    이어서 보낸다. 보낼 것이 없으면 요청도 보내지 않는다.
+    """
+
+    def __init__(
+        self,
+        datasets: Mapping[str, Dataset],
+        *,
+        store: DataStore | None = None,
+        keys: KeyStore | None = None,
+        audit: AuditLog | None = None,
+        connections: ConnectionStore | None = None,
+        on_send: Callable[[Sent | CollectError], None] | None = None,
+    ) -> None:
+        """보낼 데이터셋을 이름마다 받는다.
+
+        `on_send`는 보낸 결과나 보내지 못한 까닭을 받는다. 다시 물어본 답이나 까닭이 앞과 같으면
+        되풀이해 부르지 않는다.
+        """
+        self._datasets = datasets
+        self._store = DataStore() if store is None else store
+        self._keys = KeyStore() if keys is None else keys
+        self._audit = AuditLog() if audit is None else audit
+        self._connections = ConnectionStore() if connections is None else connections
+        self._on_send = on_send
+        self._turns: dict[str, _Turn] = {}
+        self._told: dict[str, str] = {}
+        self._next_ask = 0.0
+        self._pause = _Pause(FIRST_PAUSE, LONGEST_PAUSE)
+
+    def step(self) -> float:
+        """보낼 때가 된 데이터셋마다 요청을 하나씩 보내고, 다음에 부를 때까지 쉴 시간(초)을 준다.
+
+        서버에 연결하지 못했거나 토큰이 맞지 않으면 모두 함께 쉰다. 쉬는 시간은 거듭 실패할 때마다
+        늘어난다.
+        """
+        try:
+            if not self._connections.is_enabled(DATABASE):
+                return LOOK_EVERY
+            sent_more = self._round()
+        except (CollectError, OSError) as exc:
+            self._report("", _as_collect_error(exc))
+            return self._pause.longer()
+        self._pause.reset()
+        self._told.pop("", None)
+        return 0.0 if sent_more else LOOK_EVERY
+
+    def _round(self) -> bool:
+        """데이터셋을 차례가 오래된 것부터 한 번씩 돌며 보낸다. 곧바로 더 보낼 수 있으면 참이다.
+
+        확인을 기다리는 데이터셋은 그 가운데 차례가 가장 오래된 하나에만 물어본다.
+        """
+        ready: list[_Turn] = []
+        waiting: list[_Turn] = []
+        for name, counts in self._store.sending_counts().items():
+            if name in self._datasets and counts.keys() & {PENDING, WAITING}:
+                (waiting if WAITING in counts else ready).append(self._turn(name))
+        sent_more = False
+        for turn in sorted(ready, key=lambda each: each.next):
+            if time.monotonic() >= turn.next:
+                sent_more |= self._send(turn)
+        if waiting and time.monotonic() >= self._next_ask:
+            turn = min(waiting, key=lambda each: each.next)
+            if time.monotonic() >= turn.next and self._send(turn):
+                # 사람이 지금 화면에서 확인하고 있으므로, 기다리던 나머지에도 곧 다시 물어본다.
+                for each in waiting:
+                    each.ask.reset()
+                    each.next = min(each.next, time.monotonic())
+                sent_more = True
+        return sent_more
+
+    def _turn(self, name: str) -> _Turn:
+        """데이터셋의 차례. 처음 보는 데이터셋이면 바로 보낼 수 있다."""
+        if name not in self._turns:
+            sender = PieceSender(
+                self._datasets[name],
+                store=self._store,
+                keys=self._keys,
+                audit=self._audit,
+                connections=self._connections,
+            )
+            self._turns[name] = _Turn(self._datasets[name], sender)
+        return self._turns[name]
+
+    def _send(self, turn: _Turn) -> bool:
+        """요청 하나를 보내고 다음 차례를 정한다. 바로 이어서 보내도 되면 참이다.
+
+        서버가 요청은 받았지만 이 데이터셋의 조각을 받지 않았으면, 이 데이터셋만 쉰다. 다른 곳에서
+        보내고 있으면 그쪽에 맡긴다.
+        """
+        name = turn.dataset.name
+        turn.next = time.monotonic()
+        try:
+            with self._store.sending(turn.dataset, 0.0) as mine:
+                if not mine:
+                    turn.next = time.monotonic() + LOOK_EVERY
+                    return False
+                sent = turn.sender.send()
+        except ApiError as exc:
+            if exc.status != ANSWERED:
+                raise
+            self._report(name, exc)
+            turn.next = time.monotonic() + turn.pause.longer()
+            return False
+        turn.pause.reset()
+        if sent is None:
+            return False
+        self._report(name, sent)
+        if sent.waiting:
+            self._next_ask = time.monotonic() + ASK_APART
+            turn.next = time.monotonic() + turn.ask.longer()
+            return False
+        turn.ask.reset()
+        return True
+
+    def _report(self, name: str, found: Sent | CollectError) -> None:
+        """보낸 결과나 까닭을 알린다. 보낸 것 없이 앞과 같은 까닭이면 알리지 않는다."""
+        if isinstance(found, Sent):
+            reason = found.waiting
+            is_news = bool(found.done or found.left_out or found.problems)
+        else:
+            reason = str(found)
+            is_news = False
+        if not is_news and reason == self._told.get(name, ""):
+            return
+        self._told[name] = reason
+        if self._on_send is not None:
+            self._on_send(found)
+
+
+class _Pause:
+    """쉬는 시간(초). 거듭 쉴 때마다 두 배씩, 끝의 값까지 늘어난다."""
+
+    def __init__(self, first: float, longest: float) -> None:
+        """처음과 끝의 값을 정한다."""
+        self._first = self._now = first
+        self._longest = longest
+
+    def longer(self) -> float:
+        """이번에 쉴 시간. 다음에는 더 길어진다."""
+        found = self._now
+        self._now = min(found * 2, self._longest)
+        return found
+
+    def reset(self) -> None:
+        """처음 값부터 다시 쉰다."""
+        self._now = self._first
+
+
+class _Turn:
+    """켜 둔 보내기에서 데이터셋 하나의 차례 — 보내는 쪽과, 다시 보낼 시각과, 쉬는 시간."""
+
+    def __init__(self, dataset: Dataset, sender: PieceSender) -> None:
+        """바로 보낼 수 있는 차례를 만든다."""
+        self.dataset = dataset
+        self.sender = sender
+        self.next = 0.0
+        self.pause = _Pause(FIRST_PAUSE, LONGEST_PAUSE)
+        self.ask = _Pause(FIRST_ASK, LONGEST_ASK)
+
+
+def _as_collect_error(exc: CollectError | OSError) -> CollectError:
+    """알릴 오류. 시스템의 오류는 글에 경로가 있을 수 있어 종류만 적는다."""
+    return exc if isinstance(exc, CollectError) else CollectError(type(exc).__name__)
 
 
 def column_names(columns: Sequence[str]) -> list[str]:
