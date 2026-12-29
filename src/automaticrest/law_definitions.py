@@ -10,7 +10,7 @@ _QUOTE = r"[“\"]([^”\"]{1,60})[”\"]"
 #: “비고”란은처럼 서식의 칸을 가리키는 `란`은 정의가 아니다.
 _TERM_IRAN = re.compile(_QUOTE + r"\s*(?:이란|란(?!으로|[은는을를에의이가]))")
 _QUOTED = r"[“\"][^”\"]{1,60}[”\"]"
-_NAMES = _QUOTED + r"(?:\s*(?:,|또는|이나|및|와|과)\s*" + _QUOTED + r")*"
+_NAMES = _QUOTED + r"(?:\s*(?:,|·|ㆍ|또는|이나|및|와|과)\s*" + _QUOTED + r")*"
 _IRA = re.compile(
     r"이하\s*(?P<scope>[^()“\"]*?에서\s*)?(?:각각\s*)?"
     r"(?P<names>" + _NAMES + r")\s*(?:이라|라)\s*(?P<end>한다|하고|하며)"
@@ -449,8 +449,10 @@ def _heading_ranges(
                 if match.group(3):
                     name += f"의{match.group(3)}"
                 headings.append((index, name, match.group(2)))
-        elif kind == "조":
-            articles.append((index, _article_place(_place(row, ctx))))
+        elif kind in _REF_LEVELS:
+            article = _article_place(_place(row, ctx))
+            if article:
+                articles.append((index, article))
     level = {"편": 0, "장": 1, "절": 2, "관": 3}
     ranges: dict[str, tuple[str, str]] = {}
     for pos, (index, name, kind) in enumerate(headings):
@@ -557,13 +559,13 @@ def _iran(
         terms = [term]
         head = before.rstrip()
         while True:
-            head = re.sub(r"(?:또는|이나|및|와|과|,)\s*$", "", head).rstrip()
+            head = re.sub(r"(?:또는|이나|및|와|과|,|·|ㆍ)\s*$", "", head).rstrip()
             joined = re.search(_QUOTE + r"\s*$", head)
             if not joined:
                 break
             terms.insert(0, joined.group(1).strip())
             head = head[: joined.start()].rstrip()
-            if not re.search(r"(?:또는|이나|및|와|과|,)\s*$", head):
+            if not re.search(r"(?:또는|이나|및|와|과|,|·|ㆍ)\s*$", head):
                 break
         if not scope and not ref_place:
             scope = _explicit_scope(head[-30:])

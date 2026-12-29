@@ -11,8 +11,8 @@ _BLOCK = r"br|p|div|li|tr|table|tbody|thead|tfoot|ul|ol|h[1-6]|hr|blockquote"
 _INLINE = r"span|a|b|i|u|em|strong|font|sup|sub|td|th|pre|code|small|center"
 #: 따옴표 안의 `>`는 태그의 끝이 아니다. 갈래가 겹치지 않아 되짚기가 늘지 않는다.
 _ATTRS = r"""(?:[^>=]|=(?!\s*["'])|=\s*"[^"]*"|=\s*'[^']*')*"""
-_BLOCK_TAG = re.compile(rf"</?(?:{_BLOCK})\b{_ATTRS}>", re.IGNORECASE)
-_TAG = re.compile(rf"</?(?:{_BLOCK}|{_INLINE})\b{_ATTRS}>", re.IGNORECASE)
+_BLOCK_TAG = re.compile(rf"(?:</\s*|<)(?:{_BLOCK})\b{_ATTRS}>", re.IGNORECASE)
+_TAG = re.compile(rf"(?:</\s*|<)(?:{_BLOCK}|{_INLINE})\b{_ATTRS}>", re.IGNORECASE)
 _CELL_END = re.compile(r"</\s*t[dh]\s*>", re.IGNORECASE)
 _ENTITY = re.compile(r"&(?:#\d+|#x[0-9A-Fa-f]+|[A-Za-z][A-Za-z0-9]+);")
 
@@ -29,6 +29,7 @@ def clean_text(value: str) -> str:
     text = _TAG.sub("", _CELL_END.sub(" ", text))
     text = html.unescape(text)
     text = text.replace("\xa0", " ").replace("\u3000", " ")
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
     text = re.sub(r"[ \t]+\n", "\n", text)
     text = re.sub(r"\n{3,}", "\n\n", text)
     return text.strip()

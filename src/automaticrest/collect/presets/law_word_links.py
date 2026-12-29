@@ -288,8 +288,8 @@ def _failed_row(name: str, exc: c.ApiError) -> dict[str, Any]:
 
 def _relation_is(row: Mapping[str, Any], code: str) -> bool:
     """코드와 이름이 서로 어긋나지 않을 때만 그 관계로 본다."""
-    row_code = str(row.get("용어관계코드") or "")
-    row_word = str(row.get("용어관계") or "")
+    row_code = str(row.get("용어관계코드") or "").strip()
+    row_word = str(row.get("용어관계") or "").strip()
     return (
         row_code in ("", code)
         and row_word in ("", RELATIONS[code])
@@ -484,8 +484,8 @@ def _row(
 
 def _fill_relation(row: dict[str, Any]) -> None:
     """관계 코드와 이름 중 빠진 쪽을 채운다. 있는 글은 바꾸지 않는다."""
-    code = str(row.get("용어관계코드") or "")
-    word = str(row.get("용어관계") or "")
+    code = str(row.get("용어관계코드") or "").strip()
+    word = str(row.get("용어관계") or "").strip()
     if code in RELATIONS and not word:
         row["용어관계"] = RELATIONS[code]
     if word and not code:

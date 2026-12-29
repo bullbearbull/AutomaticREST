@@ -33,7 +33,6 @@ from automaticrest.collect.presets.law_go_kr import (
     OUTPUT_TYPE,
     SERVICE,
     _envelope_text,
-    _http_error,
 )
 from automaticrest.collect.presets.law_go_kr import KEY_ENV_VAR as LAW_KEY_ENV_VAR
 
@@ -163,15 +162,27 @@ def _check_msts(msts: Sequence[str | int]) -> list[str]:
     return list(dict.fromkeys(checked))
 
 
+def _error_text(mapping: Mapping[str, Any] | None) -> str | None:
+    """바깥 객체 또는 `Response` 안쪽 객체의 오류 문구를 꺼낸다."""
+    if mapping is None:
+        return None
+    text = _envelope_text(mapping)
+    if text is not None:
+        return text
+    nested = mapping.get("Response")
+    return _envelope_text(nested) if isinstance(nested, Mapping) else None
+
+
 def _rows_from_body(body: bytes, status: int, mst: str) -> list[dict[str, Any]]:
     """응답에서 필드 이름으로 루트 법령을 찾아 체계도 행을 만든다."""
     payload = decode_json(body)
     mapping = payload if isinstance(payload, Mapping) else None
     if status != HTTP_OK:
-        raise _http_error(mapping, status)
+        detail = _error_text(mapping) or _UNREADABLE_RESPONSE
+        raise ApiError(SERVICE, str(status), detail, status=status)
     if payload is None:
         raise ApiError(SERVICE, INVALID_RESPONSE, _UNREADABLE_RESPONSE, status=status)
-    envelope = None if mapping is None else _envelope_text(mapping)
+    envelope = _error_text(mapping)
     if envelope is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)
     root = _find_law(payload)

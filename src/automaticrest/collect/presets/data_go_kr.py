@@ -245,8 +245,9 @@ def _result_error(code: str, message: str, status: int) -> ApiError:
 
 def _decode_envelope(body: bytes, status: int) -> _Envelope | None:
     """본문이 `{`·`[`로 시작하면 JSON, 아니면 XML로 해석한다. 모르는 모양이면 `None`."""
-    if body.lstrip()[:1] in (b"{", b"["):
-        return _json_envelope(body)
+    trimmed = body.lstrip().removeprefix(b"\xef\xbb\xbf").lstrip()
+    if trimmed[:1] in (b"{", b"["):
+        return _json_envelope(trimmed)
     return _xml_envelope(body, status)
 
 
