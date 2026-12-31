@@ -51,3 +51,6 @@ jobs:
           # 맥에서는 진짜 키체인에도 가짜 키를 넣어 본다. 끝나면 지운다.
           AUTOMATICREST_TEST_KEYCHAIN: ${{ runner.os == 'macOS' && '1' || '' }}
         run: uv run --frozen pytest
+      - name: 키체인에 남은 것이 없는지 보기
+        if: runner.os == 'macOS' && !cancelled()
+        run: '! security find-generic-password -s AutomaticREST'

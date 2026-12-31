@@ -346,6 +346,21 @@ def _read_with(python: str | Path) -> str:
     return done.stdout.strip()
 
 
+def _signature(python: str | Path) -> str:
+    """도는 파이썬을 맥이 같은 프로그램으로 알아보는 조건. 서명한 곳이나 파일의 해시다."""
+    code = """
+import os, subprocess
+command = ["/usr/bin/codesign", "-d", "-r-", f"+{os.getpid()}"]
+print(subprocess.run(command, capture_output=True, text=True, check=True).stdout)
+"""
+    done = subprocess.run(
+        [str(python), "-c", code], capture_output=True, text=True, timeout=60, check=True
+    )
+    _, found, condition = done.stdout.partition("designated => ")
+    assert found, done.stdout
+    return condition.strip()
+
+
 @real_keychain
 def test_the_real_keychain_keeps_changes_and_removes(account: str) -> None:
     vault = Keychain(account)
@@ -380,19 +395,26 @@ def test_the_next_run_reads_the_key_without_a_window(real_home: Path) -> None:
 
 
 @real_keychain
-def test_another_python_gets_an_error_instead_of_a_window(real_home: Path) -> None:
-    mine = Path(sys.executable).resolve()
-    others = [
-        found
+def test_another_python_never_opens_a_window(real_home: Path) -> None:
+    """맥은 서명으로 프로그램을 가린다. 서명한 곳이 같은 파이썬은 묻지 않고 읽는다."""
+    others = {
+        found.resolve(): found
         for minor in range(10, 20)
         for folder in ("/opt/homebrew/bin", "/usr/local/bin")
-        if (found := Path(folder, f"python3.{minor}")).exists() and found.resolve() != mine
-    ]
+        if (found := Path(folder, f"python3.{minor}")).exists()
+    }
+    others.pop(Path(sys.executable).resolve(), None)
     if not others:
         pytest.skip("다른 파이썬이 없습니다.")
     KeyStore().save("ecos", KEY)
-    shown = _read_with(others[0])
-    assert shown.startswith("KeyLockedError 맥이 키체인의 키를 읽지 못하게 했습니다")
+    mine = _signature(sys.executable)
+    for python in others.values():
+        theirs, shown = _signature(python), _read_with(python)
+        if theirs == mine:
+            expected = "keychain ****ij01"
+        else:
+            expected = "KeyLockedError 맥이 키체인의 키를 읽지 못하게 했습니다"
+        assert shown.startswith(expected), (str(python), mine, theirs)
     assert KeyStore().require("ecos") == KEY
 
 
