@@ -91,8 +91,9 @@ def _url(value: str) -> str:
         raise ValueError("주소가 올바르지 않습니다.")
     if parts.username is not None or parts.password is not None:
         raise ValueError("주소가 올바르지 않습니다.")
-    # 키는 조각이나 세미콜론 뒤에 붙어도 주소에 남으면 안 된다.
-    params = parse_qsl(f"{parts.query}&{parts.fragment}".replace(";", "&"), keep_blank_values=True)
+    # 키는 조각, 조각 안의 물음표 뒤, 경로나 쿼리의 세미콜론 뒤에 붙어도 주소에 남으면 안 된다.
+    tail = f"{parts.path.partition(';')[2]}&{parts.query}&{parts.fragment}"
+    params = parse_qsl(tail.replace(";", "&").replace("?", "&"), keep_blank_values=True)
     if any(name.lower() in _SECRET_NAMES for name, _ in params):
         raise ValueError("주소가 올바르지 않습니다.")
     return value

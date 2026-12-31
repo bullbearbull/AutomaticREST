@@ -64,8 +64,10 @@ def test_save_rejects_a_zip_with_a_repeated_member_name(tmp_path: Path) -> None:
     [
         "https://example.com/filing#api_key=invented-secret",
         "https://example.com/filing?x=1;api_key=invented-secret",
+        "https://example.com/filing#/section?api_key=invented-secret",
+        "https://example.com/filing;api_key=invented-secret",
     ],
-    ids=["fragment", "semicolon"],
+    ids=["fragment", "semicolon", "fragment-query", "path-parameter"],
 )
 def test_save_rejects_a_key_outside_the_usual_query_place(tmp_path: Path, url: str) -> None:
     store = FilingStore(tmp_path / "filings")
