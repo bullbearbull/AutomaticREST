@@ -231,7 +231,7 @@ def _check_limit(value: int | None) -> int | None:
 def _payload(body: bytes, status: int) -> Mapping[str, Any]:
     payload = decode_json_object(body)
     if status != HTTP_OK:
-        message = None if payload is None else _envelope_text(payload)
+        message = _xml_envelope_text(body) if payload is None else _json_envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
         message = _unreadable_message(body)

@@ -114,8 +114,12 @@ def collect_law_terms(
 def _meanings_from_body(body: bytes, status: int) -> tuple[list[dict[str, Any]], int | None]:
     """응답 본문에서 뜻 목록과 전체 건수를 만든다. 오류 모양이면 `ApiError`."""
     payload = c.decode_json_object(body)
-    envelope = None if payload is None else law._envelope_text(payload)
+    envelope = (
+        None if payload is None else law._envelope_text(payload) or _nested_envelope_text(payload)
+    )
     if status != law.HTTP_OK:
+        if payload is None:
+            envelope = _xml_envelope_text(body)
         raise c.ApiError(SERVICE, str(status), envelope or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
         envelope = _xml_envelope_text(body)
@@ -125,6 +129,12 @@ def _meanings_from_body(body: bytes, status: int) -> tuple[list[dict[str, Any]],
     if envelope is not None:
         raise c.ApiError(SERVICE, law.ACCESS_DENIED, envelope, status=status)
     return _meanings(payload, status)
+
+
+def _nested_envelope_text(payload: dict[str, Any]) -> str | None:
+    """`Response` 아래에 겹쳐 온 인증 실패 응답이면 그 글을 돌려준다."""
+    nested = payload.get("Response")
+    return law._envelope_text(nested) if isinstance(nested, dict) else None
 
 
 def _xml_envelope_text(body: bytes) -> str | None:

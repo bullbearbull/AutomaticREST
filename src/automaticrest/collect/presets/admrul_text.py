@@ -33,7 +33,6 @@ from automaticrest.collect.presets.law_go_kr import (
     KEY_ENV_VAR,
     SERVICE,
     _envelope_text,
-    _http_error,
     _positive,
 )
 
@@ -177,7 +176,12 @@ def _rows_from_body(body: bytes, status: int) -> list[dict[str, Any]]:
     """응답 본문을 부분별 행으로 푼다. 오류 모양이거나 해석할 수 없으면 `ApiError`."""
     payload = decode_json_object(body)
     if status != HTTP_OK:
-        raise _http_error(payload, status)
+        message = (
+            _xml_envelope_text(body)
+            if payload is None
+            else _envelope_text(payload) or _nested_envelope_text(payload)
+        )
+        raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
         envelope = _xml_envelope_text(body)
         if envelope is not None:

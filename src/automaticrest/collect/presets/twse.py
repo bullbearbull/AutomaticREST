@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 from collections import Counter
@@ -65,7 +66,7 @@ class TwseClient:
         """전송·간격 제한 도구를 준비한다."""
         self._transport: Transport = urllib_transport if transport is None else transport
         self._limiter = RateLimiter() if limiter is None else limiter
-        self._timeout = timeout
+        self._timeout = _check_timeout(timeout)
 
     def companies(self) -> list[dict[str, Any]]:
         """지금 상장된 회사의 이름, 종목 코드, 업종, 주소, 자본금을 읽는다."""
@@ -97,7 +98,13 @@ class TwseClient:
         status, body = self._transport(f"{BASE_URL}/opendata/{name}", self._timeout)
         if status != HTTP_OK:
             raise ApiError(SERVICE, str(status), "자료를 받지 못했습니다.", status=status)
-        rows = decode_json(body)
+        # 본문 앞의 UTF-8 바이트 순서 표시는 JSON의 일부가 아니다.
+        rows = decode_json(body.removeprefix(b"\xef\xbb\xbf"))
+        # JSON에 없는 NaN·Infinity 상수는 실수 값으로 행에 들이지 않는다.
+        if _has_nonfinite(rows):
+            raise ApiError(
+                SERVICE, INVALID_RESPONSE, "응답이 JSON 행의 목록이 아닙니다.", status=status
+            )
         if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
             raise ApiError(
                 SERVICE, INVALID_RESPONSE, "응답이 JSON 행의 목록이 아닙니다.", status=status
@@ -215,3 +222,30 @@ def _fixed_time(value: Any) -> Any:
     if text.isascii() and text.isdigit() and len(text) < 6:
         return text.zfill(6)
     return text
+
+
+def _check_timeout(value: object) -> float:
+    """`timeout`이 0보다 큰 유한한 숫자인지 확인해 실수로 돌려준다."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("timeout은 0보다 큰 숫자여야 합니다.")
+    try:
+        seconds = float(value)
+    except OverflowError:
+        raise ValueError("timeout은 0보다 큰 숫자여야 합니다.") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("timeout은 0보다 큰 숫자여야 합니다.")
+    return seconds
+
+
+def _has_nonfinite(value: object) -> bool:
+    """값 안에 유한하지 않은 실수가 있는지 본다."""
+    stack = [value]
+    while stack:
+        item = stack.pop()
+        if isinstance(item, float) and not math.isfinite(item):
+            return True
+        if isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+    return False

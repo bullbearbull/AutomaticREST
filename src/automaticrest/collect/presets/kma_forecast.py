@@ -65,14 +65,14 @@ def _fetch(
     nx: int | str,
     ny: int | str,
 ) -> list[dict[str, Any]]:
-    """확인한 인자로 단기예보 한 건을 요청한다."""
+    """확인한 인자로 단기예보 한 건을 요청한다. 다 받지 못했으면 `ApiError`다."""
     params = {
         "base_date": _check_base_date(base_date),
         "base_time": _check_base_time(base_time),
         "nx": str(_grid_value(nx, "nx")),
         "ny": str(_grid_value(ny, "ny")),
     }
-    return client.get_items(SERVICE_PATH, params, data_type=DATA_TYPE)
+    return client.get_items(SERVICE_PATH, params, data_type=DATA_TYPE, complete=True)
 
 
 def _check_base_date(value: object) -> str:

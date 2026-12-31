@@ -406,7 +406,7 @@ class OpenDartClient:
         payload = decode_json_object(body)
         if status != HTTP_OK:
             if payload is None:
-                raise ApiError(SERVICE, str(status), "응답을 해석하지 못했습니다.", status=status)
+                raise _error_from_body(body, status)
             raise _status_error(payload, status)
         if payload is None:
             raise ApiError(

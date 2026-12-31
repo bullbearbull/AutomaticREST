@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import urllib.parse
 from collections.abc import Mapping
@@ -107,6 +108,13 @@ class LawClient:
         timeout: float = 30.0,
     ) -> None:
         """OC를 정하고 전송·간격 제한 도구를 준비한다."""
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.")
         self._api_key = resolve_api_key(oc, KEY_ENV_VAR)
         self._transport: Transport = urllib_transport if transport is None else transport
         self._limiter = RateLimiter() if limiter is None else limiter
@@ -377,6 +385,8 @@ def _int_field(section: Mapping[str, Any], name: str, status: int) -> int | None
     if isinstance(value, bool):
         raise _invalid_number(name, status)
     if isinstance(value, int):
+        if value < 0:
+            raise _invalid_number(name, status)
         return value
     if isinstance(value, str):
         number = ascii_int(value.strip())
@@ -391,14 +401,14 @@ def _invalid_number(name: str, status: int) -> ApiError:
 
 
 def _rows(value: Any, status: int) -> list[dict[str, Any]]:
-    """행 목록을 꺼낸다. 한 건이 dict로 오면 감싸고, 키가 없으면 빈 목록."""
-    if value is None:
+    """행 목록을 꺼낸다. 한 건이 dict로 오면 감싸고, 빈 값은 빈 목록으로 본다."""
+    if value is None or (isinstance(value, str) and not value.strip()):
         return []
     if isinstance(value, dict):
-        return [_row(value, status)]
+        return [_row(value, status)] if value else []
     if not isinstance(value, list):
         raise ApiError(SERVICE, INVALID_RESPONSE, "행 목록이 배열이 아닙니다.", status=status)
-    return [_row(item, status) for item in value]
+    return [_row(item, status) for item in value if item != {}]
 
 
 def _row(value: Any, status: int) -> dict[str, Any]:

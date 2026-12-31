@@ -22,6 +22,7 @@ from automaticrest.collect.presets.law_go_kr import (
     SERVICE,
     LawClient,
     _envelope_text,
+    _nested_envelope_text,
     _xml_envelope_text,
 )
 
@@ -139,14 +140,18 @@ def _dicts(value: object) -> list[dict[str, Any]]:
 def _payload(body: bytes, status: int) -> dict[str, Any]:
     payload = decode_json_object(body)
     if status != 200:
-        message = None if payload is None else _envelope_text(payload)
+        message = (
+            _xml_envelope_text(body)
+            if payload is None
+            else _envelope_text(payload) or _nested_envelope_text(payload)
+        )
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
         message = _xml_envelope_text(body)
         if message is not None:
             raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
         raise _invalid()
-    message = _envelope_text(payload)
+    message = _envelope_text(payload) or _nested_envelope_text(payload)
     if message is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
     return payload

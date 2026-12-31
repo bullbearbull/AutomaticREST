@@ -5,7 +5,7 @@ from __future__ import annotations
 import datetime
 import re
 import urllib.parse
-from collections.abc import Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -268,28 +268,34 @@ def _quote(value: str) -> str:
     return urllib.parse.quote(value, safe="")
 
 
-def _require_code(value: str, label: str) -> str:
+def _require_code(value: object, label: str) -> str:
     """통계표코드처럼 비면 안 되는 값을 다듬어 돌려준다."""
+    if not isinstance(value, str):
+        raise ValueError(f"{label}는 문자열이어야 합니다.")
     token = value.strip()
     if not token:
         raise ValueError(f"{label}가 비어 있습니다.")
     return token
 
 
-def _check_cycle(cycle: str) -> str:
+def _check_cycle(cycle: object) -> str:
     """주기 코드가 문서의 여섯 가지 중 하나인지 확인한다."""
-    token = cycle.strip()
+    token = cycle.strip() if isinstance(cycle, str) else ""
     if token not in CYCLES:
         raise ValueError(f"주기는 {', '.join(CYCLES)} 중 하나여야 합니다.")
     return token
 
 
-def _check_period(cycle: str, value: str, label: str) -> str:
+def _check_period(cycle: str, value: object, label: str) -> str:
     """주기에 맞는 날짜 형식인지, 달·분기·반기·날짜가 범위 안인지 확인한다."""
+    if not isinstance(value, str):
+        raise ValueError(f"{label}는 문자열이어야 합니다.")
     token = value.strip()
     match = re.fullmatch(_PERIOD_PATTERNS[cycle], token, flags=re.ASCII)
     if match is None:
-        raise ValueError(f"{label}는 {cycle} 주기의 형식이어야 합니다: {token!r}")
+        raise ValueError(f"{label}는 {cycle} 주기의 형식이어야 합니다.")
+    if int(match.group(1)) < 1:
+        raise ValueError(f"{label}의 연도는 0001 이상이어야 합니다.")
     if cycle in ("M", "SM") and not 1 <= int(match.group(2)) <= 12:
         raise ValueError(f"{label}의 월은 01~12 사이여야 합니다.")
     if cycle == "D":
@@ -306,10 +312,20 @@ def _check_day(match: re.Match[str], label: str) -> None:
         raise ValueError(f"{label}가 달력에 없는 날짜입니다.") from None
 
 
-def _item_codes(codes: str | Sequence[str]) -> list[str]:
+def _item_codes(codes: object) -> list[str]:
     """항목코드를 다듬어 뒤쪽 빈 값을 떼고, 1~4개인지 확인한다. 글로 준 것도 한 개로 본다."""
-    given = [codes] if isinstance(codes, str) else codes
-    tokens = [code.strip() for code in given]
+    message = "통계항목코드는 문자열 또는 문자열 목록이어야 합니다."
+    if isinstance(codes, str):
+        given: list[object] = [codes]
+    elif isinstance(codes, (bytes, bytearray, Mapping)) or not isinstance(codes, Iterable):
+        raise ValueError(message)
+    else:
+        given = list(codes)
+    tokens: list[str] = []
+    for code in given:
+        if not isinstance(code, str):
+            raise ValueError(message)
+        tokens.append(code.strip())
     while tokens and not tokens[-1]:
         tokens.pop()
     if len(tokens) > MAX_ITEM_CODES:

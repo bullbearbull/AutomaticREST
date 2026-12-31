@@ -36,6 +36,7 @@ from automaticrest.collect.presets.law_go_kr import (
     KEY_PARAM,
     SERVICE,
     _envelope_text,
+    _nested_envelope_text,
     _xml_envelope_text,
 )
 
@@ -318,7 +319,11 @@ def _date(value: object) -> str:
 def _payload(body: bytes, status: int) -> Mapping[str, Any]:
     payload = decode_json_object(body)
     if status != HTTP_OK:
-        message = None if payload is None else _envelope_text(payload)
+        message = (
+            _xml_envelope_text(body)
+            if payload is None
+            else _envelope_text(payload) or _nested_envelope_text(payload)
+        )
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     message = _denied_message(body, payload)
     if message is not None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import re
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -92,7 +93,7 @@ class SecClient:
         self._contact = _check_contact(resolve_api_key(contact, CONTACT_ENV_VAR, CONTACT_LABEL))
         self._transport: HeaderTransport = header_transport if transport is None else transport
         self._limiter = RateLimiter() if limiter is None else limiter
-        self._timeout = timeout
+        self._timeout = _check_timeout(timeout)
 
     def __repr__(self) -> str:
         """연락처는 보여 주지 않는다."""
@@ -163,7 +164,7 @@ class SecClient:
         for name in names:
             older = self._get(f"/submissions/{name}")
             if older is None:
-                raise _invalid(f"목록에 있는 파일이 없습니다: {name}")
+                raise _invalid("목록에 있는 파일이 없습니다.")
             rows.extend(_filing_rows(older))
         return self._masked(
             [
@@ -335,6 +336,19 @@ def _check_contact(contact: ApiKey) -> ApiKey:
     return contact
 
 
+def _check_timeout(value: object) -> float:
+    """`timeout`이 0보다 큰 유한한 숫자인지 확인해 실수로 돌려준다."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.")
+    try:
+        seconds = float(value)
+    except OverflowError:
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.")
+    return seconds
+
+
 def _form_list(forms: str | Iterable[str]) -> list[str]:
     """서식 하나를 글자로 받으면 한 자리 목록으로 바꾼다."""
     if isinstance(forms, str):
@@ -375,14 +389,14 @@ def _check_date(value: str) -> str:
             return token
     except ValueError:
         pass
-    raise ValueError(f"날짜는 달력에 있는 YYYY-MM-DD여야 합니다: {value!r}")
+    raise ValueError("날짜는 달력에 있는 YYYY-MM-DD여야 합니다.")
 
 
 def _check_concept(concept: str) -> str:
     """항목이 `분류 체계/이름` 모양인지 확인한다."""
     token = concept.strip() if isinstance(concept, str) else ""
     if _CONCEPT.fullmatch(token) is None:
-        raise ValueError(f"항목은 us-gaap/Assets 같은 모양이어야 합니다: {concept!r}")
+        raise ValueError("항목은 us-gaap/Assets 같은 모양이어야 합니다.")
     return token
 
 
@@ -390,7 +404,7 @@ def _check_unit(unit: str) -> str:
     """단위의 모양을 확인한다."""
     token = unit.strip() if isinstance(unit, str) else ""
     if _UNIT.fullmatch(token) is None:
-        raise ValueError(f"단위는 USD나 USD/shares 같은 모양이어야 합니다: {unit!r}")
+        raise ValueError("단위는 USD나 USD/shares 같은 모양이어야 합니다.")
     return token
 
 
@@ -398,7 +412,7 @@ def _check_period(period: str) -> str:
     """기간의 모양을 확인한다."""
     token = period.strip() if isinstance(period, str) else ""
     if _PERIOD.fullmatch(token) is None:
-        raise ValueError(f"기간은 CY2023, CY2023Q1, CY2023Q1I 같은 모양이어야 합니다: {period!r}")
+        raise ValueError("기간은 CY2023, CY2023Q1, CY2023Q1I 같은 모양이어야 합니다.")
     return token
 
 
@@ -447,7 +461,10 @@ def _padded(cik: object) -> str:
     """응답에 숫자로 오는 CIK를 10자리 글자로 바꾼다."""
     if isinstance(cik, bool) or not isinstance(cik, (int, str)):
         raise _invalid()
-    return str(cik).zfill(10)
+    token = str(cik).strip()
+    if _CIK.fullmatch(token) is None:
+        raise _invalid()
+    return token.zfill(10)
 
 
 def _older_files(value: object, first: str, last: str) -> list[str]:

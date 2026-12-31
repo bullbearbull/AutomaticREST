@@ -132,7 +132,9 @@ def _error(code: str, message: str, status: int) -> collect.ApiError:
 def _row_from_body(body: bytes, status: int) -> dict[str, Any]:
     """응답 객체를 모아 전문 행 하나를 만든다."""
     payload = collect.decode_json_object(body)
-    if payload is not None and law._envelope_text(payload) is not None:
+    if payload is not None and (
+        law._envelope_text(payload) is not None or law._nested_envelope_text(payload) is not None
+    ):
         raise _error(law.ACCESS_DENIED, "인증에 실패했습니다.", status)
     if status != law.HTTP_OK:
         raise _error(str(status), "조약 응답을 받지 못했습니다.", status)

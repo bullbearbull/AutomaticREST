@@ -21,6 +21,7 @@ from automaticrest.collect.client import (
     write_rows_csv,
 )
 from automaticrest.collect.presets.law_go_kr import (
+    _DENIED,
     _UNREADABLE_RESPONSE,
     ACCESS_DENIED,
     BASE_URL,
@@ -29,6 +30,8 @@ from automaticrest.collect.presets.law_go_kr import (
     KEY_ENV_VAR,
     SERVICE,
     _envelope_text,
+    _error_page,
+    _nested_envelope_text,
     _xml_envelope_text,
 )
 
@@ -189,11 +192,13 @@ def _payload(body: bytes, status: int) -> Mapping[str, Any]:
         message = None if payload is None else _envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
+        if _error_page(body):
+            raise ApiError(SERVICE, ACCESS_DENIED, _DENIED, status=status)
         message = _xml_envelope_text(body)
         if message is not None:
             raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
         raise _invalid(status)
-    message = _envelope_text(payload)
+    message = _envelope_text(payload) or _nested_envelope_text(payload)
     if message is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
     return payload

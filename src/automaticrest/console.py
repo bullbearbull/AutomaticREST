@@ -46,6 +46,12 @@ class Parser(argparse.ArgumentParser):
         text = f"{_without_value(message)} 자세한 것은 {self.prog} --help"
         raise UsageError(text, self.format_usage().rstrip())
 
+    def _print_message(self, message: str, file: Any = None) -> None:
+        """도움말처럼 `argparse`가 직접 쓰는 글도 터미널이 보여 줄 수 있는 글로 내보낸다."""
+        if message:
+            stream: TextIO = sys.stdout if file is None else file
+            _write_whole(stream, message)
+
 
 def _without_value(message: str) -> str:
     """`argparse`의 오류 글을 받은 값이 없는 글로 바꾼다. 모르는 글은 옮기지 않는다."""
@@ -111,9 +117,10 @@ class Output:
 
 def masked(text: str) -> str:
     """이 프로그램이 다룬 API 키가 글에 들어 있으면 그 자리를 `****`로 가린다."""
-    for key in known_values():
-        if len(key) >= _MASKED_LENGTH:
-            text = mask_secret_in_rows([{"text": text}], key)[0]["text"]
+    keys = [key for key in known_values() if len(key) >= _MASKED_LENGTH]
+    # 긴 키부터 가려야 짧은 키가 긴 키의 앞부분을 먼저 바꿔 일부를 남기지 않는다.
+    for key in sorted(keys, key=len, reverse=True):
+        text = mask_secret_in_rows([{"text": text}], key)[0]["text"]
     return text
 
 
@@ -136,11 +143,26 @@ def drop_output() -> None:
                 stream.close()
 
 
+def _readable(stream: TextIO, text: str) -> str:
+    """터미널이 보여 줄 수 있는 글로 바꾼다. 제어 문자는 빈칸으로, 쓸 수 없는 글자는 `\\u`로."""
+    encoding = stream.encoding or "utf-8"
+    return _CONTROL.sub(" ", text).encode(encoding, "backslashreplace").decode(encoding)
+
+
 def _write(stream: TextIO, text: str) -> None:
     """한 줄을 쓴다. 제어 문자는 빈칸으로, 쓸 수 없는 글자는 `\\u` 표기로 바꾼다."""
-    encoding = stream.encoding or "utf-8"
-    safe = _CONTROL.sub(" ", text).encode(encoding, "backslashreplace").decode(encoding)
-    _print(safe, stream)
+    _print(_readable(stream, text), stream)
+
+
+def _write_whole(stream: TextIO, text: str) -> None:
+    """여러 줄을 받은 그대로 내보낸다. 받는 쪽이 이미 닫았으면 `OutputClosedError`를 낸다."""
+    try:
+        stream.write(_readable(stream, text))
+        stream.flush()
+    except OSError as exc:
+        if _is_closed_pipe(exc):
+            raise OutputClosedError from None
+        raise
 
 
 def _write_json(data: Mapping[str, object]) -> None:

@@ -8,6 +8,7 @@ from __future__ import annotations
 import csv
 import datetime
 import io
+import math
 import re
 import unicodedata
 import urllib.parse
@@ -120,7 +121,7 @@ class EdinetClient:
         self._api_key = resolve_api_key(api_key, KEY_ENV_VAR)
         self._transport: Transport = urllib_transport if transport is None else transport
         self._limiter = RateLimiter() if limiter is None else limiter
-        self._timeout = timeout
+        self._timeout = _check_timeout(timeout)
 
     def __repr__(self) -> str:
         """키 값 대신 가린 표시만 보여 준다."""
@@ -207,8 +208,9 @@ def code_list(
     `listed`가 `上場`이면 상장사다. 상장하지 않은 회사, 펀드, 주식을 많이 가진 개인도 들어 있다.
     """
     send: Transport = urllib_transport if transport is None else transport
+    seconds = _check_timeout(timeout)
     (RateLimiter() if limiter is None else limiter).wait()
-    status, body = send(f"{CODES_URL}{_CODES_PATH}", timeout)
+    status, body = send(f"{CODES_URL}{_CODES_PATH}", seconds)
     if status != HTTP_OK:
         raise ApiError(CODES_SERVICE, str(status), "기업 목록을 받지 못했습니다.", status=status)
     if not _looks_like_zip(body):
@@ -273,6 +275,19 @@ def days(start: str, end: str | None = None) -> list[str]:
     return [(first + datetime.timedelta(days=offset)).isoformat() for offset in range(total)]
 
 
+def _check_timeout(value: object) -> float:
+    """`timeout`이 0보다 큰 유한한 숫자인지 확인해 실수로 돌려준다."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.")
+    try:
+        seconds = float(value)
+    except OverflowError:
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.")
+    return seconds
+
+
 def check_doc_id(doc_id: str) -> str:
     """서류 번호가 영문 대문자와 숫자 8자리인지 확인한다."""
     token = doc_id.strip() if isinstance(doc_id, str) else ""
@@ -331,13 +346,13 @@ def _filter_list(given: str | Iterable[str]) -> list[str]:
     글도 글의 목록도 아니면 보내기 전에 `ValueError`를 낸다.
     """
     if isinstance(given, str):
-        return [given]
+        return [given.strip()]
     if not isinstance(given, Iterable):
         raise ValueError("고름값은 글 하나이거나 글의 목록이어야 합니다.")
     items = list(given)
     if not all(isinstance(item, str) for item in items):
         raise ValueError("고름값은 글 하나이거나 글의 목록이어야 합니다.")
-    return items
+    return [item.strip() for item in items]
 
 
 def _looks_like_zip(body: bytes) -> bool:
@@ -355,14 +370,19 @@ def _csv_files(service: str, body: bytes) -> Iterator[tuple[str, bytes]]:
     left = MAX_UNZIPPED_BYTES
     try:
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
-            names = [name for name in archive.namelist() if name.lower().endswith(".csv")]
-            if not names:
+            # 이름이 겹치는 항목도 각각 읽는다. 이름으로 찾으면 마지막 것만 두 번 읽힌다.
+            entries = [
+                entry
+                for entry in archive.infolist()
+                if not entry.is_dir() and entry.filename.lower().endswith(".csv")
+            ]
+            if not entries:
                 raise _invalid(service, "ZIP 안에 CSV 파일이 없습니다.")
-            for name in names:
-                with archive.open(name) as handle:
+            for entry in entries:
+                with archive.open(entry) as handle:
                     content = read_limited(handle, left)
                 left -= len(content)
-                yield name.replace("\\", "/").rsplit("/", 1)[-1], content
+                yield entry.filename.replace("\\", "/").rsplit("/", 1)[-1], content
     except (zipfile.BadZipFile, zlib.error, RuntimeError, NotImplementedError):
         raise _invalid(service, "ZIP을 열 수 없습니다.") from None
 

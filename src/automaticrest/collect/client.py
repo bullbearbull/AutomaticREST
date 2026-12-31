@@ -279,9 +279,10 @@ def decode_json(body: bytes) -> object | None:
     """본문을 UTF-8 JSON으로 풀고, 풀 수 없으면 `None`을 돌려준다.
 
     UTF-8이 아니거나 JSON이 아니거나 너무 깊거나 자릿수가 큰 정수가 든 본문은 `None`이다.
+    앞에 UTF-8 BOM이 붙은 본문은 BOM을 떼고 푼다.
     """
     try:
-        parsed: object = json.loads(body.decode("utf-8"))
+        parsed: object = json.loads(body.decode("utf-8-sig"))
     except (ValueError, RecursionError):
         return None
     return parsed

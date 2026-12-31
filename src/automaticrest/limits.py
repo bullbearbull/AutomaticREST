@@ -120,18 +120,33 @@ class LimitStore:
 
     def reset(self, name: str) -> bool:
         """고친 한도를 지우고 처음 값으로 되돌린다. 고친 것이 없으면 거짓이다."""
-        removed = False
-        for path in self._paths(name):
-            try:
-                path.unlink()
-            except FileNotFoundError:
-                continue
-            except OSError as exc:
+        paths = self._paths(name)
+        if not paths[0].parent.exists():
+            return False
+        lock_path = paths[0].parent / ".lock"
+        try:
+            lock_path.touch(mode=0o600)
+            lock = lock_file(lock_path, _LOCK_TIMEOUT)
+            if lock is None:
                 raise LimitError(
-                    f"요청 한도를 되돌리지 못했습니다({type(exc).__name__})."
-                ) from None
-            removed = True
-        return removed
+                    "다른 곳에서 같은 한도를 고치고 있어 되돌리지 못했습니다. "
+                    "그쪽이 끝난 뒤에 다시 하세요."
+                )
+            with closing(lock):
+                removed = False
+                for path in paths:
+                    try:
+                        path.unlink()
+                    except FileNotFoundError:
+                        continue
+                    except OSError as exc:
+                        raise LimitError(
+                            f"요청 한도를 되돌리지 못했습니다({type(exc).__name__})."
+                        ) from None
+                    removed = True
+                return removed
+        except (OSError, sqlite3.Error) as exc:
+            raise LimitError(f"요청 한도를 되돌리지 못했습니다({type(exc).__name__}).") from None
 
     def _path(self, name: str) -> Path:
         """연결 하나의 한도 파일 경로. 목록에 있는 이름만 받는다."""

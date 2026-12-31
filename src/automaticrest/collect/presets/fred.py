@@ -303,7 +303,7 @@ def _check_series_id(series_id: object) -> str:
     """시계열 ID가 비어 있지 않은 문자열인지 확인하고 앞뒤 공백만 다듬어 돌려준다."""
     token = series_id.strip() if isinstance(series_id, str) else ""
     if not token:
-        raise ValueError(f"시계열 ID가 비어 있습니다: {series_id!r}")
+        raise ValueError("시계열 ID가 비어 있습니다.")
     return token
 
 
@@ -311,7 +311,7 @@ def _check_text(text: object) -> str:
     """검색어가 비어 있지 않은 문자열인지 확인하고 앞뒤 공백만 다듬어 돌려준다."""
     token = text.strip() if isinstance(text, str) else ""
     if not token:
-        raise ValueError(f"검색어가 비어 있습니다: {text!r}")
+        raise ValueError("검색어가 비어 있습니다.")
     return token
 
 
@@ -319,11 +319,11 @@ def _check_date(value: object, label: str) -> str:
     """`YYYY-MM-DD` 문자열이 달력에 있는 날짜인지 확인하고 다듬어 돌려준다."""
     token = value.strip() if isinstance(value, str) else ""
     if not _is_date_token(token):
-        raise ValueError(f"{label}는 YYYY-MM-DD 형식이어야 합니다: {value!r}")
+        raise ValueError(f"{label}는 YYYY-MM-DD 형식이어야 합니다.")
     try:
         datetime.date(int(token[:4]), int(token[5:7]), int(token[8:]))
     except ValueError:
-        raise ValueError(f"달력에 없는 날짜입니다: {value!r}") from None
+        raise ValueError("달력에 없는 날짜입니다.") from None
     return token
 
 
@@ -339,7 +339,7 @@ def _check_choice(value: object, allowed: frozenset[str], label: str) -> str:
     """값이 문서의 목록에 있는지 확인하고 다듬어 돌려준다."""
     token = value.strip() if isinstance(value, str) else ""
     if token not in allowed:
-        raise ValueError(f"{label} 값이 올바르지 않습니다: {value!r}")
+        raise ValueError(f"{label} 값이 올바르지 않습니다.")
     return token
 
 
@@ -511,9 +511,9 @@ def _page_from_body(body: bytes, status: int, row_key: str) -> _Page:
 
 def _raise_for_error(payload: Mapping[str, Any], status: int) -> None:
     """`error_code`·`error_message`가 있는 오류 응답이면 HTTP 상태와 무관하게 오류를 낸다."""
-    code = payload.get(ERROR_CODE)
+    code = read_int(payload.get(ERROR_CODE))
     message = payload.get(ERROR_MESSAGE)
-    if isinstance(code, bool) or not isinstance(code, int) or not isinstance(message, str):
+    if code is None or not isinstance(message, str):
         return
     error_type = ApiLimitExceeded if code == LIMIT_STATUS or status == LIMIT_STATUS else ApiError
     raise error_type(SERVICE, str(code), message, status=status)
@@ -527,8 +527,21 @@ def _row_list(value: object, name: str, status: int) -> list[dict[str, Any]]:
     for item in value:
         if not isinstance(item, dict):
             raise _invalid("행 목록에 객체가 아닌 값이 있습니다.", status)
+        if _has_non_finite(item):
+            raise _invalid("행에 숫자가 아닌 값이 있습니다.", status)
         rows.append({str(key): item_value for key, item_value in item.items()})
     return rows
+
+
+def _has_non_finite(value: object) -> bool:
+    """값 안에 유한하지 않은 실수가 들어 있는지 본다(JSON에 없는 상수)."""
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, dict):
+        return any(_has_non_finite(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_non_finite(item) for item in value)
+    return False
 
 
 def _row_count(value: object, status: int) -> int | None:
