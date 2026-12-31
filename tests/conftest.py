@@ -11,9 +11,10 @@ from pathlib import Path
 
 import pytest
 
-from automaticrest import limits, outbound
+from automaticrest import keys, limits, outbound
 from automaticrest.collect.client import Transport, urllib_transport
 from automaticrest.collect.presets import openfiscal
+from automaticrest.keychain import KeychainLockedError
 from automaticrest.outbound import Outbound
 from automaticrest.settings import HOME_ENV_VAR
 
@@ -42,6 +43,59 @@ def fresh_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = tmp_path / "automaticrest-home"
     monkeypatch.setenv(HOME_ENV_VAR, str(home))
     return home
+
+
+class FakeKeychain:
+    """메모리에만 있는 키체인. `locked`면 맥처럼 창 없이는 읽고 쓰지 못하게 한다."""
+
+    def __init__(self) -> None:
+        self.items: dict[str, bytes] = {}
+        self.locked = False
+        #: 창에서 사람이 누르는 것 — "항상 허용", "허용", "거부".
+        self.answer = "항상 허용"
+        self.windows = 0
+
+    def open(self, account: str) -> FakeVault:
+        return FakeVault(self, account)
+
+
+class FakeVault:
+    """가짜 키체인의 항목 하나."""
+
+    def __init__(self, keychain: FakeKeychain, account: str) -> None:
+        self._keychain = keychain
+        self._account = account
+
+    def read(self, *, ask: bool = False) -> bytes | None:
+        found = self._keychain.items.get(self._account)
+        if found is not None and self._keychain.locked:
+            if ask:
+                self._keychain.windows += 1
+                self._keychain.locked = self._keychain.answer != "항상 허용"
+            if not ask or self._keychain.answer == "거부":
+                raise KeychainLockedError("-25308")
+        return found
+
+    def write(self, data: bytes) -> None:
+        self._keychain.items[self._account] = data
+
+    def delete(self) -> None:
+        self._keychain.items.pop(self._account, None)
+
+
+@pytest.fixture(autouse=True)
+def no_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """맥에서 시험해도 사람의 키체인을 쓰지 않는다. 키는 설정 폴더의 파일에 둔다."""
+    monkeypatch.setattr(keys, "open_keychain", lambda _account: None)
+    monkeypatch.setattr(keys, "_SEEN", {})
+
+
+@pytest.fixture
+def keychain(no_keychain: None, monkeypatch: pytest.MonkeyPatch) -> FakeKeychain:
+    """맥에서처럼 키를 키체인에 두게 한다. 키체인은 메모리에만 있는 가짜다."""
+    fake = FakeKeychain()
+    monkeypatch.setattr(keys, "open_keychain", fake.open)
+    return fake
 
 
 class FakeTime:

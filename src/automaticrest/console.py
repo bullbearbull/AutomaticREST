@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any, NoReturn, TextIO
 
 from automaticrest.collect.client import mask_secret_in_rows
-from automaticrest.keys import KeyStore
+from automaticrest.keys import known_values
 
 #: 이보다 짧은 키는 다른 낱말과 겹칠 수 있어 화면의 글에서 찾아 가리지 않는다.
 _MASKED_LENGTH = 8
@@ -110,8 +110,8 @@ class Output:
 
 
 def masked(text: str) -> str:
-    """지금 쓰는 API 키가 글에 들어 있으면 그 자리를 `****`로 가린다."""
-    for key in KeyStore().all_values():
+    """이 프로그램이 다룬 API 키가 글에 들어 있으면 그 자리를 `****`로 가린다."""
+    for key in known_values():
         if len(key) >= _MASKED_LENGTH:
             text = mask_secret_in_rows([{"text": text}], key)[0]["text"]
     return text

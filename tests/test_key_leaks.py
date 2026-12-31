@@ -398,7 +398,14 @@ def test_the_terminal_does_not_echo_the_key(fresh_home: Path) -> None:
     import os
     import pty
 
-    code = "from automaticrest.cli import main; raise SystemExit(main(['key', 'set', 'ecos']))"
+    # 다른 프로그램이라 conftest의 대역이 닿지 않는다. 맥의 진짜 키체인에 쓰지 않게 여기서 끈다.
+    code = """
+from automaticrest import keys
+from automaticrest.cli import main
+
+keys.open_keychain = lambda _account: None
+raise SystemExit(main(["key", "set", "ecos"]))
+"""
     pid, terminal = pty.fork()
     if pid == 0:  # 자식 프로세스
         os.execv(sys.executable, [sys.executable, "-c", code])

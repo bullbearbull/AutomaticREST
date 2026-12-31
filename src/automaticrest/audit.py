@@ -187,11 +187,11 @@ class AuditLog:
 
     def key_change(
         self,
-        action: Literal["set", "remove"],
+        action: Literal["set", "move", "remove"],
         result: Literal["changing", "changed", "failed"],
         connection: str,
     ) -> None:
-        """API 키를 넣거나 지운 일을 남긴다. 키는 받지도 적지도 않는다."""
+        """API 키를 넣거나 옮기거나 지운 일을 남긴다. 키는 받지도 적지도 않는다."""
         self._append(f"key.{action}", result, {"connection": connection})
 
     def read(self, limit: int) -> list[AuditRecord]:

@@ -505,6 +505,8 @@ def test_only_the_outbound_module_can_use_the_network() -> None:
         for path in root.rglob("*.py")
         if (modules := _network_modules(path.read_text(encoding="utf-8")))
     }
+    # 키체인은 운영체제의 함수를 직접 부르지만 네트워크는 쓰지 않는다.
+    assert found.pop("keychain.py") == {"ctypes"}
     assert list(found) == ["outbound.py"]
 
 

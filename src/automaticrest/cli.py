@@ -11,7 +11,7 @@ import traceback
 import warnings
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
-from datetime import datetime
+from datetime import date, datetime
 from functools import cache
 from pathlib import Path
 from types import TracebackType
@@ -43,7 +43,7 @@ from automaticrest.console import (
     finish_output,
     masked,
 )
-from automaticrest.keys import FoundKey, KeyStore, KeyStoreError
+from automaticrest.keys import FoundKey, KeyDetails, KeyStore, KeyStoreError
 from automaticrest.limits import MAX_LIMIT, UNITS, LimitStore, RequestLimitReached
 from automaticrest.load import (
     PENDING,
@@ -89,11 +89,20 @@ _AUDIT_LABELS = {
     ("key.set", "changing"): "키 넣기 시작",
     ("key.set", "changed"): "키 넣음",
     ("key.set", "failed"): "키 넣기 실패",
+    ("key.move", "changing"): "키 옮기기 시작",
+    ("key.move", "changed"): "키를 키체인으로 옮김",
+    ("key.move", "failed"): "키 옮기기 실패",
     ("key.remove", "changed"): "키 지움",
     ("audit.read", "done"): "감사 로그 봄",
     ("audit.mark", "missing"): "마지막 표시 없음",
     ("audit.mark", "mismatch"): "마지막 표시와 다름",
 }
+
+#: 키 파일을 지우기 전에 알리는 말.
+_OLD_READERS = (
+    "예전 버전의 automaticrest는 키체인을 읽지 못합니다. 같은 키로 돌고 있는 예전 버전의 수집이 "
+    "있으면, 그쪽을 먼저 새 버전으로 바꾸세요."
+)
 
 #: 서버가 넣지 않은 조각의 까닭을 화면에 보여 주는 말.
 _PROBLEM_LABELS = {CONFLICT: "번호가 같은데 내용이 다름", TOO_LARGE: "너무 큼"}
@@ -102,6 +111,10 @@ _SEND_LATER = (
     "데이터베이스 화면에서 확인한 뒤 automaticrest db send로 보내세요. automaticrest db watch를 "
     "켜 두면 저절로 이어서 갑니다."
 )
+
+#: 만료일이 이만큼 남았을 때부터 알리고, 더 가까우면 바로 늘리라고 알린다.
+_EXPIRY_NOTICE_DAYS = 30
+_EXPIRY_URGENT_DAYS = 7
 
 _Command = Callable[[argparse.Namespace, Output, AuditLog], int]
 
@@ -202,12 +215,19 @@ def _parser() -> Parser:
     _add_connection(_leaf(actions, "disable", "연결을 끈다", _connection_disable))
 
     actions = _group(commands, "key", "API 키를 넣고, 보고, 지운다")
-    _add_connection(_leaf(actions, "set", "키를 물어보고 이 PC에 보관한다", _key_set))
+    change = _leaf(actions, "set", "키를 물어보고 이 PC에 보관한다", _key_set)
+    _add_connection(change)
+    _add_details(change)
     status = _leaf(actions, "status", "연결마다 키가 있는지 본다", _key_status)
     status.add_argument(
         "name", nargs="?", type=_connection_name, metavar="이름", help="연결 이름. 없으면 모두"
     )
+    change = _leaf(actions, "note", "보관한 키의 발급일, 만료일, 메모를 적는다", _key_note)
+    _add_connection(change)
+    _add_details(change)
     _add_connection(_leaf(actions, "remove", "보관한 키를 지운다", _key_remove))
+    _leaf(actions, "move", "파일에 있는 키를 맥의 키체인으로 옮긴다", _key_move)
+    _leaf(actions, "allow", "맥의 키체인에 있는 키를 읽어도 된다고 허락한다", _key_allow)
 
     actions = _group(commands, "limit", "요청 한도를 보고 고친다")
     _leaf(actions, "show", "연결마다 요청 한도를 본다", _limit_show)
@@ -301,6 +321,28 @@ def _add_connection(parser: Parser) -> None:
     parser.add_argument("name", type=_connection_name, metavar="이름", help="연결 이름")
 
 
+def _add_details(parser: Parser) -> None:
+    """키와 함께 적어 둘 날짜와 메모를 받는다."""
+    for option, name, text in (
+        ("--issued", "issued_on", "키를 받은 날. 예: 2026-12-31. none이면 지운다"),
+        ("--expires", "expires_on", "키가 만료되는 날. 예: 2028-12-31. none이면 지운다"),
+    ):
+        parser.add_argument(
+            option,
+            dest=name,
+            type=_date_value,
+            default=argparse.SUPPRESS,
+            metavar="날짜",
+            help=text,
+        )
+    parser.add_argument(
+        "--memo",
+        default=argparse.SUPPRESS,
+        metavar="글",
+        help="키와 함께 볼 메모. 키는 적지 않는다",
+    )
+
+
 def _add_dataset(parser: Parser) -> None:
     """데이터셋 이름을 받는다."""
     parser.add_argument("dataset", type=_dataset_name, metavar="데이터셋", help="데이터셋 이름")
@@ -356,6 +398,16 @@ def _limit_value(text: str) -> int | None:
     return int(text)
 
 
+def _date_value(text: str) -> date | None:
+    """날짜나 `none`을 받는 명령 인자."""
+    if text == "none":
+        return None
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        raise UsageError("날짜는 2026-12-31 모양이나 none이어야 합니다.") from None
+
+
 def _positive_int(text: str) -> int:
     """1 이상의 정수만 받는 명령 인자."""
     if not (text.isascii() and text.isdigit() and len(text) <= 9 and int(text) > 0):
@@ -405,15 +457,7 @@ def _connection_enable(args: argparse.Namespace, out: Output, audit: AuditLog) -
             f"{connection.title} 연결을 켜면 모은 데이터를 {address}로 보냅니다. "
             "켠 뒤에 모으는 것은 이어서 가고, 그 데이터셋에서 전에 모은 것도 함께 갑니다."
         )
-    question = "켤까요? [y/N] "
-    if out.as_json:
-        out.guide(question)
-        question = ""
-    try:
-        answer = input(question)
-    except EOFError:
-        answer = ""
-    if answer.strip().lower() not in _YES:
+    if not _confirmed(out, "켤까요? [y/N] "):
         out.declined("켜지 않았습니다.")
         return EXIT_FAILED
     try:
@@ -452,6 +496,18 @@ def _need_terminal(message: str) -> None:
         raise CommandError("TerminalRequired", message)
 
 
+def _confirmed(out: Output, question: str) -> bool:
+    """터미널에서 예, 아니요를 묻는다. 그냥 넘기면 아니요다."""
+    if out.as_json:
+        out.guide(question)
+        question = ""
+    try:
+        answer = input(question)
+    except EOFError:
+        answer = ""
+    return answer.strip().lower() in _YES
+
+
 # key
 
 
@@ -464,20 +520,50 @@ def _key_set(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         f"{with_particle(connection.key_label, '은는')} 터미널에서 직접 넣어야 합니다. "
         f"{connection.key_env} 환경 변수로도 줄 수 있습니다."
     )
+    details = _details(args, KeyDetails())
+    store = KeyStore(audit=audit)
     if connection.terms:
         out.guide(f"이용 조건: {connection.terms}")
+    if store.encrypted and connection.name in store.files():
+        out.guide(f"새로 넣으면 암호화하지 않은 예전 키 파일을 지웁니다. {_OLD_READERS}")
     value = _ask_key(
         f"{connection.title} {connection.key_label}(입력해도 화면에 보이지 않습니다): "
     )
     if not value.strip():
         out.declined(f"{with_particle(connection.key_label, '을를')} 넣지 않았습니다.")
         return EXIT_FAILED
-    store = KeyStore(audit=audit)
-    shown = connection.masked(store.save(connection.name, value))
+    shown = connection.masked(store.save(connection.name, value, details))
     label = with_particle(connection.key_label, "을를")
     out.line(f"{connection.title} {label} 보관했습니다: {shown}")
+    if details.expires_on is None and connection.key_life:
+        out.note(
+            f"만료일을 적어 두면 가까워질 때 알려 드립니다. {connection.key_life} "
+            f"적는 법: automaticrest key note {connection.name} --expires 2028-12-31"
+        )
     _note_environment(connection, store, out)
     out.result({"connection": connection.name, "masked": shown})
+    return EXIT_OK
+
+
+def _details(args: argparse.Namespace, before: KeyDetails) -> KeyDetails:
+    """명령에 준 날짜와 메모만 바꾼다."""
+    names = ("issued_on", "expires_on", "memo")
+    return replace(before, **{name: value for name, value in vars(args).items() if name in names})
+
+
+def _key_note(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """보관한 키의 날짜와 메모를 고친다. 키는 다시 묻지 않는다."""
+    connection = get_key_connection(args.name)
+    store = KeyStore(audit=audit)
+    details = _details(args, KeyDetails())
+    if details == KeyDetails() and not {"issued_on", "expires_on", "memo"} & set(vars(args)):
+        raise ValueError("적을 것을 주세요: --issued, --expires, --memo")
+    found = store.saved(connection.name)
+    if found is not None:
+        details = _details(args, found.details)
+    store.describe(connection.name, details)
+    out.line(f"{connection.name:<12}  {_details_text(details) or '적어 둔 것이 없습니다.'}")
+    out.result({"connection": connection.name, **_details_result(details)})
     return EXIT_OK
 
 
@@ -503,11 +589,11 @@ def _note_environment(connection: Connection, store: KeyStore, out: Output) -> N
 
 
 def _key_status(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
-    """연결마다 키가 있는지, 어디에 있는지 적는다. 읽지 못한 키가 있으면 실패로 끝난다."""
+    """연결마다 요청 주소와 키의 상태를 적는다. 읽지 못한 키가 있으면 실패로 끝난다."""
     store = KeyStore(audit=audit)
+    connections = ConnectionStore(audit=audit)
     names = list(CONNECTIONS) if args.name is None else [args.name]
-    found = []
-    failures = []
+    found, failures, notices = [], [], []
     for name in names:
         connection = get_connection(name)
         try:
@@ -515,15 +601,29 @@ def _key_status(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         except KeyStoreError as exc:
             failures.append(str(exc))
             continue
-        out.line(f"{name:<12}  {_key_state(connection, key)}")
+        address = connections.address(name)
+        out.line(f"{name:<12}  {address:<38}  {_key_state(connection, key)}")
+        notice = None if key is None else _expiry_notice(connection, key.details)
+        if notice is not None and connection.key_from is None:
+            notices.append(notice)
         found.append(
             {
                 "connection": name,
+                "address": address,
                 "required": connection.key_env is not None,
                 "environment_variable": connection.key_env,
                 "source": None if key is None else key.source,
+                "encrypted": None if key is None else key.source == "keychain",
                 "masked": None if key is None else connection.masked(key.key),
+                **_details_result(KeyDetails() if key is None else key.details),
             }
+        )
+    for notice in notices:
+        out.note(notice)
+    if store.encrypted and store.files():
+        out.note(
+            "암호화하지 않은 파일에 키가 있습니다. automaticrest key move 명령으로 맥의 키체인에 "
+            "옮기세요."
         )
     if failures:
         raise CommandError(KeyStoreError.__name__, "\n".join(dict.fromkeys(failures)))
@@ -537,8 +637,104 @@ def _key_state(connection: Connection, found: FoundKey | None) -> str:
         return "필요 없음"
     if found is None:
         return "없음"
-    place = f"환경 변수 {connection.key_env}" if found.source == "environment" else "이 PC에 보관"
-    return f"{connection.masked(found.key)}  {place}"
+    places = {
+        "environment": f"환경 변수 {connection.key_env}(암호화하지 않음)",
+        "keychain": "맥의 키체인",
+        "file": "파일(암호화하지 않음)",
+    }
+    parts = [connection.masked(found.key), places[found.source], _details_text(found.details)]
+    return "  ".join(part for part in parts if part)
+
+
+def _details_text(details: KeyDetails) -> str:
+    """날짜와 메모를 사람이 읽는 말로 적는다."""
+    parts = []
+    if details.issued_on is not None:
+        parts.append(f"발급 {details.issued_on}")
+    if details.expires_on is not None and details.days_left is not None:
+        left = details.days_left
+        parts.append(
+            f"만료 {details.expires_on}({f'{left:,}일 남음' if left >= 0 else f'{-left:,}일 지남'})"
+        )
+    if details.memo:
+        parts.append(f"메모: {details.memo}")
+    return ", ".join(parts)
+
+
+def _details_result(details: KeyDetails) -> dict[str, object]:
+    """날짜와 메모를 JSON으로 알려 줄 모양."""
+    return {
+        "issued_on": None if details.issued_on is None else details.issued_on.isoformat(),
+        "expires_on": None if details.expires_on is None else details.expires_on.isoformat(),
+        "days_left": details.days_left,
+        "memo": details.memo,
+    }
+
+
+def _expiry_notice(connection: Connection, details: KeyDetails) -> str | None:
+    """만료일이 가깝거나 지났을 때의 알림. 아직 멀었거나 만료일을 모르면 `None`이다."""
+    left = details.days_left
+    if left is None or left > _EXPIRY_NOTICE_DAYS:
+        return None
+    label = f"{connection.title} {connection.key_label}"
+    change = f"automaticrest key note {connection.name} --expires 날짜 명령으로 고치세요."
+    if left < 0:
+        return f"{label}의 만료일({details.expires_on})이 지났습니다. 이미 늘렸으면 {change}"
+    text = f"{label}의 만료일이 {left}일 남았습니다({details.expires_on})."
+    if left <= _EXPIRY_URGENT_DAYS:
+        text += f" 지금 사이트에서 늘리거나 새로 받으세요. 이미 늘렸으면 {change}"
+    return text
+
+
+def _note_expiry(name: str, keys: KeyStore, out: Output) -> None:
+    """모으기 전에 이 연결의 키가 곧 만료되는지 알린다. 지났어도 수집은 막지 않는다."""
+    connection = get_key_connection(name)
+    found = keys.find(name)
+    notice = None if found is None else _expiry_notice(connection, found.details)
+    if notice is not None:
+        out.note(notice)
+
+
+def _key_move(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """사람에게 확인을 받고 파일에 있는 키를 키체인으로 옮긴다."""
+    store = KeyStore(audit=audit)
+    names = store.files() if store.encrypted else []
+    if store.encrypted and not names:
+        out.line("옮길 키가 없습니다.")
+        out.result({"moved": [], "left": []})
+        return EXIT_OK
+    if names:
+        _need_terminal("키를 옮기는 일은 터미널에서 직접 확인해야 합니다.")
+        out.guide(f"키체인으로 옮기고 파일을 지울 키: {', '.join(names)}")
+        out.guide(_OLD_READERS)
+        if not _confirmed(out, "옮길까요? [y/N] "):
+            out.declined("옮기지 않았습니다.")
+            return EXIT_FAILED
+    result = store.move_files()
+    if result.moved:
+        out.line(f"키체인으로 옮겼습니다: {', '.join(result.moved)}")
+        out.note(
+            "예전 키 파일이 백업에 남아 있을 수 있습니다. 걱정되면 사이트에서 키를 새로 받아 "
+            "automaticrest key set으로 넣으세요."
+        )
+    if result.left:
+        out.line(
+            f"키체인에 다른 키가 이미 있어 파일을 그대로 두었습니다: {', '.join(result.left)}. "
+            "맞는 키를 automaticrest key set으로 다시 넣으면 파일이 지워집니다."
+        )
+    out.result(asdict(result))
+    return EXIT_OK
+
+
+def _key_allow(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """맥의 창으로 허락을 받는다. 그 뒤로는 창 없이 읽는다."""
+    store = KeyStore(audit=audit)
+    if not store.encrypted:
+        raise ValueError("이 명령은 맥에서만 씁니다.")
+    allowed = store.allow()
+    out.line("키체인의 키를 읽을 수 있습니다." if allowed else "키체인에 넣은 키가 없습니다.")
+    out.result({"allowed": allowed})
+    return EXIT_OK
 
 
 def _key_remove(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
@@ -691,10 +887,12 @@ def _collect(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         if name.startswith(prefix)
     }
     plan = found.plan(given)
+    keys = KeyStore(audit=audit)
+    _note_expiry(found.dataset.connection, keys, out)
     with _Watch(out, len(plan.pieces)) as watch:
         result = collect(
             plan,
-            keys=KeyStore(audit=audit),
+            keys=keys,
             audit=audit,
             on_start=watch.start,
             on_piece=watch.report,
@@ -810,16 +1008,19 @@ def _run_resume(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         record = store.run(args.run_id)
         if record is None:
             raise ValueError("그런 번호의 수집이 없습니다. automaticrest run show 명령으로 보세요.")
+    keys = KeyStore(audit=audit)
     count, done = record.piece_count, record.pieces_done
     if done == count:
         out.line(f"이미 끝난 수집입니다: {record.run_id}")
     else:
         out.note(f"이어받습니다: {record.dataset}, 조각 {count}개 가운데 {count - done}개 남음")
+        if record.dataset in CATALOG:
+            _note_expiry(CATALOG[record.dataset].dataset.connection, keys, out)
     with _Watch(out, count, done) as watch:
         watch.start(record.run_id)
         result = resume(
             record.run_id,
-            keys=KeyStore(audit=audit),
+            keys=keys,
             audit=audit,
             on_piece=watch.report,
             on_send=watch.report_send,
