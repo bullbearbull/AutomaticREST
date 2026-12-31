@@ -649,15 +649,20 @@ def _same_number(left: str, right: str) -> bool:
     return left_number == right_number
 
 
+def _error_message(payload: Mapping[str, Any]) -> str | None:
+    """응답 또는 중첩된 `Response` 객체에서 오류 문구를 찾는다."""
+    for candidate in (payload, payload.get("Response")):
+        if isinstance(candidate, Mapping):
+            message = _envelope_text(candidate)
+            if message is not None:
+                return message
+    return None
+
+
 def _denied_message(body: bytes, payload: Mapping[str, Any] | None) -> str | None:
     """HTTP 200으로 온 인증 오류 응답이면 안내 글을 돌려주고, 아니면 `None`."""
     if payload is not None:
-        for candidate in (payload, payload.get("Response")):
-            if isinstance(candidate, Mapping):
-                message = _envelope_text(candidate)
-                if message is not None:
-                    return message
-        return None
+        return _error_message(payload)
     message = _xml_envelope_text(body)
     if message is not None:
         return message
@@ -678,7 +683,7 @@ def _version_page_from_body(body: bytes, status: int) -> _ListPage:
     """판 목록 응답 본문을 한 쪽으로 푼다. 오류 모양이나 해석 못 한 본문은 `ApiError`."""
     payload = decode_json_object(body)
     if status != HTTP_OK:
-        message = None if payload is None else _envelope_text(payload)
+        message = None if payload is None else _error_message(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     message = _denied_message(body, payload)
     if message is not None:
@@ -708,6 +713,8 @@ def _version_row(
 ) -> dict[str, Any]:
     """판 한 행을 정해진 칸 순서로 만들고, 다른 법령의 행이면 `ApiError`를 낸다."""
     row: dict[str, Any] = {name: _found_text(raw, name, status) for name in LIST_FIELDS}
+    row["법령일련번호"] = row["법령일련번호"].strip()
+    row["시행일자"] = row["시행일자"].strip()
     if not _same_number(row["법령ID"], law_id):
         raise ApiError(
             SERVICE, INVALID_RESPONSE, "응답의 법령ID가 요청한 법령과 다릅니다.", status=status
@@ -780,7 +787,7 @@ def _text_rows_from_body(
     """판의 전문 응답을 행 목록으로 푼다. 요청한 판과 다르면 `ApiError`를 낸다."""
     payload = decode_json_object(body)
     if status != HTTP_OK:
-        message = None if payload is None else _envelope_text(payload)
+        message = None if payload is None else _error_message(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     message = _denied_message(body, payload)
     if message is not None:
@@ -861,13 +868,13 @@ def _base_fields(
     return {
         "법령ID": _field(info, root, "법령ID", status),
         "법령키": _found_text(root, "법령키", status),
-        "법령일련번호": _found_text(root, "법령일련번호", status) or mst,
+        "법령일련번호": _found_text(root, "법령일련번호", status).strip() or mst,
         "법령명": name,
         "법종구분": _found_text(info, "법종구분", status),
         "소관부처": _found_text(info, "소관부처", status),
-        "공포일자": _field(info, root, "공포일자", status),
+        "공포일자": _field(info, root, "공포일자", status).strip(),
         "공포번호": _field(info, root, "공포번호", status),
-        "시행일자": _field(info, root, "시행일자", status),
+        "시행일자": _field(info, root, "시행일자", status).strip(),
     }
 
 

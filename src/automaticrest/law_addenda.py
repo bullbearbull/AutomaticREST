@@ -549,6 +549,8 @@ def _is_number_dot(segment: str, previous: str, following: str) -> bool:
         return True
     if len(segment) == 1 and "가" <= segment <= "하":
         return True
+    if re.search(r"\d{4}\.\s*\d{1,2}\.\s*\d{1,2}$", segment) is not None:
+        return True
     if previous.isdigit() and following.isdigit():
         return True
     return previous.isdigit() and following in (")", ")")
@@ -1017,11 +1019,12 @@ def _looks_expires(body: str) -> bool:
 
 def _expires_until(body: str, act_start: date | None, promulgated: date) -> date | None:
     """효력이 끝나는 날을 계산한다."""
-    dated = _FULL_DATE.search(body) or _DOT_DATE.search(body)
-    if dated is not None:
-        if not body[dated.end() :].lstrip().startswith("까지"):
-            return None
-        return _safe_date(int(dated.group(1)), int(dated.group(2)), int(dated.group(3)))
+    dates = [*_FULL_DATE.finditer(body), *_DOT_DATE.finditer(body)]
+    for dated in dates:
+        if body[dated.end() :].lstrip().startswith("까지"):
+            return _safe_date(int(dated.group(1)), int(dated.group(2)), int(dated.group(3)))
+    if dates:
+        return None
     matched = _DURATION.search(body)
     if matched is None:
         return None
@@ -1040,12 +1043,12 @@ def _expires_until(body: str, act_start: date | None, promulgated: date) -> date
 
 def _start_day(body: str, promulgated: date) -> date | None:
     """시행일을 계산한다."""
-    for dated in (_FULL_DATE.search(body), _DOT_DATE.search(body)):
-        if dated is None:
-            continue
-        if not body[dated.end() :].lstrip().startswith("부터"):
-            return None
-        return _safe_date(int(dated.group(1)), int(dated.group(2)), int(dated.group(3)))
+    dates = [*_FULL_DATE.finditer(body), *_DOT_DATE.finditer(body)]
+    for dated in dates:
+        if body[dated.end() :].lstrip().startswith("부터"):
+            return _safe_date(int(dated.group(1)), int(dated.group(2)), int(dated.group(3)))
+    if dates:
+        return None
     matched = _START_GAP.search(body)
     if matched is not None:
         end = _add_period(promulgated, int(matched.group(1)), matched.group(2))
