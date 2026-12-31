@@ -14,22 +14,22 @@ import subprocess
 import sys
 import urllib.error
 import warnings
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from automaticrest import outbound
+from automaticrest import keys, outbound
 from automaticrest.audit import AuditLog, PieceRef
 from automaticrest.catalog import CATALOG
 from automaticrest.cli import main
 from automaticrest.collect.client import ApiLimitExceeded
 from automaticrest.connections import CONNECTIONS, ConnectionStore
-from automaticrest.keys import KeyStore
+from automaticrest.keys import KeyDetails, KeyStore
 from automaticrest.load import DataStore
 from automaticrest.runner import collect
-from tests.conftest import FakeTime
+from tests.conftest import FakeKeychain, FakeTime
 from tests.fake_apis import FakeApis
 
 KEY = "abcdefghij0123456789abcdefghij01"
@@ -233,7 +233,7 @@ def test_key_set_status_and_remove(
     assert main(["key", "status"]) == 0
     lines = {line.split()[0]: line for line in capsys.readouterr().out.splitlines()}
     assert list(lines) == list(CONNECTIONS)
-    assert "****ij01  이 PC에 보관" in lines["krx"]
+    assert "****ij01  파일(암호화하지 않음)" in lines["krx"]
     assert "없음" in lines["ecos"]
     assert "필요 없음" in lines["worldbank"]
     assert main(["key", "remove", "krx"]) == 0
@@ -251,10 +251,16 @@ def test_the_law_key_is_hidden_completely(
     assert _json(capsys)["keys"] == [
         {
             "connection": "law",
+            "address": "https://www.law.go.kr",
             "required": True,
             "environment_variable": "AUTOMATICREST_LAW_OC",
             "source": "environment",
+            "encrypted": False,
             "masked": "****",
+            "issued_on": None,
+            "expires_on": None,
+            "days_left": None,
+            "memo": "",
         }
     ]
 
@@ -283,7 +289,7 @@ def test_the_sec_connections_share_one_contact(
     assert "미국 SEC EDGAR 연락처를 보관했습니다: ****\n" in capsys.readouterr().out
     assert main(["key", "status", "--json"]) == 0
     found = {key["connection"]: key["source"] for key in _json(capsys)["keys"]}
-    assert (found["sec"], found["sec_www"]) == ("saved", "saved")
+    assert (found["sec"], found["sec_www"]) == ("file", "file")
     assert main(["key", "remove", "sec_www"]) == 0
     assert "미국 SEC EDGAR 연락처를 지웠습니다" in capsys.readouterr().out
     assert KeyStore().find("sec") is None
@@ -341,6 +347,156 @@ def test_key_set_does_not_ask_when_no_key_is_needed(
     _type_key(monkeypatch, KEY)
     assert main(["key", "set", "worldbank"]) == 2
     assert "필요 없습니다" in capsys.readouterr().err
+
+
+def test_key_set_keeps_dates_and_tells_how_to_add_them(
+    apis: FakeApis, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _type_key(monkeypatch, KEY)
+    assert main(["key", "set", "kosis"]) == 0
+    shown = capsys.readouterr().err
+    assert "승인받은 날부터 2년" in shown
+    assert "automaticrest key note kosis --expires" in shown
+    dates = ["--issued", "2026-12-01", "--expires", "2099-12-01", "--memo", "회사 계정"]
+    assert main(["key", "set", "kosis", *dates]) == 0
+    assert "key note" not in capsys.readouterr().err
+    assert main(["key", "status", "kosis"]) == 0
+    line = capsys.readouterr().out
+    assert "https://kosis.kr" in line
+    assert "발급 2026-12-01, 만료 2099-12-01(" in line
+    assert "일 남음), 메모: 회사 계정" in line
+    _type_key(monkeypatch, CONTACT)
+    assert main(["key", "set", "sec"]) == 0
+    assert "만료일" not in capsys.readouterr().err
+
+
+def test_key_note_changes_only_what_is_given(
+    apis: FakeApis, capsys: pytest.CaptureFixture[str]
+) -> None:
+    KeyStore().save("ecos", KEY, KeyDetails(date(2026, 12, 1), date(2028, 12, 1), "메모"))
+    assert main(["key", "note", "ecos", "--expires", "2030-12-01"]) == 0
+    assert "발급 2026-12-01, 만료 2030-12-01(" in capsys.readouterr().out
+    assert main(["key", "note", "ecos", "--issued", "none", "--memo", "", "--json"]) == 0
+    found = _json(capsys)
+    assert (found["issued_on"], found["expires_on"], found["memo"]) == (None, "2030-12-01", "")
+    assert KeyStore().require("ecos") == KEY
+    assert main(["key", "note", "ecos"]) == 2
+    assert "--expires" in capsys.readouterr().err
+    assert main(["key", "note", "kosis", "--memo", "메모"]) == 2
+    assert "보관하고 있지 않습니다" in capsys.readouterr().err
+    assert main(["key", "note", "ecos", "--memo", f"키 {KEY}"]) == 2
+    output = capsys.readouterr()
+    assert "키를 적지" in output.err
+    assert KEY not in output.out + output.err
+    with pytest.raises(SystemExit):
+        main(["key", "note", "ecos", "--expires", "내년"])
+    assert "2026-12-31 모양" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("days", "expected", "urgent"),
+    [
+        (31, None, False),
+        (30, "30일 남았습니다", False),
+        (7, "7일 남았습니다", True),
+        (-1, "지났습니다", False),
+    ],
+)
+def test_a_key_that_expires_soon_is_told_but_still_used(
+    days: int,
+    expected: str | None,
+    urgent: bool,
+    apis: FakeApis,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    KeyStore().save("ecos", KEY, KeyDetails(expires_on=date.today() + timedelta(days=days)))
+    ConnectionStore().enable("ecos")
+    example = ["collect", "ecos_table"]
+    for args in (example, ["key", "status"]):
+        assert main(args) == 0
+        shown = capsys.readouterr().err
+        assert ("만료일" in shown) == (expected is not None)
+        assert (expected or "") in shown
+        assert ("지금 사이트에서" in shown) == urgent
+
+
+def test_keys_move_from_files_to_the_keychain(
+    apis: FakeApis,
+    fresh_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    KeyStore().save("ecos", KEY)
+    fake = FakeKeychain()
+    monkeypatch.setattr(keys, "open_keychain", fake.open)
+    assert main(["key", "status"]) == 0
+    output = capsys.readouterr()
+    assert "****ij01  파일(암호화하지 않음)" in output.out
+    assert "automaticrest key move" in output.err
+
+    monkeypatch.setattr("sys.stdin", io.StringIO("y\n"))
+    assert main(["key", "move"]) == 1
+    assert "터미널" in capsys.readouterr().err
+    _type(monkeypatch, "n\n")
+    assert main(["key", "move"]) == 1
+    assert "예전 버전의 automaticrest는" in capsys.readouterr().out
+    assert KeyStore().files() == ["ecos"]
+    _type(monkeypatch, "y\n")
+    assert main(["key", "move"]) == 0
+    output = capsys.readouterr()
+    assert "키체인으로 옮겼습니다: ecos" in output.out
+    assert "백업" in output.err
+    assert main(["key", "move"]) == 0
+    assert "옮길 키가 없습니다" in capsys.readouterr().out
+
+    assert main(["key", "status", "ecos", "--json"]) == 0
+    [found] = _json(capsys)["keys"]
+    assert (found["source"], found["encrypted"]) == ("keychain", True)
+    assert main(["audit", "show"]) == 0
+    assert "키를 키체인으로 옮김  ecos" in capsys.readouterr().out
+
+
+def test_a_new_key_tells_that_the_old_file_goes_away(
+    apis: FakeApis, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    KeyStore().save("ecos", KEY)
+    monkeypatch.setattr(keys, "open_keychain", FakeKeychain().open)
+    _type_key(monkeypatch, "")
+    assert main(["key", "set", "ecos"]) == 1
+    assert "예전 키 파일을 지웁니다" in capsys.readouterr().out
+    assert KeyStore().files() == ["ecos"]
+
+
+def test_a_locked_keychain_tells_what_to_do(
+    apis: FakeApis,
+    keychain: FakeKeychain,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    KeyStore().save("ecos", KEY)
+    ConnectionStore().enable("ecos")
+    keychain.locked = True
+    example = ["collect", "ecos_table"]
+    assert main([*example, "--json"]) == 1
+    error = _json(capsys)["error"]
+    assert error["name"] == "KeyLockedError"
+    assert "automaticrest key allow" in error["message"]
+    assert main(["key", "status"]) == 1
+    assert capsys.readouterr().err.count("automaticrest key allow") == 1
+    assert (apis.requests, keychain.windows) == ([], 0)
+
+    assert main(["key", "allow"]) == 0
+    assert "읽을 수 있습니다" in capsys.readouterr().out
+    assert keychain.windows == 1
+    assert main(example) == 0
+
+
+def test_key_move_and_allow_are_only_for_a_mac(capsys: pytest.CaptureFixture[str]) -> None:
+    KeyStore().save("ecos", KEY)
+    assert main(["key", "move"]) == 2
+    assert main(["key", "allow"]) == 2
+    assert capsys.readouterr().err.count("맥에") == 2
+    assert KeyStore().require("ecos") == KEY
 
 
 def test_dataset_list_shows_every_dataset(capsys: pytest.CaptureFixture[str]) -> None:

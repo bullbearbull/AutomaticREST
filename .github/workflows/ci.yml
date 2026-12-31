@@ -47,4 +47,7 @@ jobs:
       - name: 의존성 설치
         run: uv sync --frozen --python "${{ matrix.python }}"
       - name: pytest
+        env:
+          # 맥에서는 진짜 키체인에도 가짜 키를 넣어 본다. 끝나면 지운다.
+          AUTOMATICREST_TEST_KEYCHAIN: ${{ runner.os == 'macOS' && '1' || '' }}
         run: uv run --frozen pytest

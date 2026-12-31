@@ -57,6 +57,8 @@ class Limits:
 
 #: 서비스가 초당 한도를 알려 주지 않을 때 쓰는 수.
 _PER_SECOND = 1
+#: 키를 쓸 수 있는 기간을 확인하지 못한 서비스에서 보여 주는 말.
+_KEY_LIFE = "키를 받은 사이트에서 날짜를 확인하세요."
 _EDINET_TERMS = (
     "상업적으로도 쓸 수 있고, 출처(EDINET 사이트의 주소와 PDL1.0)를 표시해야 합니다. "
     "고치거나 가공해서 쓰면 그 사실도 적어야 합니다."
@@ -78,7 +80,8 @@ class Connection:
     프리셋의 클라이언트를 만들며, 키의 모양이 틀리면 `ValueError`를 낸다. `key_hidden`이 참이면
     키의 끝 4자리도 보여 주지 않는다. 키 대신 연락처를 받는 서비스면 `key_label`에 그 이름을
     적고, 키와 똑같이 보관하고 가린다. 다른 연결의 키를 함께 쓰면 `key_from`이 그 연결의
-    이름이고, 키는 그쪽에 하나만 보관한다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
+    이름이고, 키는 그쪽에 하나만 보관한다. `key_life`는 키를 쓸 수 있는 기간이고, 비어 있으면
+    만료되지 않는다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
 
     `limits`는 서비스가 정한 요청 한도다. 한도를 API마다 따로 세는 서비스면 `api_segments`가
     API 하나를 가리키는 경로 조각의 수이고, 0이면 연결 전체를 함께 센다. 같은 서비스가 받는 요청을
@@ -98,6 +101,7 @@ class Connection:
     key_hidden: bool = False
     key_label: str = "API 키"
     key_from: str | None = None
+    key_life: str = _KEY_LIFE
     terms: str = ""
     limits: Limits = Limits(second=_PER_SECOND)
     api_segments: int = 0
@@ -131,6 +135,7 @@ def _connection(
     key_hidden: bool = False,
     key_label: str = "API 키",
     key_from: str | None = None,
+    key_life: str = _KEY_LIFE,
     terms: str = "",
     limits: Limits = Limits(second=_PER_SECOND),
     api_segments: int = 0,
@@ -148,6 +153,7 @@ def _connection(
         key_hidden,
         key_label,
         key_from,
+        key_life,
         terms,
         limits,
         api_segments,
@@ -179,6 +185,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_segment=3,
             key_env=ecos.KEY_ENV_VAR,
             client=ecos.EcosClient,
+            key_life="받은 날부터 2년이고, 끝나기 전에 신청하면 2년씩 늘어납니다.",
             terms="출처를 표시해야 합니다. 한국은행이 아닌 기관이 만든 통계는 상업적으로 쓰려면 "
             "그 기관의 승인을 받아야 합니다.",
         ),
@@ -205,6 +212,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_param=finlife.KEY_PARAM,
             key_env=finlife.KEY_ENV_VAR,
             client=finlife.FinlifeClient,
+            key_life="12개월 동안 쓰지 않으면 지워집니다.",
             terms="이용약관이 받은 정보를 복제하거나 저장하거나 전송하는 것을 금지합니다. "
             "모으기 전에 약관을 확인하세요.",
             # 개인의 하루 한도. 법인과 단체는 횟수를 제한하지 않는다.
@@ -228,6 +236,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_param=kosis.KEY_PARAM,
             key_env=kosis.KEY_ENV_VAR,
             client=kosis.KosisClient,
+            key_life="승인받은 날부터 2년이고, 끝나기 한 달 전부터 마이페이지에서 늘립니다.",
             terms="출처를 표시해야 하고, 받은 그대로 제3자에게 유료로 제공할 수 없습니다.",
             limits=Limits(second=_PER_SECOND, minute=200),
         ),
@@ -238,6 +247,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             krx.BASE_URL,
             key_env=krx.KEY_ENV_VAR,
             client=krx.KrxClient,
+            key_life="1년이고, 신청해서 늘립니다.",
             terms="비상업적인 목적으로만 쓸 수 있고, 제3자에게 제공할 수 없습니다. "
             "API마다 이용 승인을 받아야 합니다.",
             limits=Limits(second=_PER_SECOND, day=10_000, korean_day=True),
@@ -285,6 +295,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             client=sec.SecClient,
             key_hidden=True,
             key_label=sec.CONTACT_LABEL,
+            key_life="",
             terms=_SEC_TERMS,
             limits=Limits(second=9),
         ),
@@ -298,6 +309,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_hidden=True,
             key_label=sec.CONTACT_LABEL,
             key_from=sec.SERVICE,
+            key_life="",
             terms=_SEC_TERMS,
             limits=Limits(second=9),
             counted_with=sec.SERVICE,
@@ -323,6 +335,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_env="AUTOMATICREST_DB_TOKEN",
             client=ApiKey,
             key_label="토큰",
+            key_life="토큰을 발급한 서버에서 날짜를 확인하세요.",
             limits=Limits(minute=60, day=10_000),
             address="http://localhost:8710",
         ),

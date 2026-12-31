@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import sys
+from contextlib import closing
+from dataclasses import replace
+from datetime import date, timedelta
 from pathlib import Path
 
 import pytest
@@ -12,7 +15,8 @@ from automaticrest import keys
 from automaticrest.audit import AuditLog, AuditLogError
 from automaticrest.collect.client import MissingApiKeyError
 from automaticrest.connections import CONNECTIONS, ConnectionStore
-from automaticrest.keys import KeyStore, KeyStoreError
+from automaticrest.files import lock_file
+from automaticrest.keys import KeyDetails, KeyStore, KeyStoreError
 
 KEY = "abcdefghij0123456789abcdefghij01"
 OTHER = "zyxwvutsrq9876543210zyxwvutsrq98"
@@ -44,7 +48,7 @@ def test_a_saved_key_is_found_by_the_next_run(name: str, fresh_home: Path) -> No
     KeyStore().save(name, f"  {key}\n")
     found = KeyStore().find(name)
     assert found is not None
-    assert (found.key.secret, found.source) == (key, "saved")
+    assert (found.key.secret, found.source) == (key, "file")
     assert KeyStore().require(name) == key
     assert [path.name for path in (fresh_home / "config" / "keys").iterdir()] == [
         "sec.key" if name == "sec_www" else f"{name}.key"
@@ -182,10 +186,72 @@ def test_a_broken_key_file_can_be_removed(fresh_home: Path) -> None:
     assert KeyStore().require("ecos") == KEY
 
 
-def test_all_values_skips_what_cannot_be_read(
+def test_only_the_keys_this_program_used_are_known(monkeypatch: pytest.MonkeyPatch) -> None:
+    KeyStore().save("ecos", KEY)
+    monkeypatch.setattr(keys, "_SEEN", {})
+    monkeypatch.setenv("AUTOMATICREST_KOSIS_API_KEY", OTHER)
+    assert keys.known_values() == [OTHER]
+    KeyStore().require("ecos")
+    assert keys.known_values() == [OTHER, KEY]
+
+
+def test_dates_and_a_memo_are_kept_next_to_the_key(fresh_home: Path) -> None:
+    details = KeyDetails(date(2026, 12, 1), date(2028, 12, 1), "회사 계정")
+    KeyStore().save("ecos", KEY, details)
+    found = KeyStore().find("ecos")
+    assert found is not None
+    assert found.details == details
+    changed = replace(details, expires_on=date(2030, 12, 1))
+    KeyStore().describe("ecos", changed)
+    assert KeyStore().find("ecos") == replace(found, details=changed)
+    KeyStore().save("ecos", OTHER)
+    found = KeyStore().find("ecos")
+    assert found is not None
+    assert found.details == KeyDetails()
+    KeyStore().describe("ecos", details)
+    assert KeyStore().remove("ecos")
+    assert list((fresh_home / "config" / "keys").iterdir()) == []
+
+
+@pytest.mark.parametrize("text", ["", "[]", '{"expires_on": "언젠가"}', '{"memo": "가\\n나"}'])
+def test_a_key_works_without_readable_dates(text: str, fresh_home: Path) -> None:
+    KeyStore().save("ecos", KEY, KeyDetails(memo="메모"))
+    (fresh_home / "config" / "keys" / "ecos.json").write_text(text, encoding="utf-8")
+    found = KeyStore().find("ecos")
+    assert found is not None
+    assert (found.key.secret, found.details) == (KEY, KeyDetails())
+
+
+def test_wrong_details_are_refused() -> None:
+    with pytest.raises(ValueError, match="빠릅니다"):
+        KeyDetails(date(2026, 12, 2), date(2026, 12, 1))
+    for memo in ("가" * 201, "가\n나"):
+        with pytest.raises(ValueError, match="메모"):
+            KeyDetails(memo=memo)
+    with pytest.raises(ValueError, match="키를 적지") as info:
+        KeyStore().save("ecos", KEY, KeyDetails(memo=f"키는 {KEY}"))
+    assert KEY not in str(info.value)
+    with pytest.raises(ValueError, match="보관하고 있지 않습니다"):
+        KeyStore().describe("ecos", KeyDetails(memo="메모"))
+    assert KeyStore().find("ecos") is None
+
+
+def test_days_left_counts_from_today() -> None:
+    assert KeyDetails().days_left is None
+    assert KeyDetails(expires_on=date.today() + timedelta(days=30)).days_left == 30
+    assert KeyDetails(expires_on=date.today() - timedelta(days=1)).days_left == -1
+
+
+def test_two_programs_do_not_change_keys_together(
     fresh_home: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     KeyStore().save("ecos", KEY)
-    monkeypatch.setenv("AUTOMATICREST_KOSIS_API_KEY", OTHER)
-    (fresh_home / "config" / "keys" / "fred.key").write_bytes(b"\xff")
-    assert KeyStore().all_values() == [KEY, OTHER]
+    monkeypatch.setattr(keys, "_LOCK_TIMEOUT", 0.0)
+    lock = lock_file(fresh_home / "config" / "keys.lock", 0.0)
+    assert lock is not None
+    with closing(lock):
+        with pytest.raises(KeyStoreError, match="다른 곳에서"):
+            KeyStore().save("ecos", OTHER)
+        assert KeyStore().require("ecos") == KEY
+    KeyStore().save("ecos", OTHER)
+    assert KeyStore().require("ecos") == OTHER
