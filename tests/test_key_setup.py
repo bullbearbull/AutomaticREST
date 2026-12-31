@@ -249,7 +249,15 @@ def test_a_wrong_form_is_refused_without_repeating_it(
     assert KeyStore().find("ecos") is None
 
 
-def test_only_one_of_many_threads_adds_the_key(keychain: FakeKeychain) -> None:
+@pytest.fixture(params=["keychain", "file"])
+def storage(request: pytest.FixtureRequest) -> str:
+    """키를 두는 곳. 맥의 키체인과, 다른 곳에서 쓰는 파일."""
+    if request.param == "keychain":
+        request.getfixturevalue("keychain")
+    return str(request.param)
+
+
+def test_only_one_of_many_threads_adds_the_key(storage: str) -> None:
     values = [f"{KEY}{number:02}" for number in range(8)]
 
     def add(value: str) -> str | None:
@@ -261,18 +269,19 @@ def test_only_one_of_many_threads_adds_the_key(keychain: FakeKeychain) -> None:
 
     with ThreadPoolExecutor(8) as pool:
         kept = [value for value in pool.map(add, values) if value is not None]
-    assert kept == [KeyStore().require("ecos")]
+    found = KeyStore().find("ecos")
+    assert found is not None
+    assert (kept, found.source) == ([found.key.secret], storage)
 
 
-def test_threads_that_add_different_keys_keep_them_all(keychain: FakeKeychain) -> None:
+def test_threads_that_add_different_keys_keep_them_all(storage: str) -> None:
     names = [name for name in WITH_KEY if CONNECTIONS[name].key_from is None]
     with ThreadPoolExecutor(8) as pool:
         listed = [pool.submit(list_connections) for _ in range(4)]
         list(pool.map(lambda name: add_key(name, _key(name)), names))
     assert all(len(each.result()) == len(SHOWN) for each in listed)
-    assert {each["connection"] for each in list_connections() if each["key"] == "saved"} == set(
-        WITH_KEY
-    )
+    kept = {each["connection"]: each["stored_in"] for each in list_connections() if each["key"]}
+    assert kept == dict.fromkeys(WITH_KEY, storage)
 
 
 # 확인
