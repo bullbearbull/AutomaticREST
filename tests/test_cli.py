@@ -295,6 +295,18 @@ def test_the_sec_connections_share_one_contact(
     assert KeyStore().find("sec") is None
 
 
+@pytest.mark.parametrize("name", ["krx", "sec"])
+def test_key_set_tells_where_to_get_the_key(
+    name: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _type_key(monkeypatch, CONTACT if name == "sec" else KEY)
+    assert main(["key", "set", name, "--json"]) == 0
+    output = capsys.readouterr()
+    connection = CONNECTIONS[name]
+    assert connection.signup_note in output.err
+    assert (f"받는 곳: {connection.signup_url}" in output.err) == (name == "krx")
+
+
 def test_key_set_says_that_the_environment_comes_first(
     apis: FakeApis, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

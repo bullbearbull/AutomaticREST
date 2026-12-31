@@ -28,8 +28,10 @@ from automaticrest.catalog import CATALOG
 from automaticrest.cli import main
 from automaticrest.collect.client import CollectError, RateLimiter
 from automaticrest.connections import CONNECTIONS, ConnectionStore, get_key_connection
-from automaticrest.keys import KeyStore
+from automaticrest.key_setup import CHECKS, KeyCheck, add_key, check_key, list_connections
+from automaticrest.keys import KeyExistsError, KeyStore
 from automaticrest.runner import collect
+from tests.conftest import FakeTime
 from tests.fake_apis import FakeApis
 
 #: 가짜 키 — 영문 소문자와 숫자 32자(FRED와 KRX가 받는 모양). 어디를 다섯 글자 잘라도 16진수에
@@ -356,6 +358,56 @@ def test_an_error_in_python_does_not_show_the_key(name: str, ending: str, apis: 
         collect(plan, limiter=RateLimiter(0.0))
     shown = "".join(traceback.format_exception(info.type, info.value, info.tb)) + repr(info.value)
     _assert_hidden(shown.encode(), KEYS[name], "오류")
+
+
+def _check(name: str, key: str, ending: str, apis: FakeApis) -> KeyCheck | None:
+    """대역이 정한 대로 끝나는 확인. 사람이 도중에 멈추면 결과가 없다."""
+    _end(apis, ending)
+    try:
+        return check_key(name, value=key, enable=True)
+    except KeyboardInterrupt:
+        return None
+
+
+@pytest.mark.parametrize("name", CHECKS)
+def test_checking_a_key_does_not_show_or_keep_it(
+    name: str, tmp_path: Path, apis: FakeApis, fake_time: FakeTime
+) -> None:
+    key = KEYS[name]
+    for ending in ENDINGS:
+        found = _check(name, key, ending, apis)
+        assert (found is None) == (ending == "interrupt")
+        assert found is None or (found["result"] == "ok") == (ending == "rows")
+        _assert_hidden(json.dumps(found, ensure_ascii=False).encode(), key, f"{ending}의 결과")
+        fake_time.now += 1.0
+    assert set(apis.keys) == {key}
+    assert len(apis.keys) == len(ENDINGS)
+    # 확인만 한 키는 보관하지 않으므로 어느 파일에도 없다.
+    assert not (tmp_path / "automaticrest-home" / "config" / "keys").exists()
+    _assert_files_hide(tmp_path, key, name)
+
+
+@pytest.mark.parametrize("ending", ["api-error", "url-error"])
+def test_checking_an_encoded_portal_key_hides_both_forms(
+    ending: str, tmp_path: Path, apis: FakeApis
+) -> None:
+    encoded = urllib.parse.quote(SYMBOL_KEY, safe="")
+    found = _check("data.go.kr", encoded, ending, apis)
+    assert set(apis.keys) == {SYMBOL_KEY}
+    for key in (SYMBOL_KEY, encoded):
+        _assert_hidden(json.dumps(found, ensure_ascii=False).encode(), key, "결과")
+        _assert_files_hide(tmp_path, key, "data.go.kr")
+
+
+@pytest.mark.parametrize("name", [name for name in KEYS if name != "db"])
+def test_adding_and_listing_keys_does_not_show_them(name: str, tmp_path: Path) -> None:
+    key = KEYS[name]
+    shown = json.dumps([add_key(name, key, note="메모"), list_connections()])
+    _assert_hidden(shown.encode(), key, "결과")
+    with pytest.raises(KeyExistsError) as info:
+        add_key(name, key)
+    _assert_hidden(repr(info.value).encode(), key, "오류")
+    _assert_files_hide(tmp_path, key, name)
 
 
 @pytest.mark.parametrize("content", [b"\xff\xfe" + SYMBOL_KEY.encode(), SYMBOL_KEY.encode() * 2000])

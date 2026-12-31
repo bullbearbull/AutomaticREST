@@ -10,7 +10,7 @@ import urllib.request
 from collections.abc import Mapping
 from contextlib import suppress
 from email.utils import parsedate_to_datetime
-from http.client import BadStatusLine, HTTPMessage, IncompleteRead
+from http.client import BadStatusLine, HTTPException, HTTPMessage, IncompleteRead
 from typing import IO, NamedTuple
 
 from automaticrest.audit import AuditLog, AuditLogError, PieceRef, request_content
@@ -34,6 +34,9 @@ from automaticrest.limits import MAX_WAIT, LimitStore, RequestCounter, moment, r
 
 #: 다시 보내기 전에 기다리는 시간(초). 이 수만큼만 다시 보낸다.
 RETRY_DELAYS = (2.0, 5.0, 15.0)
+
+#: 응답이 도중에 끊기거나 HTTP의 모양이 아닐 때 나는 오류의 뿌리. 글에 받은 것이 들어 있을 수 있다.
+BROKEN_REPLY: type[Exception] = HTTPException
 
 #: 요청 한도를 넘었다는 HTTP 상태.
 _LIMIT_STATUS = 429
@@ -70,7 +73,7 @@ class Outbound:
     요청 한도를 지키려고 1분까지는 기다렸다 보내고, 더 기다려야 하면 보내지 않고
     `RequestLimitReached`를 낸다. 연결하지 못했거나 서비스가 잠깐 멈춘 것(502, 503, 504)이면
     `RETRY_DELAYS`만큼 쉬며 다시 보낸다. 서비스의 인증서를 확인하지 못했거나 서비스가 한도를
-    넘었다고 답하면(429) 바로 멈춘다.
+    넘었다고 답하면(429) 바로 멈춘다. `retry`가 거짓이면 다시 보내지 않는다.
     """
 
     def __init__(
@@ -80,12 +83,14 @@ class Outbound:
         store: ConnectionStore | None = None,
         piece: PieceRef | None = None,
         audit: AuditLog | None = None,
+        retry: bool = True,
     ) -> None:
         """연결 이름, 켜고 끈 상태를 읽을 곳, 기록에 함께 적을 수집의 조각, 감사 로그를 받는다."""
         self._connection = get_connection(name)
         self._store = ConnectionStore() if store is None else store
         self._audit = AuditLog() if audit is None else audit
         self._piece = piece
+        self._retry = retry
         self._limits = LimitStore()
         self._counter = RequestCounter()
 
@@ -96,7 +101,8 @@ class Outbound:
         headers: Mapping[str, str] | None = None,
     ) -> tuple[int, bytes]:
         """요청을 보내 (상태 코드, 본문)을 돌려준다. 꺼진 연결이면 `ConnectionDisabledError`."""
-        for attempt, delay in enumerate(RETRY_DELAYS, start=1):
+        delays = RETRY_DELAYS if self._retry else ()
+        for attempt, delay in enumerate(delays, start=1):
             wait = delay
             try:
                 reply = self._send_once(url, timeout, headers, attempt)
@@ -109,7 +115,7 @@ class Outbound:
                 if reply.status not in _RETRIED_STATUSES or wait > MAX_WAIT:
                     return reply.status, reply.body
             time.sleep(wait)
-        reply = self._send_once(url, timeout, headers, len(RETRY_DELAYS) + 1)
+        reply = self._send_once(url, timeout, headers, len(delays) + 1)
         return reply.status, reply.body
 
     def post(
