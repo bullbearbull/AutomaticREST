@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import datetime
+import math
 import re
 import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
@@ -97,7 +98,7 @@ class EcosClient:
         self._api_key = resolve_api_key(api_key, KEY_ENV_VAR)
         self._transport: Transport = urllib_transport if transport is None else transport
         self._limiter = RateLimiter() if limiter is None else limiter
-        self._timeout = timeout
+        self._timeout = _check_timeout(timeout)
 
     def __repr__(self) -> str:
         """키 값 대신 가린 표시만 보여 준다."""
@@ -217,6 +218,8 @@ def _rows_from_body(
     if not isinstance(section, dict):
         raise ApiError(SERVICE, "invalid-response", "응답에 서비스 결과가 없습니다.", status=status)
     total = _int_field(section, "list_total_count")
+    if str(section.get("list_total_count")).strip().startswith("-"):
+        raise ApiError(SERVICE, "invalid-response", "전체 건수가 음수입니다.", status=status)
     row = section.get("row")
     if isinstance(row, dict):
         row = [row] if row else None
@@ -345,6 +348,19 @@ def _text(value: Any) -> str:
 def _int_field(payload: dict[str, Any], name: str) -> int | None:
     """JSON 값에서 정수를 꺼낸다. 참·거짓과 짧은 ASCII 숫자가 아닌 값은 `None`."""
     return read_int(payload.get(name))
+
+
+def _check_timeout(value: object) -> float:
+    """`timeout`이 0보다 큰 유한한 숫자인지 확인해 실수로 돌려준다."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.")
+    try:
+        seconds = float(value)
+    except OverflowError:
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.")
+    return seconds
 
 
 def _rows(value: Any) -> list[dict[str, Any]]:

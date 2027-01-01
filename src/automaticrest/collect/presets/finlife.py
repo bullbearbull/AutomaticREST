@@ -150,6 +150,8 @@ class FinlifeClient:
             check_page_echo(SERVICE, "now_page_no", page_no, page.now_page_no, has_rows=has_rows)
             base.extend(page.base)
             options.extend(page.options)
+            if has_rows and page.max_page_no == 0:
+                raise _invalid(_BAD_PAGE_COUNT, HTTP_OK)
             if not has_rows and page_no > 1:
                 raise _invalid(_EMPTY_PAGE, HTTP_OK)
             if page.max_page_no is not None:

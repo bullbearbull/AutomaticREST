@@ -304,6 +304,8 @@ def _check_series_id(series_id: object) -> str:
     token = series_id.strip() if isinstance(series_id, str) else ""
     if not token:
         raise ValueError("시계열 ID가 비어 있습니다.")
+    if _has_lone_surrogate(token):
+        raise ValueError("시계열 ID에 쓸 수 없는 문자가 있습니다.")
     return token
 
 
@@ -312,7 +314,14 @@ def _check_text(text: object) -> str:
     token = text.strip() if isinstance(text, str) else ""
     if not token:
         raise ValueError("검색어가 비어 있습니다.")
+    if _has_lone_surrogate(token):
+        raise ValueError("검색어에 쓸 수 없는 문자가 있습니다.")
     return token
+
+
+def _has_lone_surrogate(token: str) -> bool:
+    """UTF-8로 쓸 수 없는 짝 없는 서로게이트가 있는지 본다."""
+    return any(0xD800 <= ord(char) <= 0xDFFF for char in token)
 
 
 def _check_date(value: object, label: str) -> str:

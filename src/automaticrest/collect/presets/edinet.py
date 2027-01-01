@@ -144,7 +144,9 @@ class EdinetClient:
         day = _check_date(date).isoformat()
         wanted = {"edinetCode": edinet_codes, "docTypeCode": doc_types}
         chosen = {
-            name: set(_filter_list(values)) for name, values in wanted.items() if values is not None
+            name: {_code_key(name, value) for value in _filter_list(values)}
+            for name, values in wanted.items()
+            if values is not None
         }
         with masked_errors(self._api_key.secret):
             status, body = self._get("documents.json", {"date": day, "type": _LIST})
@@ -153,12 +155,17 @@ class EdinetClient:
             if status != HTTP_OK or payload is None or code != HTTP_OK:
                 raise _error(payload, status)
             rows = payload.get("results")
+            count = _result_count(payload)
+            if rows is None and count == 0:
+                rows = []
             if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
                 raise _invalid(SERVICE, "응답에 서류 목록이 없습니다.")
+            if count is not None and count != len(rows):
+                raise _invalid(SERVICE, "응답의 서류 건수가 목록과 맞지 않습니다.")
         found = [
             {"date": day, **row}
             for row in rows
-            if all(row.get(name) in values for name, values in chosen.items())
+            if all(_code_key(name, row.get(name)) in values for name, values in chosen.items())
         ]
         return mask_secret_in_rows(found, self._api_key.secret)
 
@@ -320,6 +327,19 @@ def _status_code(payload: Mapping[str, Any] | None) -> int | None:
     return read_int(metadata.get("status")) if isinstance(metadata, dict) else None
 
 
+def _result_count(payload: Mapping[str, Any]) -> int | None:
+    """응답이 알려 준 서류 건수. 적혀 있지 않으면 `None`이다."""
+    metadata = payload.get("metadata")
+    resultset = metadata.get("resultset") if isinstance(metadata, dict) else None
+    given = resultset.get("count") if isinstance(resultset, dict) else None
+    if given is None:
+        return None
+    count = read_int(given)
+    if count is None or count < 0:
+        raise _invalid(SERVICE, "응답의 서류 건수를 읽을 수 없습니다.")
+    return count
+
+
 def _error(payload: Mapping[str, Any] | None, http_status: int) -> ApiError:
     """오류 응답으로 오류를 만든다. 429는 `ApiLimitExceeded`."""
     code = _status_code(payload)
@@ -353,6 +373,21 @@ def _filter_list(given: str | Iterable[str]) -> list[str]:
     if not all(isinstance(item, str) for item in items):
         raise ValueError("고름값은 글 하나이거나 글의 목록이어야 합니다.")
     return [item.strip() for item in items]
+
+
+def _code_key(name: str, value: object) -> str | None:
+    """고름값과 행의 코드를 견줄 모양으로 바꾼다. 앞의 0과 전각·대소문자는 가리지 않는다."""
+    if isinstance(value, bool) or not isinstance(value, (str, int)):
+        return None
+    text = unicodedata.normalize("NFKC", str(value)).strip()
+    if name == "edinetCode":
+        text = text.upper()
+        if text.startswith("E") and text[1:].isascii() and text[1:].isdigit():
+            return f"E{text[1:].lstrip('0').zfill(5)}"
+        return text
+    if text.isascii() and text.isdigit():
+        return text.lstrip("0") or "0"
+    return text
 
 
 def _looks_like_zip(body: bytes) -> bool:
@@ -404,7 +439,7 @@ def _table(service: str, content: bytes, encoding: str, delimiter: str) -> list[
     try:
         text = content.decode(encoding).removeprefix("\ufeff")
         reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
-        return [cells for cells in reader if cells]
+        return [cells for cells in reader if any(cell.strip() for cell in cells)]
     except (UnicodeDecodeError, csv.Error):
         raise _invalid(service, "CSV를 해석하지 못했습니다.") from None
 

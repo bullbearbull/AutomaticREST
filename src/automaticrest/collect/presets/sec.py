@@ -316,8 +316,8 @@ def collect_sec(
 def cik_code(cik: str) -> str:
     """CIK를 확인하고 앞을 0으로 채운 10자리로 바꾼다."""
     token = cik.strip() if isinstance(cik, str) else ""
-    if _CIK.fullmatch(token) is None:
-        raise ValueError("CIK는 1~10자리 숫자여야 합니다.")
+    if _CIK.fullmatch(token) is None or not token.strip("0"):
+        raise ValueError("CIK는 0이 아닌 1~10자리 숫자여야 합니다.")
     return token.zfill(10)
 
 
@@ -437,10 +437,16 @@ def _invalid(message: str = _UNREADABLE_RESPONSE) -> ApiError:
 def _decode(body: bytes) -> object:
     """본문을 JSON으로 푼다. `0.00001` 같은 실수는 받은 글자를 그대로 둔다."""
     try:
-        parsed: object = json.loads(body, parse_float=str)
+        parsed: object = json.loads(body, parse_float=str, parse_constant=_reject_constant)
     except (ValueError, RecursionError):
         raise _invalid() from None
     return parsed
+
+
+def _reject_constant(value: str) -> object:
+    """JSON에 없는 `NaN`·`Infinity` 같은 상수를 거절한다."""
+    del value
+    raise ValueError("JSON에 없는 상수입니다.")
 
 
 def _object(value: object) -> dict[str, Any]:
@@ -462,7 +468,7 @@ def _padded(cik: object) -> str:
     if isinstance(cik, bool) or not isinstance(cik, (int, str)):
         raise _invalid()
     token = str(cik).strip()
-    if _CIK.fullmatch(token) is None:
+    if _CIK.fullmatch(token) is None or not token.strip("0"):
         raise _invalid()
     return token.zfill(10)
 

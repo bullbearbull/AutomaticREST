@@ -715,6 +715,7 @@ def _version_row(
     row: dict[str, Any] = {name: _found_text(raw, name, status) for name in LIST_FIELDS}
     row["법령일련번호"] = row["법령일련번호"].strip()
     row["시행일자"] = row["시행일자"].strip()
+    row["공포일자"] = row["공포일자"].strip()
     if not _same_number(row["법령ID"], law_id):
         raise ApiError(
             SERVICE, INVALID_RESPONSE, "응답의 법령ID가 요청한 법령과 다릅니다.", status=status

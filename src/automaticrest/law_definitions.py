@@ -10,7 +10,7 @@ _QUOTE = r"[“\"]([^”\"]{1,60})[”\"]"
 #: “비고”란은처럼 서식의 칸을 가리키는 `란`은 정의가 아니다.
 _TERM_IRAN = re.compile(_QUOTE + r"\s*(?:이란|란(?!으로|[은는을를에의이가]))")
 _QUOTED = r"[“\"][^”\"]{1,60}[”\"]"
-_NAMES = _QUOTED + r"(?:\s*(?:,|·|ㆍ|또는|이나|및|와|과)\s*" + _QUOTED + r")*"
+_NAMES = _QUOTED + r"(?:\s*(?:,|·|ㆍ|또는|혹은|이거나|이나|및|와|과)\s*" + _QUOTED + r")*"
 _IRA = re.compile(
     r"이하\s*(?P<scope>[^()“\"]*?에서\s*)?(?:각각\s*)?"
     r"(?P<names>" + _NAMES + r")\s*(?:이라|라)\s*(?P<end>한다|하고|하며)"
@@ -80,6 +80,10 @@ class _Ctx:
     part: str = ""
     chapter: str = ""
     section: str = ""
+    part_key: str = ""
+    chapter_key: str = ""
+    section_key: str = ""
+    headings: int = 0
     article: str = ""
     title: str = ""
     list_article: str = ""
@@ -201,6 +205,10 @@ def _scope_place(scope: str, ctx: _Ctx, place: str) -> str:
         return _article_place(place)
     if scope == "paragraph":
         match = re.match(r"(제\d+조(?:의\d+)?제\d+항(?:의\d+)?)", place)
+        return match.group(1) if match else place
+    if scope == "item":
+        # 항 없이 조 바로 아래에 호가 오는 조문도 있다.
+        match = re.match(r"(제\d+조(?:의\d+)?(?:제\d+항(?:의\d+)?)?제\d+호(?:의\d+)?)", place)
         return match.group(1) if match else place
     return place
 
@@ -391,12 +399,18 @@ def find_definitions(rows: Iterable[Mapping[str, str]]) -> tuple[Definition, ...
                 name = f"제{match.group(1)}{match.group(2)}"
                 if match.group(3):
                     name += f"의{match.group(3)}"
+                # 편마다 장 번호가, 장마다 절 번호가 되풀이될 수 있어 자리를 따로 센다.
+                ctx.headings += 1
+                key = f"{name}#{ctx.headings}"
                 if match.group(2) == "편":
                     ctx.part, ctx.chapter, ctx.section = name, "", ""
+                    ctx.part_key, ctx.chapter_key, ctx.section_key = key, "", ""
                 elif match.group(2) == "장":
                     ctx.chapter, ctx.section = name, ""
+                    ctx.chapter_key, ctx.section_key = key, ""
                 else:
                     ctx.section = name
+                    ctx.section_key = key
             continue
         # 제개정이유와 개정문은 조문이 아니라 설명 글이다.
         if kind in ("부칙", "제개정이유", "개정문") or not text:
@@ -440,6 +454,7 @@ def _heading_ranges(
     headings: list[tuple[int, str, str]] = []
     articles: list[tuple[int, str]] = []
     ctx = _Ctx()
+    count = 0
     for index, row in enumerate(row_list):
         kind = row.get("구분", "")
         if kind == "제목":
@@ -448,7 +463,8 @@ def _heading_ranges(
                 name = f"제{match.group(1)}{match.group(2)}"
                 if match.group(3):
                     name += f"의{match.group(3)}"
-                headings.append((index, name, match.group(2)))
+                count += 1
+                headings.append((index, f"{name}#{count}", match.group(2)))
         elif kind in _REF_LEVELS:
             article = _article_place(_place(row, ctx))
             if article:
@@ -484,7 +500,12 @@ def _make(
 ) -> Definition:
     """범위 자리를 채워 정의 하나를 만든다."""
     resolved = _scope_place(scope, ctx, place) if scope_place is None else scope_place
-    scope_from, scope_to = ranges.get(resolved, ("", ""))
+    key = ""
+    if scope_place is None:
+        key = {"part": ctx.part_key, "chapter": ctx.chapter_key, "section": ctx.section_key}.get(
+            scope, ""
+        )
+    scope_from, scope_to = ranges.get(key or resolved, ("", ""))
     return Definition(
         term=term.strip(),
         place=place,
@@ -559,13 +580,13 @@ def _iran(
         terms = [term]
         head = before.rstrip()
         while True:
-            head = re.sub(r"(?:또는|이나|및|와|과|,|·|ㆍ)\s*$", "", head).rstrip()
+            head = re.sub(r"(?:또는|혹은|이거나|이나|및|와|과|,|·|ㆍ)\s*$", "", head).rstrip()
             joined = re.search(_QUOTE + r"\s*$", head)
             if not joined:
                 break
             terms.insert(0, joined.group(1).strip())
             head = head[: joined.start()].rstrip()
-            if not re.search(r"(?:또는|이나|및|와|과|,|·|ㆍ)\s*$", head):
+            if not re.search(r"(?:또는|혹은|이거나|이나|및|와|과|,|·|ㆍ)\s*$", head):
                 break
         if not scope and not ref_place:
             scope = _explicit_scope(head[-30:])

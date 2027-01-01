@@ -265,13 +265,29 @@ def _find_law(payload: object) -> dict[str, Any] | None:
     return None
 
 
+def _basic_object(value: object) -> Mapping[str, Any] | None:
+    """기본정보 객체를 꺼내며, 한 항목 목록으로 와도 같은 객체로 본다."""
+    if isinstance(value, Mapping):
+        return value
+    if isinstance(value, list):
+        for item in value:
+            if isinstance(item, Mapping) and any(field in item for field in BASIC_FIELDS):
+                return item
+    return None
+
+
 def _basic_info(law: Mapping[str, Any]) -> dict[str, Any]:
     """법령 객체 안에서 기본정보 필드를 가진 객체를 찾는다."""
+    direct = _basic_object(law.get(BASIC_FIELD))
+    if direct is not None and any(field in direct for field in BASIC_FIELDS):
+        basic = {str(key): value for key, value in direct.items()}
+        # 기본정보에 일부만 있으면 법령 객체에 바로 적힌 값으로 채운다.
+        for field in BASIC_FIELDS:
+            if field in law and basic.get(field) in (None, ""):
+                basic[field] = law[field]
+        return basic
     if any(field in law for field in BASIC_FIELDS):
         return {str(key): value for key, value in law.items()}
-    direct = law.get(BASIC_FIELD)
-    if isinstance(direct, Mapping):
-        return {str(key): value for key, value in direct.items()}
     pending: deque[object] = deque(law.values())
     while pending:
         node = pending.popleft()
@@ -307,8 +323,8 @@ def _as_law(node: Mapping[str, Any]) -> dict[str, Any] | None:
     """기본정보 필드가 있으면 법령 객체로 돌려준다."""
     if not _has_basic_info(node):
         return None
-    direct = node.get(BASIC_FIELD)
-    info = direct if isinstance(direct, Mapping) else node
+    direct = _basic_object(node.get(BASIC_FIELD))
+    info = direct if direct is not None else node
     if any(field in info for field in OTHER_KIND_FIELDS) and not any(
         field in info for field in ("법령일련번호", "법령ID", "법령명")
     ):
@@ -320,8 +336,8 @@ def _has_basic_info(node: Mapping[str, Any]) -> bool:
     """법령 객체 또는 기본정보 객체에 안내 필드가 있는지 본다."""
     if any(field in node for field in BASIC_FIELDS):
         return True
-    direct = node.get(BASIC_FIELD)
-    return isinstance(direct, Mapping) and any(field in direct for field in BASIC_FIELDS)
+    direct = _basic_object(node.get(BASIC_FIELD))
+    return direct is not None and any(field in direct for field in BASIC_FIELDS)
 
 
 def _value(value: Any) -> Any:

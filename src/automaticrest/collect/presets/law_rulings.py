@@ -212,7 +212,11 @@ class RulingClient:
             self._limiter.wait()
             status, body = self._transport(self._url(name, number), self._timeout)
             payload = decode_json(body)
-            if status == 404 and (not body.strip() or _empty_target(payload, name)):
+            if status == 404 and (
+                not body.strip()
+                or _empty_target(payload, name)
+                or _not_found_item(body, payload, name)
+            ):
                 return None
             if status != HTTP_OK:
                 _raise_http_error(body, payload, status)
@@ -320,6 +324,13 @@ def _response_envelope(body: bytes, payload: object) -> str | None:
         envelope = _envelope_text(candidate)
         if envelope is not None:
             return envelope
+        # JSON에서도 result·msg 한쪽만 온 오류 응답을 인증 실패로 읽는다.
+        parts = [candidate.get(name) for name in ("result", "msg")]
+        texts = [part.strip() for part in parts if isinstance(part, str) and part.strip()]
+        if texts and all(part is None or isinstance(part, str) for part in parts):
+            fields = frozenset(name for item in SERVICES.values() for name in item.fields)
+            if not _has_filled_record(payload, fields):
+                return " ".join(texts)
     if candidates:
         return None
     root = _xml_root(body)
@@ -349,7 +360,9 @@ def _not_found_item(body: bytes, payload: object, target: str | None = None) -> 
     """항목이 없다는 안내만 왔는지 본다. 실제 항목이 함께 있으면 안내로 보지 않는다."""
     if isinstance(payload, (Mapping, list)):
         services = SERVICES.values() if target is None else (SERVICES[target],)
-        if _has_record(payload, frozenset(name for item in services for name in item.fields)):
+        if _has_filled_record(
+            payload, frozenset(name for item in services for name in item.fields)
+        ):
             return False
         # 안내 옆에 모르는 자료가 함께 왔으면 없는 항목으로 여기지 않는다.
         if _data_beside_notice(payload):
@@ -369,7 +382,7 @@ def _data_beside_notice(payload: object) -> bool:
     if not isinstance(payload, Mapping):
         return False
     if _NO_ITEM_KEY in payload and any(
-        name != _NO_ITEM_KEY and isinstance(item, (Mapping, list)) and item
+        name != _NO_ITEM_KEY and isinstance(item, (Mapping, list)) and _filled(item)
         for name, item in payload.items()
     ):
         return True

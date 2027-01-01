@@ -108,12 +108,11 @@ class TwseClient:
             entry: dict[str, Any] = {}
             names = Counter(_trimmed(_decoded(key)) for key in row)
             for key, value in row.items():
-                column: str = _trimmed(_decoded(key))
+                decoded: str = _trimmed(_decoded(key))
                 # 풀어 쓴 이름이 겹치면 한쪽 값이 사라지지 않게 받은 이름을 그대로 쓴다.
-                if names[column] > 1:
-                    column = key
+                column = key if names[decoded] > 1 else decoded
                 text = _trimmed(_decoded(value))
-                entry[column] = _fixed_time(text) if column == SPEAKER_TIME else text
+                entry[column] = _fixed_time(text) if decoded == SPEAKER_TIME else text
             cleaned.append(entry)
         return cleaned
 

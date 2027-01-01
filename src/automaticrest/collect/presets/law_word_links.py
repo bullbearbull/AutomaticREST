@@ -184,7 +184,7 @@ class WordLinkClient:
             self._limiter.wait()
             status, body = self._transport(url, self._timeout)
             payload = c.decode_json_object(body)
-            envelope = None if payload is None else law._envelope_text(payload)
+            envelope = _error_text(payload)
             if status != law.HTTP_OK:
                 raise c.ApiError(SERVICE, str(status), envelope or _UNREADABLE, status=status)
             if payload is None:
@@ -496,6 +496,17 @@ def _column_name(key: str) -> str:
     """필드 이름을 칸 이름으로 바꾼다. 공백을 빼고 서비스 출처는 따로 담는다."""
     name = key.replace(" ", "")
     return "용어출처" if name == SOURCE_COLUMN else name
+
+
+def _error_text(mapping: Mapping[str, Any] | None) -> str | None:
+    """바깥 객체 또는 `Response` 안쪽 객체의 오류 문구를 꺼낸다."""
+    if mapping is None:
+        return None
+    text = law._envelope_text(mapping)
+    if text is not None:
+        return text
+    nested = mapping.get("Response")
+    return law._envelope_text(nested) if isinstance(nested, Mapping) else None
 
 
 def _invalid(message: str) -> c.ApiError:
