@@ -328,7 +328,9 @@ def _response_envelope(body: bytes, payload: object) -> str | None:
         parts = [candidate.get(name) for name in ("result", "msg")]
         texts = [part.strip() for part in parts if isinstance(part, str) and part.strip()]
         if texts and all(part is None or isinstance(part, str) for part in parts):
-            return " ".join(texts)
+            fields = frozenset(name for item in SERVICES.values() for name in item.fields)
+            if not _has_filled_record(payload, fields):
+                return " ".join(texts)
     if candidates:
         return None
     root = _xml_root(body)

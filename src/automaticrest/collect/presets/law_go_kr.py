@@ -180,8 +180,8 @@ class LawClient:
             next_page = page_no + 1
             if limit is not None:
                 last_page = min(last_page, pages_for(limit, size))
-            # 겹쳐 받은 행만큼은 다음 쪽을 더 받아야 전체 건수를 채울 수 있다.
-            check_page_limit(SERVICE, next_page, last_page + pages_for(duplicates, size))
+            # 겹쳐 받은 행 몫으로 더 받는 쪽은 next_page만 상한을 넘지 않으면 된다.
+            check_page_limit(SERVICE, next_page, last_page)
             page_no = next_page
 
     def _fetch(self, target: str, params: Mapping[str, str]) -> _Page:
@@ -394,17 +394,20 @@ def _find_section(payload: Mapping[str, Any], row_key: str) -> dict[str, Any] | 
     행 키를 가진 쪽을 전체 건수만 가진 쪽보다 먼저 고른다.
     """
     total_only: dict[str, Any] | None = None
-    stack: list[Any] = [payload]
+    # 목록이 한 겹 더 안쪽에 오면 바깥의 전체 건수와 쪽 번호를 이어 쓴다.
+    stack: list[tuple[Any, dict[str, Any]]] = [(payload, {})]
     while stack:
-        node = stack.pop()
+        node, outer = stack.pop()
         if isinstance(node, dict):
             if row_key in node:
-                return {str(key): item for key, item in node.items()}
-            if TOTAL_COUNT in node and total_only is None:
-                total_only = node
-            stack.extend(reversed(list(node.values())))
+                return {**outer, **{str(key): item for key, item in node.items()}}
+            if TOTAL_COUNT in node:
+                if total_only is None:
+                    total_only = node
+                outer = {key: node[key] for key in (TOTAL_COUNT, PAGE_PARAM) if key in node}
+            stack.extend((item, outer) for item in reversed(list(node.values())))
         elif isinstance(node, list):
-            stack.extend(reversed(node))
+            stack.extend((item, outer) for item in reversed(node))
     if total_only is None:
         return None
     return {str(key): item for key, item in total_only.items()}

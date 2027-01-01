@@ -166,7 +166,7 @@ def _complete_pair(
 ) -> bool:
     """JSON과 ZIP이 서로 맞는 완료된 쌍인지 본다. 잘리거나 바뀐 파일은 완료로 보지 않는다."""
     try:
-        metadata = json.loads(json_path.read_text(encoding="utf-8"))
+        metadata = json.loads(json_path.read_text(encoding="utf-8-sig"))
         if not isinstance(metadata, dict):
             return False
         if (
@@ -183,7 +183,7 @@ def _complete_pair(
         with zip_path.open("rb") as stream:
             while chunk := stream.read(1024 * 1024):
                 digest.update(chunk)
-        return bool(digest.hexdigest() == metadata["zip_sha256"])
+        return bool(digest.hexdigest() == metadata["zip_sha256"].lower())
     except (OSError, ValueError):
         return False
 

@@ -13,31 +13,45 @@ _SKIP_KINDS = ("제목", "부칙", "제개정이유", "개정문")
 _SCAN_KINDS = ("조", "항", "호", "목")
 #: 개정 표시. 조문 인용이 아니므로 지우고 읽는다.
 _MARK = re.compile(r"<[^<>]{0,80}>|\[[^\[\]]{0,40}(?:개정|신설|삭제|이동)[^\[\]]{0,40}\]")
+#: 목에 붙는 글자. 하 다음은 거·너·더로 이어진다.
+_LETTERS = "가나다라마바사아자차카타파하거너더러머버서어저처커터퍼허"
 #: 조·항·호·목이 이어진 자리 하나. 앞부분이 비면 뒤 항목만 적은 것이다.
 _CHAIN = (
     r"(?:제\s*(?P<article>\d+)\s*조(?:\s*의\s*(?P<article_branch>\d+))?)?"
     r"\s*(?:제\s*(?P<paragraph>\d+)\s*항(?:\s*의\s*(?P<paragraph_branch>\d+))?)?"
     r"\s*(?:제\s*(?P<item>\d+)\s*호(?:\s*의\s*(?P<item_branch>\d+))?)?"
-    r"\s*(?P<subitem>[가나다라마바사아자차카타파하]\s*목)?"
+    rf"\s*(?P<subitem>[{_LETTERS}]\s*목(?:\s*의\s*\d+)?)?"
 )
 _CHAIN_RE = re.compile(_CHAIN)
 #: 인용이 시작될 수 있는 자리들. 법령 이름, 상대말, 숫자 자리 차례로 본다.
 _START = re.compile(
     r"「(?P<bracket>[^」]{1,80})」"
-    r"|(?P<relative_law>같은\s*법|동법|이\s*법|같은\s*영|이\s*영|이\s*규칙)"
+    r"|(?<![가-힣])(?P<relative_law>같은\s*법(?:령|률)?|동법|이\s*법(?:률)?|같은\s*영|이\s*영|이\s*규칙)"
     r"(?P<relative_suffix>\s*시행령|\s*시행규칙)?"
     r"|(?<![가-힣A-Za-z0-9])(?P<bare_law>법|영)(?=\s+제\s*\d+\s*조)"
-    r"|(?P<relative_place>같은\s*조|같은\s*항|같은\s*호|전조|전항|전호"
-    r"|이\s*조|이\s*항|이\s*호)(?!문)"
+    r"|(?<![가-힣])(?P<relative_place>"
+    r"(?:같은\s*|동|이\s*)조(?![문치건직합사정례회])|전조(?![문치건직합사정례회등명])"
+    r"|(?:같은\s*|동|전|이\s*)항(?![목공만해])|(?:같은\s*|동|전|이\s*)호(?![회인텔수])"
+    r")"
     r"|제\s*\d+\s*(?:조|항|호)"
-    r"|(?<![가-힣])[가나다라마바사아자차카타파하]\s*목(?!차)"
+    rf"|(?<![가-힣])[{_LETTERS}]\s*목(?![차적재장표록])"
 )
-_RANGE_GAP = re.compile(r"\s*(?:부터|내지|·|ㆍ|~)\s*")
+_RANGE_GAP = re.compile(r"\s*(?:부터|내지|~)\s*")
 _RANGE_END = re.compile(r"\s*까지")
-_LIST_GAP = re.compile(r"\s*(?:,|및|와|과|또는|이나|혹은)\s*(?:및\s*)?")
+_LIST_GAP = re.compile(r"\s*(?:,|·|ㆍ|및|와|과|또는|이나|혹은)\s*(?:및\s*)?")
 _LAW_LIKE = re.compile(r"(?:법|법률|령|규칙|조례|헌법|조약|협정|규정)$")
 _HEADING_HEAD = re.compile(r"^\s*제\s*\d+\s*조(?:\s*의\s*\d+)?\s*(?:\([^()]*\))?\s*")
-_ROW_HEAD = re.compile(r"^\s*(?:[①-⑳]|\d+\s*\.|[가나다라마바사아자차카타파하]\s*\.)\s*")
+_ROW_HEAD = re.compile(rf"^\s*(?:[①-⑳]|\d+\s*\.|[{_LETTERS}](?:의\d+)?\s*\.)\s*")
+#: 「」 없이 적은 다른 법령·문서의 이름으로 끝나는 글. 이 법 조문으로 연결하지 않는다.
+_BARE_NAME = re.compile(
+    r"(?:법|법률|령|규칙|조례|규정|협정|조약|협약|정관|약관|지침|고시|예규|훈령)$"
+)
+_NOT_A_NAME = re.compile(r"(?:방법|위법|적법|불법|합법|편법|수법|해법|명령)$")
+#: 뒤의 번호가 조문이 아니라 별표·서식의 번호인 글.
+_ATTACHMENT = re.compile(r"(?:별지|별표|서식)\s*(?:\d+(?:\s*의\s*\d+)?)?$")
+#: 뒤의 번호가 조문이 아니라 법령·문서의 번호인 글.
+_DOCUMENT_NUMBER = re.compile(r"(?:법률|령|부령|조례|규칙|고시|훈령|예규|공고)$")
+_ANNEX = re.compile(r"부칙(?:의)?$")
 
 
 @dataclass(frozen=True)
@@ -182,8 +196,12 @@ def _place(row: Mapping[str, str]) -> str:
                 place += f"의{item_branch or extra}"
     if kind == "목":
         sub = row.get("목번호", "").strip().rstrip(".")
-        if sub:
-            place += f"{sub}목"
+        letter, _, branch_text = sub.partition("의")
+        if letter:
+            place += f"{letter}목"
+            extra = branch_text or row.get("목가지번호", "").strip()
+            if extra.isdigit():
+                place += f"의{extra}"
     return place
 
 
@@ -345,9 +363,18 @@ class _Scanner:
         if chain is None:
             return None
         spot, end = chain
-        if text[: match.start()].rstrip().endswith("부칙"):
+        before = text[: match.start()].rstrip()
+        if _ATTACHMENT.search(before):
+            return None
+        if not spot.article and spot.item and _DOCUMENT_NUMBER.search(before):
+            return None
+        if _ANNEX.search(before):
             spot.certain = False
             spot.reason = "부칙의 조문이라 이 법 조문으로 연결하지 않음"
+            return spot, end, False
+        if spot.article and _BARE_NAME.search(before) and not _NOT_A_NAME.search(before):
+            spot.certain = False
+            spot.reason = "법령 이름에 「」가 없어 어느 법령인지 알 수 없음"
             return spot, end, False
         self._fill_missing(text, match.start(), spot)
         return spot, end, False
@@ -360,6 +387,10 @@ class _Scanner:
         if suffix:
             name = f"{name} {suffix.group(1)}"
             at += suffix.end()
+        # 「…」(이하 "…법"이라 한다) 뒤의 조문도 그 법령의 것이다.
+        aside = re.match(r"\s*\([^()]*\)", text[at:])
+        if aside:
+            at += aside.end()
         chain = _chain_at(text, _skip_space(text, at))
         if chain is None or not chain[0].article:
             if _LAW_LIKE.search(name):
@@ -374,11 +405,13 @@ class _Scanner:
         self, text: str, match: re.Match[str]
     ) -> tuple[_Spot, int, bool] | None:
         """같은 법·이 법 같은 말 뒤의 조문을 읽는다."""
-        word = re.sub(r"\s+", " ", match.group("relative_law"))
+        # 붙여 쓴 말(같은법·이법)도 띄어 쓴 말과 같다. 법령·법률은 법으로 본다.
+        word = re.sub(r"\s+", "", match.group("relative_law"))
+        word = re.sub(r"법[령률]$", "법", word)
         suffix = (match.group("relative_suffix") or "").strip()
         chain = _chain_at(text, _skip_space(text, match.end()))
         if chain is None or not chain[0].article:
-            if word == "이 법" and not suffix:
+            if word == "이법" and not suffix:
                 return _Spot(law=""), match.end(), True
             return None
         spot, end = chain
@@ -391,9 +424,9 @@ class _Scanner:
 
     def _law_base(self, word: str) -> tuple[str, bool, str]:
         """상대말이 가리키는 법령 이름을 구한다."""
-        if word in ("이 법", "이 영", "이 규칙"):
+        if word in ("이법", "이영", "이규칙"):
             return self.law_name, True, ""
-        if word in ("같은 법", "동법", "같은 영"):
+        if word in ("같은법", "동법", "같은영"):
             if not self.laws:
                 return "", False, "같은 글 앞에 인용이 없어 어느 법령인지 알 수 없음"
             if len(self.laws) > 1:
@@ -426,45 +459,47 @@ class _Scanner:
         self, text: str, match: re.Match[str]
     ) -> tuple[_Spot, int, bool] | None:
         """같은 조·전항 같은 말과 뒤에 이어지는 자리를 읽는다."""
-        word = re.sub(r"\s+", " ", match.group("relative_place"))
+        word = re.sub(r"\s+", "", match.group("relative_place"))
+        unit = word[-1]
         spot = _Spot()
-        if word.startswith("이 "):
+        if word.startswith("이"):
             spot.law = ""
             spot.article = self.own.article
-            if word in ("이 항", "이 호"):
+            if unit in ("항", "호"):
                 spot.paragraph = self.own.paragraph
-            if word == "이 호":
+            if unit == "호":
                 spot.item = self.own.item
-            if not spot.article or (word != "이 조" and not spot.paragraph):
+            if (
+                not spot.article
+                or (unit != "조" and not spot.paragraph)
+                or (unit == "호" and not spot.item)
+            ):
                 spot.certain = False
-                spot.reason = "적힌 자리의 조·항을 알 수 없음"
-        elif word in ("같은 조", "전조"):
+                spot.reason = "적힌 자리의 조·항·호를 알 수 없음"
+        elif word.startswith("전"):
+            # 전조·전항·전호는 앞 인용이 아니라 적힌 자리의 바로 앞이다.
+            self._previous(spot, unit)
+        elif unit == "조":
             picked = self._pick(self.articles, "조")
             if picked is None:
                 spot.certain = False
                 spot.reason = self._pick_reason(self.articles, "조")
             else:
                 spot.law, spot.article = picked
-                if word == "전조":
-                    self._step_back_article(spot)
-        elif word in ("같은 항", "전항"):
+        elif unit == "항":
             picked_para = self._pick(self.paragraphs, "항")
             if picked_para is None:
                 spot.certain = False
                 spot.reason = self._pick_reason(self.paragraphs, "항")
             else:
                 spot.law, spot.article, spot.paragraph = picked_para
-                if word == "전항":
-                    self._step_back(spot, "paragraph", "항")
-        else:  # 같은 호, 전호
+        else:
             picked_item = self._pick(self.items, "호")
             if picked_item is None:
                 spot.certain = False
                 spot.reason = self._pick_reason(self.items, "호")
             else:
                 spot.law, spot.article, spot.paragraph, spot.item = picked_item
-                if word == "전호":
-                    self._step_back(spot, "item", "호")
         end = match.end()
         chain = _chain_at(text, _skip_space(text, end))
         if chain is not None:
@@ -494,39 +529,33 @@ class _Scanner:
             return "같은 글 앞에 인용이 없어 알 수 없음"
         return f"앞 인용이 둘 이상이라 어느 {unit}인지 알 수 없음"
 
-    def _step_back_article(self, spot: _Spot) -> None:
-        """전조를 앞 인용의 조보다 하나 앞 조로 바꾼다."""
-        match = re.fullmatch(r"제(\d+)조(?:의(\d+))?", spot.article)
-        if match is None or match.group(2):
-            spot.certain = False
-            spot.reason = "가지번호가 있는 조의 앞 조를 알 수 없음"
-            return
-        number = int(match.group(1))
-        if number <= 1:
-            spot.certain = False
-            spot.reason = "앞 조가 없음"
-            return
-        spot.article = f"제{number - 1}조"
-        spot.paragraph = spot.item = spot.subitem = ""
-
-    def _step_back(self, spot: _Spot, field: str, unit: str) -> None:
-        """전항·전호를 앞 인용보다 하나 앞으로 바꾼다."""
+    def _previous(self, spot: _Spot, unit: str) -> None:
+        """적힌 자리 바로 앞의 조·항·호를 채운다. 알 수 없으면 확실하지 않다고 적는다."""
+        spot.article = self.own.article
+        if unit in ("항", "호"):
+            spot.paragraph = self.own.paragraph
+        if unit == "호":
+            spot.item = self.own.item
+        field = {"조": "article", "항": "paragraph", "호": "item"}[unit]
         value = getattr(spot, field)
-        match = re.fullmatch(rf"제(\d+){unit}(?:의(\d+))?", value)
-        if match is None or match.group(2):
+        match = re.fullmatch(rf"제(\d+){unit}(?:의\d+)?", value)
+        if match is None:
             spot.certain = False
-            spot.reason = f"가지번호가 있는 {unit}의 앞 {unit}를 알 수 없음"
+            spot.reason = f"적힌 자리의 {unit}를 알 수 없음"
             return
         number = int(match.group(1))
-        if number <= 1:
+        previous = f"제{number - 1}{unit}"
+        head = {"조": "", "항": spot.article, "호": spot.article + spot.paragraph}[unit]
+        # 가지번호가 끼면 바로 앞이 어느 것인지 글자만으로는 고를 수 없다.
+        branched = "의" in value or any(one.startswith(f"{head}{previous}의") for one in self.known)
+        if branched:
+            spot.certain = False
+            spot.reason = f"가지번호가 있어 앞 {unit}를 알 수 없음"
+        elif number <= 1:
             spot.certain = False
             spot.reason = f"앞 {unit}가 없음"
-            return
-        setattr(spot, field, f"제{number - 1}{unit}")
-        if field == "paragraph":
-            spot.item = spot.subitem = ""
         else:
-            spot.subitem = ""
+            setattr(spot, field, previous)
 
     def _fill_missing(self, text: str, start: int, spot: _Spot) -> None:
         """숫자 자리에서 빠진 윗자리를 목록 앞 인용이나 적힌 자리로 채운다."""
@@ -536,6 +565,9 @@ class _Scanner:
             and _LIST_GAP.fullmatch(text[self.last_end : start]) is not None
         )
         before = self.last if listed else None
+        # 확실하지 않은 인용에 이어 적은 것도 확실하지 않다.
+        if before is not None and not before.certain:
+            spot.certain, spot.reason = False, before.reason
         if spot.article:
             if before is not None:
                 spot.law = before.law

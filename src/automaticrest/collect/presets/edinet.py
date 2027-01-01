@@ -331,7 +331,13 @@ def _result_count(payload: Mapping[str, Any]) -> int | None:
     """응답이 알려 준 서류 건수. 적혀 있지 않으면 `None`이다."""
     metadata = payload.get("metadata")
     resultset = metadata.get("resultset") if isinstance(metadata, dict) else None
-    return read_int(resultset.get("count")) if isinstance(resultset, dict) else None
+    given = resultset.get("count") if isinstance(resultset, dict) else None
+    if given is None:
+        return None
+    count = read_int(given)
+    if count is None or count < 0:
+        raise _invalid(SERVICE, "응답의 서류 건수를 읽을 수 없습니다.")
+    return count
 
 
 def _error(payload: Mapping[str, Any] | None, http_status: int) -> ApiError:
@@ -377,7 +383,7 @@ def _code_key(name: str, value: object) -> str | None:
     if name == "edinetCode":
         text = text.upper()
         if text.startswith("E") and text[1:].isascii() and text[1:].isdigit():
-            return f"E{text[1:].zfill(5)}"
+            return f"E{text[1:].lstrip('0').zfill(5)}"
         return text
     if text.isascii() and text.isdigit():
         return text.lstrip("0") or "0"

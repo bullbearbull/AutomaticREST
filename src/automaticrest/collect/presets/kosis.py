@@ -19,11 +19,13 @@ from automaticrest.collect.client import (
     ApiError,
     ApiKey,
     ApiLimitExceeded,
+    DtdDeclarationError,
     RateLimiter,
     Transport,
     decode_json,
     mask_secret_in_rows,
     masked_errors,
+    reject_dtd_declarations,
     resolve_api_key,
     urllib_transport,
     write_rows_csv,
@@ -313,7 +315,9 @@ def _xml_error(body: bytes) -> tuple[str, str] | None:
 
     DTD가 있으면 엔티티를 펼치지 않고 오류 봉투로 보지 않는다.
     """
-    if b"<!DOCTYPE" in body:
+    try:
+        reject_dtd_declarations(body)
+    except (DtdDeclarationError, ValueError, LookupError):
         return None
     try:
         root = ElementTree.fromstring(body)

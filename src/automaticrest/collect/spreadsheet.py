@@ -22,7 +22,7 @@ _SPREADSHEET_FORMULA_STARTS = (
 )
 # 앞 공백과 함께 건너뛰고 그 뒤 글자를 보는 제어 문자와 보이지 않는 글자.
 # NUL을 비롯한 제어 문자나 BOM·너비 없는 공백 뒤의 수식을 놓치지 않기 위해서다.
-_LEADING_SKIP_RE = re.compile(r"^[\s\x00-\x1f\u200b-\u200d\u2060\ufeff]+")
+_LEADING_SKIP_RE = re.compile(r"^[\s\x00-\x1f\x7f-\x9f\u200b-\u200d\u2060\ufeff]+")
 # 전각 숫자는 반각으로 바꿔 그냥 숫자인지 같은 규칙으로 본다.
 _FULL_WIDTH_NUMBER = str.maketrans(
     "\uff0b\uff0d\uff10\uff11\uff12\uff13\uff14\uff15\uff16\uff17\uff18\uff19\uff0c\uff0e\uff05",

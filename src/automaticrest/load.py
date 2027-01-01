@@ -885,7 +885,7 @@ def _group_changes(
     없어진 행과 새로 생긴 행을 SQL에서 견주어, 똑같은 행끼리는 서로 지운다. 그래서 같은
     행을 없앴다가 다시 만든 수집은 변경으로 보이지 않는다.
     """
-    params: dict[str, object] = {"dataset": dataset.name, "run": run_id, "limit": limit}
+    params: dict[str, object] = {"dataset": dataset.name, "run": run_id}
     params.update({f"column{number}": name for number, name in enumerate(columns)})
 
     def kept(alias: str) -> str:
@@ -905,17 +905,17 @@ def _group_changes(
         f"WHERE t.{_ORIGIN[0]} = :run "
         f"UNION ALL SELECT {kept('n')}, 1 FROM replaced_rows n "
         "WHERE n.dataset = :dataset AND n.run_id = :run AND n.replaced_by_run_id <> :run"
-        ") GROUP BY row HAVING net <> 0 ORDER BY row LIMIT :limit"
+        ") GROUP BY row HAVING net <> 0 ORDER BY row"
     )
     added: list[_Cells] = []
     disappeared: list[_Cells] = []
-    left = limit
     for text, net in db.execute(query, params):
-        row: _Cells = json.loads(text)
-        copies = min(abs(int(net)), left)
-        (added if net > 0 else disappeared).extend([row] * copies)
-        left -= copies
-        if not left:
+        # 한쪽이 많아도 다른 쪽이 가려지지 않게 각각 `limit`개까지 담는다.
+        side = added if net > 0 else disappeared
+        copies = min(abs(int(net)), limit - len(side))
+        if copies:
+            side.extend([json.loads(text)] * copies)
+        if len(added) == limit and len(disappeared) == limit:
             break
     return added, disappeared
 

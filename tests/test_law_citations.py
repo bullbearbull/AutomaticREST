@@ -120,12 +120,11 @@ def test_bare_paragraph_uses_written_article() -> None:
 
 
 def test_ranges() -> None:
-    """부터·까지와 · 범위의 처음과 끝을 적는다."""
+    """부터·까지는 범위이고, ·로 이은 것은 목록이다."""
     found = _find("① 제3조부터 제5조까지와 제6조·제7조에 따른다.")
-    assert len(found) == 2
+    assert [one.target for one in found[1:]] == ["제6조", "제7조"]
     assert (found[0].article, found[0].article_last) == ("제3조", "제5조")
     assert found[0].exists is True
-    assert (found[1].article, found[1].article_last) == ("제6조", "제7조")
 
 
 def test_paragraph_range_abbreviated_end() -> None:
@@ -190,17 +189,15 @@ def test_same_item() -> None:
 
 
 def test_previous_article_and_paragraph() -> None:
-    """전조와 전항은 앞 인용보다 하나 앞을 가리킨다."""
-    found = _find("① 제5조에 따른 전조와 제5조제3항에 따른 전항을 본다.")
-    assert found[1].target == "제4조"
-    assert found[1].certain is True
-    assert found[3].target == "제5조제2항"
-    assert found[3].certain is True
+    """전조와 전항은 앞 인용이 아니라 적힌 자리의 바로 앞이다."""
+    found = _find("① 제3조와 전조, 전항을 본다.", article="6", para="②")
+    assert [one.target for one in found[1:]] == ["제5조", "제6조제1항"]
+    assert all(one.certain for one in found)
 
 
 def test_previous_without_earlier_is_uncertain() -> None:
-    """앞 인용이 없으면 전항을 적힌 자리로 짐작하지 않는다."""
-    found = _find("① 전항에 따른다.", article="5", para="③")
+    """첫 항의 전항처럼 앞 항이 없으면 짐작하지 않는다."""
+    found = _find("① 전항에 따른다.", article="5", para="①")
     assert found[0].certain is False
     assert found[0].reason
 

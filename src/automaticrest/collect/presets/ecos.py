@@ -218,7 +218,7 @@ def _rows_from_body(
     if not isinstance(section, dict):
         raise ApiError(SERVICE, "invalid-response", "응답에 서비스 결과가 없습니다.", status=status)
     total = _int_field(section, "list_total_count")
-    if total is not None and total < 0:
+    if str(section.get("list_total_count")).strip().startswith("-"):
         raise ApiError(SERVICE, "invalid-response", "전체 건수가 음수입니다.", status=status)
     row = section.get("row")
     if isinstance(row, dict):
