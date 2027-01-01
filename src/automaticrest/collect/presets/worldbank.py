@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import decimal
 import json
+import math
 import re
 import urllib.parse
 from collections.abc import Callable, Iterable, Mapping
@@ -77,6 +78,7 @@ MRV_LABEL = "mrv"
 MRNEV_LABEL = "mrnev"
 SOURCE_LABEL = "source"
 MAX_ROWS_LABEL = "max_rows"
+TIMEOUT_MESSAGE = "timeout은 0보다 큰 숫자여야 합니다."
 
 #: 지표 코드 — `per_allsp.adq_pop_tot`처럼 소문자·`_`가 들어갈 수 있다.
 _INDICATOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
@@ -126,7 +128,7 @@ class WorldBankClient:
         """전송·간격 제한 도구와 타임아웃을 준비한다."""
         self._transport: Transport = urllib_transport if transport is None else transport
         self._limiter = RateLimiter() if limiter is None else limiter
-        self._timeout = timeout
+        self._timeout = _check_timeout(timeout)
 
     def data(
         self,
@@ -394,6 +396,19 @@ def _check_count(value: object, label: str) -> int | None:
     return value
 
 
+def _check_timeout(value: object) -> float:
+    """`timeout`이 0보다 큰 유한한 숫자인지 확인해 실수로 돌려준다."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(TIMEOUT_MESSAGE)
+    try:
+        seconds = float(value)
+    except OverflowError:
+        raise ValueError(TIMEOUT_MESSAGE) from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError(TIMEOUT_MESSAGE)
+    return seconds
+
+
 def _page_params(page: int) -> dict[str, str]:
     """모든 요청에 붙는 파일 형식·쪽 크기·쪽 번호 인자를 만든다."""
     params = {FORMAT_PARAM: JSON_FORMAT, PER_PAGE_PARAM: str(PER_PAGE)}
@@ -506,7 +521,7 @@ def _add_source(page: _Page, asked: int | None) -> _Page:
 
 
 def _page_count(value: object, status: int) -> int:
-    """`pages`를 읽는다(0 이상 정수 또는 짧은 ASCII 숫자 글자만 받는다)."""
+    """`pages`를 읽는다(0 이상 정수 또는 앞뒤 공백을 다듬은 짧은 ASCII 숫자 글자만 받는다)."""
     if isinstance(value, bool):
         raise _invalid(_BAD_PAGES, status)
     if isinstance(value, int):
@@ -514,7 +529,7 @@ def _page_count(value: object, status: int) -> int:
             raise _invalid(_BAD_PAGES, status)
         return value
     if isinstance(value, str):
-        number = ascii_int(value)
+        number = ascii_int(value.strip())
         if number is not None:
             return number
     raise _invalid(_BAD_PAGES, status)
@@ -578,10 +593,15 @@ def _text_value(item: object) -> str | None:
 def _decode_json(body: bytes) -> object:
     """본문이 UTF-8 JSON이면 푼 값을, 아니면 `None`을 돌려준다(실수는 고정소수점 글자)."""
     try:
-        parsed: object = json.loads(body, parse_float=_fixed_point)
+        parsed: object = json.loads(body, parse_float=_fixed_point, parse_constant=_reject_constant)
     except (ValueError, RecursionError, decimal.InvalidOperation):
         return None
     return parsed
+
+
+def _reject_constant(text: str) -> object:
+    """JSON에 없는 `NaN`·`Infinity` 같은 숫자 상수를 거절한다."""
+    raise ValueError(_UNREADABLE_RESPONSE)
 
 
 def _fixed_point(text: str) -> str:

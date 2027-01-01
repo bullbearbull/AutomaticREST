@@ -138,14 +138,23 @@ def _dicts(value: object) -> list[dict[str, Any]]:
     return objects
 
 
+def _error_text(payload: dict[str, Any]) -> str | None:
+    """최상위 또는 중첩 Response 객체에 담긴 오류 문구를 꺼낸다."""
+    text = _envelope_text(payload)
+    if text is not None:
+        return text
+    nested = payload.get("Response")
+    return _envelope_text(nested) if isinstance(nested, dict) else None
+
+
 def _payload(body: bytes, status: int) -> dict[str, Any]:
     payload = decode_json_object(body)
     if status != 200:
-        message = None if payload is None else _envelope_text(payload)
+        message = None if payload is None else _error_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
         raise _invalid()
-    message = _envelope_text(payload)
+    message = _error_text(payload)
     if message is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, message, status=status)
     return payload

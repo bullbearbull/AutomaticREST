@@ -144,15 +144,17 @@ def _envelope(payload: Mapping[str, Any] | None) -> str | None:
     return " ".join(part for part in (result.strip(), msg.strip()) if part) or _UNREADABLE
 
 
-def _response_envelope(body: bytes, payload: Mapping[str, Any] | None) -> str | None:
-    """HTTP 200 인증 오류 응답이면 안내 글을 돌려주고, 아니면 `None`."""
+def _response_envelope(
+    body: bytes, payload: Mapping[str, Any] | None, *, include_html: bool = True
+) -> str | None:
+    """인증 오류 응답이면 안내 글을 돌려주고, 아니면 `None`."""
     if payload is not None:
         envelope = _envelope(payload)
         if envelope is not None:
             return envelope
         nested = payload.get("Response")
         return _envelope(nested) if isinstance(nested, Mapping) else None
-    if _error_page(body):
+    if include_html and _error_page(body):
         return _DENIED
     root = _xml_root(body)
     if root is None or root.tag != "Response":
@@ -195,7 +197,8 @@ def _rows_from_body(body: bytes, status: int, law_id: str) -> list[dict[str, Any
     """응답 본문을 부분마다의 행으로 푼다. 오류 모양이면 `ApiError`."""
     payload = decode_json_object(body)
     if status != HTTP_OK:
-        raise ApiError(SERVICE, str(status), _envelope(payload) or _UNREADABLE, status=status)
+        message = _response_envelope(body, payload, include_html=False)
+        raise ApiError(SERVICE, str(status), message or _UNREADABLE, status=status)
     envelope = _response_envelope(body, payload)
     if envelope is not None:
         raise ApiError(SERVICE, ACCESS_DENIED, envelope, status=status)

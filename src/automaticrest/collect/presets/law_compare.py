@@ -126,7 +126,10 @@ def _payload(body: bytes, status: int) -> dict[str, Any]:
     """응답을 JSON 객체로 읽고 인증·형식 오류를 `ApiError`로 바꾼다."""
     payload = decode_json_object(body)
     if status != HTTP_OK:
-        message = None if payload is None else _envelope_text(payload)
+        if payload is None:
+            message = _xml_envelope_text(body)
+        else:
+            message = _envelope_text(payload) or _nested_envelope_text(payload)
         raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
         message = _xml_envelope_text(body)

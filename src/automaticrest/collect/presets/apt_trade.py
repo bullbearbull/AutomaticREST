@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -46,7 +46,11 @@ def collect_apt_trades(
 
     `deal_ymds`는 `YYYYMM` 문자열 하나나 그 목록이다. 저장한 파일 경로를 돌려준다.
     """
-    raw_months = [deal_ymds] if isinstance(deal_ymds, str) else list(deal_ymds)
+    raw_months: list[object] = (
+        [deal_ymds]
+        if isinstance(deal_ymds, str) or not isinstance(deal_ymds, Iterable)
+        else list(deal_ymds)
+    )
     if not raw_months:
         raise ValueError("DEAL_YMD는 하나 이상이어야 합니다.")
     months = list(dict.fromkeys(_check_deal_ymd(month) for month in raw_months))

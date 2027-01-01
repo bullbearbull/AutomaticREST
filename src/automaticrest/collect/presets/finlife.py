@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import math
 import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -124,7 +125,7 @@ class FinlifeClient:
         self._api_key = resolve_api_key(auth_key, KEY_ENV_VAR)
         self._transport: Transport = urllib_transport if transport is None else transport
         self._limiter = RateLimiter() if limiter is None else limiter
-        self._timeout = timeout
+        self._timeout = _check_timeout(timeout)
 
     def __repr__(self) -> str:
         """키 값 대신 가린 표시만 보여 준다."""
@@ -292,9 +293,11 @@ def _page_from_body(body: bytes, status: int) -> _Page:
 
 def _page(result: Mapping[str, Any], status: int) -> _Page:
     """`result` 객체에서 행 목록과 전체 쪽 수, 되돌려받은 쪽 번호를 꺼낸다."""
+    base = _row_list(result.get(BASE_LIST), BASE_LIST, status)
+    options = _row_list(result.get(OPTION_LIST), OPTION_LIST, status)
     return _Page(
-        base=_row_list(result.get(BASE_LIST), BASE_LIST, status),
-        options=_row_list(result.get(OPTION_LIST), OPTION_LIST, status),
+        base=base,
+        options=options,
         max_page_no=_page_count(result.get(PAGE_COUNT), status),
         now_page_no=read_int(result.get(NOW_PAGE_COUNT)),
     )
@@ -347,3 +350,16 @@ def _result_object(payload: Mapping[str, Any]) -> dict[str, Any] | None:
     if not isinstance(value, dict):
         return None
     return {str(key): item for key, item in value.items()}
+
+
+def _check_timeout(value: object) -> float:
+    """`timeout`이 0보다 큰 유한한 숫자인지 확인해 실수로 돌려준다."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("timeout은 0보다 큰 숫자여야 합니다.")
+    try:
+        seconds = float(value)
+    except OverflowError:
+        raise ValueError("timeout은 0보다 큰 숫자여야 합니다.") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("timeout은 0보다 큰 숫자여야 합니다.")
+    return seconds

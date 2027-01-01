@@ -91,9 +91,10 @@ def _url(value: str) -> str:
         raise ValueError("주소가 올바르지 않습니다.")
     if parts.username is not None or parts.password is not None:
         raise ValueError("주소가 올바르지 않습니다.")
-    if any(
-        name.lower() in _SECRET_NAMES for name, _ in parse_qsl(parts.query, keep_blank_values=True)
-    ):
+    # 키는 조각, 조각 안의 물음표 뒤, 경로나 쿼리의 세미콜론 뒤에 붙어도 주소에 남으면 안 된다.
+    tail = f"{parts.path.partition(';')[2]}&{parts.query}&{parts.fragment}"
+    params = parse_qsl(tail.replace(";", "&").replace("?", "&"), keep_blank_values=True)
+    if any(name.lower() in _SECRET_NAMES for name, _ in params):
         raise ValueError("주소가 올바르지 않습니다.")
     return value
 
@@ -119,8 +120,9 @@ def _zip_bytes(value: bytes) -> bytes:
     try:
         with zipfile.ZipFile(io.BytesIO(data)) as archive:
             bad_member = archive.testzip()
+            infos = archive.infolist()
             first = min(
-                (info.header_offset for info in archive.infolist()),
+                (info.header_offset for info in infos),
                 default=archive.start_dir,
             )
     except (
@@ -137,6 +139,10 @@ def _zip_bytes(value: bytes) -> bytes:
         raise ValueError("ZIP 파일이 올바르지 않습니다.") from None
     # 잘린 ZIP 안쪽의 끝 기록을 찾아 통과할 수 있으므로 첫 항목이 맨 앞에서 시작해야 한다.
     if bad_member is not None or first != 0:
+        raise ValueError("ZIP 파일이 올바르지 않습니다.")
+    # 문서가 없으면 완료된 자료가 아니고, 이름이 겹치면 풀 때 앞 문서가 사라진다.
+    names = [info.filename for info in infos]
+    if not any(not info.is_dir() for info in infos) or len(set(names)) != len(names):
         raise ValueError("ZIP 파일이 올바르지 않습니다.")
     return data
 

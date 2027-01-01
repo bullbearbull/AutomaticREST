@@ -406,7 +406,7 @@ class OpenDartClient:
         payload = decode_json_object(body)
         if status != HTTP_OK:
             if payload is None:
-                raise ApiError(SERVICE, str(status), "응답을 해석하지 못했습니다.", status=status)
+                raise _error_from_body(body, status)
             raise _status_error(payload, status)
         if payload is None:
             raise ApiError(
@@ -526,11 +526,8 @@ def _decode_xml_status(body: bytes) -> dict[str, Any] | None:
     """XML 오류 응답(`<result><status>…</status>`)에서 상태·메시지를 꺼낸다."""
     try:
         reject_dtd_declarations(body)
-    except DtdDeclarationError:
-        return None
-    try:
         root = ElementTree.fromstring(body)
-    except ElementTree.ParseError:
+    except (DtdDeclarationError, ElementTree.ParseError, ValueError, LookupError):
         return None
     status = (root.findtext("status") or "").strip()
     if not status:

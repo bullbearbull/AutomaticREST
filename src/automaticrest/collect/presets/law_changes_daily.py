@@ -43,7 +43,6 @@ from automaticrest.collect.presets.law_go_kr import (
     SERVICE,
     TOTAL_COUNT,
     _envelope_text,
-    _http_error,
     _int_field,
 )
 from automaticrest.collect.presets.law_go_kr import KEY_ENV_VAR as LAW_KEY_ENV_VAR
@@ -257,7 +256,11 @@ def _page_from_body(
     payload = decode_json(body)
     mapping = payload if isinstance(payload, Mapping) else None
     if status != HTTP_OK:
-        raise _http_error(mapping, status)
+        if mapping is None:
+            message = _xml_envelope_text(body)
+        else:
+            message = _envelope_text(mapping) or _nested_envelope_text(mapping)
+        raise ApiError(SERVICE, str(status), message or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
         if _error_page(body):
             raise ApiError(SERVICE, ACCESS_DENIED, _DENIED, status=status)

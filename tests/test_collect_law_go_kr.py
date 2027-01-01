@@ -220,6 +220,19 @@ def test_total_count_as_integer_keeps_paging() -> None:
     assert _pages(*transport.urls) == ["1", "2"]
 
 
+@pytest.mark.parametrize("placeholders", [{}, [{}]])
+def test_placeholder_page_keeps_paging_without_using_row_limit(placeholders: object) -> None:
+    transport = FakeTransport(
+        [
+            _json(_payload("law", placeholders, total=2)),
+            _json(_payload("law", _law_rows(1), total=2, page=2)),
+        ]
+    )
+    rows = _client(transport).search("law", display=1, max_rows=1)
+    assert rows == _law_rows(1)
+    assert _pages(*transport.urls) == ["1", "2"]
+
+
 def test_empty_page_stops_paging_early() -> None:
     transport = FakeTransport(
         [

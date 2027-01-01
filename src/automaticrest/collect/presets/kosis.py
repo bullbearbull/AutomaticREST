@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import datetime
+import math
 import re
 import urllib.parse
 from collections.abc import Iterable, Mapping, Sequence
@@ -143,7 +144,7 @@ class KosisClient:
         self._api_key = ApiKey(normalize_api_key(resolved.secret))
         self._transport: Transport = urllib_transport if transport is None else transport
         self._limiter = RateLimiter() if limiter is None else limiter
-        self._timeout = timeout
+        self._timeout = _check_timeout(timeout)
 
     def __repr__(self) -> str:
         """키 값 대신 가린 표시만 보여 준다."""
@@ -313,10 +314,15 @@ def _xml_error(body: bytes) -> tuple[str, str] | None:
         root = ElementTree.fromstring(body)
     except (ElementTree.ParseError, ValueError, LookupError):
         return None
-    code = _text(root.findtext(".//err"))
+    fields: dict[str, str] = {}
+    for element in root.iter():
+        name = element.tag.rpartition("}")[2] if isinstance(element.tag, str) else ""
+        if name in (ERROR_CODE_FIELD, ERROR_MESSAGE_FIELD) and name not in fields:
+            fields[name] = _text(element.text)
+    code = fields.get(ERROR_CODE_FIELD, "")
     if not code:
         return None
-    return code, _text(root.findtext(".//errMsg"))
+    return code, fields.get(ERROR_MESSAGE_FIELD, "")
 
 
 def _error_from_body(payload: object, status: int, body: bytes) -> ApiError:
@@ -498,6 +504,19 @@ def _positive(value: int, subject: str) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 1:
         raise ValueError(f"{subject} 1 이상의 정수여야 합니다.")
     return value
+
+
+def _check_timeout(value: object) -> float:
+    """`timeout`이 0보다 큰 유한한 숫자인지 확인해 실수로 돌려준다."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.")
+    try:
+        seconds = float(value)
+    except OverflowError:
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.") from None
+    if not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("timeout은 0보다 큰 유한한 숫자여야 합니다.")
+    return seconds
 
 
 def _text(value: object) -> str:

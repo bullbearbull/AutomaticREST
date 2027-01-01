@@ -81,6 +81,8 @@ def worldbank_data(
     names, codes = worldbank.check_data_conditions(
         indicators, countries, date=date, mrv=mrv, mrnev=mrnev, source=source
     )
+    if date is not None:
+        date = date.strip()
     options = {"date": date, "mrv": mrv, "mrnev": mrnev, "source": source}
     shared = {
         "countries": codes,

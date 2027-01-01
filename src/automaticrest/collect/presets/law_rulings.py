@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 import sys
 import urllib.parse
@@ -187,6 +188,13 @@ class RulingClient:
         timeout: float = 30.0,
     ) -> None:
         """OC와 전송·간격 제한 도구를 준비한다."""
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not math.isfinite(timeout)
+            or timeout <= 0
+        ):
+            raise ValueError("timeout은 0보다 큰 숫자여야 합니다.")
         self._api_key = resolve_api_key(oc, KEY_ENV_VAR)
         self._transport: Transport = urllib_transport if transport is None else transport
         self._limiter = RateLimiter() if limiter is None else limiter
@@ -401,7 +409,7 @@ def _error_page(body: bytes) -> bool:
     text = body.decode("utf-8", "replace").lstrip("\ufeff \t\r\n").lower()
     if text.startswith("<!doctype html"):
         return True
-    return text.startswith(("<html>", "<html ")) and any(
+    return re.match(r"<html[\s>]", text) is not None and any(
         marker in text for marker in ("<head", "<body", "error500")
     )
 
@@ -544,7 +552,36 @@ def _empty_target(payload: object, target: str) -> bool:
                 walk(item)
 
     walk(payload)
-    return bool(values) and all(_empty_value(value) for value in values)
+    if not values or not all(_empty_value(value) for value in values):
+        return False
+    # 빈 칸 옆에 값이 든 실제 항목이 함께 왔으면 없는 항목으로 여기지 않는다.
+    return not _has_filled_record(payload, frozenset(SERVICES[target].fields))
+
+
+def _has_filled_record(value: object, known: frozenset[str]) -> bool:
+    """값 안에 비지 않은 알려진 필드를 가진 사전이 있는지 본다."""
+    if isinstance(value, Mapping):
+        if any(str(name) in known and _filled(item) for name, item in value.items()):
+            return True
+        return any(_has_filled_record(item, known) for item in value.values())
+    if isinstance(value, list):
+        return any(_has_filled_record(item, known) for item in value)
+    return False
+
+
+def _filled(value: object) -> bool:
+    """값이 비지 않았는지 본다."""
+    if isinstance(value, str):
+        return bool(value.strip())
+    if isinstance(value, bool) or value is None:
+        return False
+    if isinstance(value, (int, float)):
+        return True
+    if isinstance(value, Mapping):
+        return any(_filled(item) for item in value.values())
+    if isinstance(value, list):
+        return any(_filled(item) for item in value)
+    return False
 
 
 def _empty_value(value: object) -> bool:
