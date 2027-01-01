@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import json
+import math
 import os
 import re
 import tempfile
@@ -275,14 +276,24 @@ def mask_secret_params(url: str, names: Iterable[str]) -> str:
     )
 
 
+def _finite_float(text: str) -> float:
+    """JSON에 없는 NaN·Infinity와 실수 범위를 넘는 수를 거절한다."""
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("유한한 숫자가 아닙니다.")
+    return value
+
+
 def decode_json(body: bytes) -> object | None:
     """본문을 UTF-8 JSON으로 풀고, 풀 수 없으면 `None`을 돌려준다.
 
     UTF-8이 아니거나 JSON이 아니거나 너무 깊거나 자릿수가 큰 정수가 든 본문은 `None`이다.
-    앞에 UTF-8 BOM이 붙은 본문은 BOM을 떼고 푼다.
+    앞에 붙은 UTF-8 BOM은 한 번만 떼고, 유한하지 않은 실수는 거절한다.
     """
     try:
-        parsed: object = json.loads(body.decode("utf-8-sig"))
+        parsed: object = json.loads(
+            body.decode("utf-8-sig"), parse_float=_finite_float, parse_constant=_finite_float
+        )
     except (ValueError, RecursionError):
         return None
     return parsed

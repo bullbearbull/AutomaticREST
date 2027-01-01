@@ -527,21 +527,8 @@ def _row_list(value: object, name: str, status: int) -> list[dict[str, Any]]:
     for item in value:
         if not isinstance(item, dict):
             raise _invalid("행 목록에 객체가 아닌 값이 있습니다.", status)
-        if _has_non_finite(item):
-            raise _invalid("행에 숫자가 아닌 값이 있습니다.", status)
         rows.append({str(key): item_value for key, item_value in item.items()})
     return rows
-
-
-def _has_non_finite(value: object) -> bool:
-    """값 안에 유한하지 않은 실수가 들어 있는지 본다(JSON에 없는 상수)."""
-    if isinstance(value, float):
-        return not math.isfinite(value)
-    if isinstance(value, dict):
-        return any(_has_non_finite(item) for item in value.values())
-    if isinstance(value, list):
-        return any(_has_non_finite(item) for item in value)
-    return False
 
 
 def _row_count(value: object, status: int) -> int | None:

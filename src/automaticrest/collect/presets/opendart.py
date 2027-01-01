@@ -526,11 +526,8 @@ def _decode_xml_status(body: bytes) -> dict[str, Any] | None:
     """XML 오류 응답(`<result><status>…</status>`)에서 상태·메시지를 꺼낸다."""
     try:
         reject_dtd_declarations(body)
-    except DtdDeclarationError:
-        return None
-    try:
         root = ElementTree.fromstring(body)
-    except ElementTree.ParseError:
+    except (DtdDeclarationError, ElementTree.ParseError, ValueError, LookupError):
         return None
     status = (root.findtext("status") or "").strip()
     if not status:

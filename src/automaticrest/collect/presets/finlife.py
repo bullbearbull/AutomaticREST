@@ -275,8 +275,7 @@ def _url(api_key: ApiKey, service: str, group: str, company: str | None, page_no
 
 def _page_from_body(body: bytes, status: int) -> _Page:
     """응답 본문을 한 쪽으로 푼다. 오류 모양이거나 해석할 수 없으면 `ApiError`."""
-    # 본문 앞의 UTF-8 바이트 순서 표시는 JSON의 일부가 아니다.
-    payload = decode_json_object(body.removeprefix(b"\xef\xbb\xbf"))
+    payload = decode_json_object(body)
     result = None if payload is None else _result_object(payload)
     raw_code = None if result is None else result.get(ERROR_CODE)
     # 앞뒤 공백이 붙은 코드도 같은 코드로 읽는다(쪽 번호를 읽는 방식과 맞춘다).
@@ -296,29 +295,12 @@ def _page(result: Mapping[str, Any], status: int) -> _Page:
     """`result` 객체에서 행 목록과 전체 쪽 수, 되돌려받은 쪽 번호를 꺼낸다."""
     base = _row_list(result.get(BASE_LIST), BASE_LIST, status)
     options = _row_list(result.get(OPTION_LIST), OPTION_LIST, status)
-    # JSON에 없는 NaN·Infinity 상수는 실수 값으로 행에 들이지 않는다.
-    if _has_nonfinite(base) or _has_nonfinite(options):
-        raise _invalid(_UNREADABLE_RESPONSE, status)
     return _Page(
         base=base,
         options=options,
         max_page_no=_page_count(result.get(PAGE_COUNT), status),
         now_page_no=read_int(result.get(NOW_PAGE_COUNT)),
     )
-
-
-def _has_nonfinite(value: object) -> bool:
-    """값 안에 유한하지 않은 실수가 있는지 본다."""
-    stack = [value]
-    while stack:
-        item = stack.pop()
-        if isinstance(item, float) and not math.isfinite(item):
-            return True
-        if isinstance(item, dict):
-            stack.extend(item.values())
-        elif isinstance(item, list):
-            stack.extend(item)
-    return False
 
 
 def _row_list(value: object, name: str, status: int) -> list[dict[str, Any]]:

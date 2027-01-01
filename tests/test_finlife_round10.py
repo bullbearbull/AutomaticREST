@@ -89,3 +89,19 @@ def test_a_utf8_bom_before_the_json_is_read() -> None:
     twse_body = BOM + '[{"公司代號": "1101"}]'.encode()
     twse = TwseClient(transport=FakeTransport([(200, twse_body)]), limiter=RateLimiter(0.0))
     assert twse.companies() == [{"公司代號": "1101"}]
+
+
+def test_finlife_rejects_double_bom() -> None:
+    status, body = _page([{"fin_prdt_cd": "AA0001"}])
+    client = _finlife(FakeTransport([(status, BOM + BOM + body)]))
+    with pytest.raises(ApiError) as caught:
+        client.search(SERVICE, GROUP)
+    assert caught.value.code == "invalid-response"
+
+
+def test_twse_rejects_double_bom() -> None:
+    transport = FakeTransport([(200, BOM + BOM + b"[{}]")])
+    client = TwseClient(transport=transport, limiter=RateLimiter(0.0))
+    with pytest.raises(ApiError) as caught:
+        client.companies()
+    assert caught.value.code == "invalid-response"

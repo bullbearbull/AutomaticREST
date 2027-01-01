@@ -151,7 +151,8 @@ class LawClient:
         while True:
             page = self._fetch(name, {**base, PAGE_PARAM: str(page_no)})
             check_page_echo(SERVICE, "page", page_no, page.page_no, has_rows=bool(page.rows))
-            rows.extend(page.rows)
+            # 빈 객체도 한 자리를 차지하므로 쪽을 넘길 때는 남기고 결과에서만 뺀다.
+            rows.extend(row for row in page.rows if row)
             if limit is not None and len(rows) >= limit:
                 return rows[:limit]
             if not page.rows or page.total_count is None:
@@ -401,14 +402,14 @@ def _invalid_number(name: str, status: int) -> ApiError:
 
 
 def _rows(value: Any, status: int) -> list[dict[str, Any]]:
-    """행 목록을 꺼낸다. 한 건이 dict로 오면 감싸고, 빈 값은 빈 목록으로 본다."""
+    """행 목록을 꺼낸다. 한 건이 dict로 오면 감싸고, 빈 객체도 쪽을 판단할 때까지 둔다."""
     if value is None or (isinstance(value, str) and not value.strip()):
         return []
     if isinstance(value, dict):
-        return [_row(value, status)] if value else []
+        return [_row(value, status)]
     if not isinstance(value, list):
         raise ApiError(SERVICE, INVALID_RESPONSE, "행 목록이 배열이 아닙니다.", status=status)
-    return [_row(item, status) for item in value if item != {}]
+    return [_row(item, status) for item in value]
 
 
 def _row(value: Any, status: int) -> dict[str, Any]:

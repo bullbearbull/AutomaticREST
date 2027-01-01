@@ -62,3 +62,15 @@ def test_a_non_finite_json_constant_is_invalid_response(constant: bytes) -> None
     with pytest.raises(ApiError) as error:
         client.observations(SERIES)
     assert error.value.code == "invalid-response"
+
+
+def test_deeply_nested_observation_preserves_finite_value() -> None:
+    depth = 600
+    nested = b"[" * depth + b"1" + b"]" * depth
+    body = b'{"observations":[{"value":' + nested + b'}],"count":1}'
+    rows = _client([(200, body)]).observations(SERIES)
+    value = rows[0]["value"]
+    for _ in range(depth):
+        assert isinstance(value, list) and len(value) == 1
+        value = value[0]
+    assert value == 1

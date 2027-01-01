@@ -6,7 +6,9 @@ import json
 import urllib.parse
 from typing import Any
 
-from automaticrest.collect.client import RateLimiter, decode_json, decode_json_object
+import pytest
+
+from automaticrest.collect.client import ApiError, RateLimiter, decode_json, decode_json_object
 from automaticrest.collect.presets.ecos import EcosClient
 
 #: UTF-8 BOM 바이트.
@@ -73,3 +75,22 @@ def test_ecos_client_reads_a_json_answer_with_a_utf8_bom() -> None:
 
     assert rows == [ROW]
     assert urllib.parse.urlsplit(transport.urls[0]).path.split("/")[2] == "StatisticSearch"
+
+
+@pytest.mark.parametrize("prefix", [b"", BOM])
+@pytest.mark.parametrize("number", [b"NaN", b"Infinity", b"-Infinity", b"1e400"])
+def test_ecos_rejects_nonfinite_number(prefix: bytes, number: bytes) -> None:
+    body = (
+        prefix
+        + b'{"StatisticSearch":{"list_total_count":1,"row":[{"DATA_VALUE":'
+        + number
+        + b"}]}}"
+    )
+    client = EcosClient(KEY, transport=FakeTransport(body), limiter=RateLimiter(0.0))
+    with pytest.raises(ApiError) as caught:
+        client.statistic_search(STAT_CODE, "M", "202401", "202401")
+    assert caught.value.code == "invalid-response"
+
+
+def test_decode_json_preserves_finite_numbers_and_quoted_constants() -> None:
+    assert decode_json(BOM + b'[1.5, -2e3, "NaN", "Infinity"]') == [1.5, -2000.0, "NaN", "Infinity"]
