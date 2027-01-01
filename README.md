@@ -123,7 +123,7 @@ automaticrest key status
 automaticrest key remove ecos
 ```
 
-* `key set`은 터미널에서 키를 물어봅니다. 입력하는 키는 화면에 나오지 않고, 명령의 인자로는 받지 않습니다.
+* `key set`은 키를 받는 곳과 방법을 알려 주고, 터미널에서 키를 물어봅니다. 입력하는 키는 화면에 나오지 않고, 명령의 인자로는 받지 않습니다.
 * 위 표의 환경 변수로도 줄 수 있습니다. 둘 다 있으면 환경 변수를 먼저 씁니다.
 * 화면에는 끝 4자리만 보여 줍니다. 국가법령정보의 `OC`와 SEC의 연락처는 모두 가립니다. 키 전체를 보여 주는 명령은 없습니다.
 * 맥에서는 로그인 키체인에 암호화해 둡니다. 자세한 것은 [맥의 키체인](#맥의-키체인)에 있습니다.
@@ -480,6 +480,34 @@ path = collect_worldbank(
 ```
 
 `transport`에는 그 서비스의 연결 이름으로 만든 `Outbound`를 넘깁니다. 넘기지 않으면 요청을 보내지 않고 오류를 냅니다. 키가 필요한 모듈은 키를 함수의 인자로 받거나 환경 변수에서 읽습니다. `key set`으로 넣은 키는 읽지 않습니다.
+
+### 키를 넣는 화면 만들기
+
+`automaticrest.key_setup`에 화면에서 부를 함수가 있습니다.
+
+```python
+from automaticrest.key_setup import add_key, check_key, list_connections, unlock_keys
+
+list_connections()  # 연결마다 키가 있는지, 만료일, 키를 받는 곳과 방법
+check_key("ecos", value="…", enable=True)  # 보관하지 않고 확인만
+add_key("ecos", "…", expires_on="2028-12-31")
+unlock_keys()  # 맥의 창으로 허락받기
+```
+
+* 결과는 그대로 JSON으로 바꿀 수 있는 사전입니다. 결과와 오류의 글, 감사 로그에 키를 담지 않고, 끝 4자리도 알려 주지 않습니다. 여러 스레드에서 함께 불러도 됩니다.
+* `add_key`는 없던 키만 넣습니다. 이미 있으면 `KeyExistsError`(`automaticrest.keys`)가 납니다. 있는 키를 바꾸고 지우는 것은 터미널에서만 합니다.
+* `check_key`는 가벼운 요청을 한 번 보냅니다. 이 요청도 [한도](#요청-한도)에 셉니다. 꺼진 연결이면 `ConnectionDisabledError`(`automaticrest.outbound`)가 나고 보내지 않습니다. 사용자가 켜겠다고 했을 때만 `enable=True`를 주세요. 연결은 켜진 채로 남습니다.
+* `list_connections`의 `key`는 `saved`(있음), `missing`(없음), `locked`(맥에서 다시 허락해야 읽을 수 있음), `unreadable`(읽을 수 없음) 가운데 하나이고, 키가 필요 없는 연결이면 `None`입니다. `locked`일 때 `unlock_keys`를 부르면 맥이 창을 띄웁니다.
+
+`check_key`의 `result`는 다섯 가지이고, `message`에 까닭이 한 줄로 있습니다.
+
+| `result` | 뜻 |
+| -- | -- |
+| `ok` | 이 키로 데이터를 받음. SEC의 연락처는 요청을 받아 주었다는 뜻이고, 맞는 이메일인지는 알 수 없음 |
+| `wrong` | 키의 모양이 틀렸거나, 서비스가 이 키를 쓸 수 없다고 답함 |
+| `needs_approval` | 활용신청 승인이나 IP 등록이 남았을 때의 답을 받음. 공공데이터포털과 국가법령정보는 키가 틀렸을 때도 똑같이 답함 |
+| `unreachable` | 연결하지 못했거나 뜻밖의 답이 와서 확인하지 못함 |
+| `limited` | 요청 한도에 닿아 확인하지 못함. 알 수 있으면 `retry_at`에 다시 할 수 있는 시각이 있음 |
 
 ## 연결 켜고 끄기
 

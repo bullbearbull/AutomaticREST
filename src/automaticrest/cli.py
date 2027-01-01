@@ -522,6 +522,10 @@ def _key_set(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
     )
     details = _details(args, KeyDetails())
     store = KeyStore(audit=audit)
+    if connection.signup_url is not None:
+        out.guide(f"받는 곳: {connection.signup_url}")
+    if connection.signup_note:
+        out.guide(f"받는 방법: {connection.signup_note}")
     if connection.terms:
         out.guide(f"이용 조건: {connection.terms}")
     if store.encrypted and connection.name in store.files():

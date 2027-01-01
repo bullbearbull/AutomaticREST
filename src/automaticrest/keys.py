@@ -40,6 +40,10 @@ class KeyStoreError(CollectError):
     """보관한 키를 읽거나 쓰지 못했을 때. 글에는 키를 담지 않는다."""
 
 
+class KeyExistsError(KeyStoreError):
+    """이미 키가 있어서 새로 넣지 않았을 때. 있는 키를 바꾸고 지우는 것은 사람이 터미널에서 한다."""
+
+
 class KeyLockedError(KeyStoreError):
     """키는 있는데 맥이 읽게 해 주지 않을 때. 사람이 한 번 허락하면 풀린다."""
 
@@ -112,11 +116,23 @@ class KeyStore:
         키가 필요 없는 연결이거나 키의 모양이 틀리면 `ValueError`다. 함께 적어 둔 것도 새로 준
         것으로 바뀐다. 맥에서는 예전 파일에 있던 같은 연결의 키를 지운다.
         """
+        return self._save(name, value, details, replace=True)
+
+    def add(self, name: str, value: str, details: KeyDetails | None = None) -> ApiKey:
+        """`save`와 같지만, 환경 변수나 보관한 곳에 이미 키가 있으면 `KeyExistsError`다.
+
+        있는지 알 수 없을 때, 곧 보관한 것을 읽지 못할 때도 넣지 않고 그 오류를 낸다.
+        """
+        return self._save(name, value, details, replace=False)
+
+    def _save(self, name: str, value: str, details: KeyDetails | None, *, replace: bool) -> ApiKey:
+        """키를 보관한다. `replace`가 거짓이면 다른 곳에서 바꾸지 못하게 잠근 채로 있는지 본다."""
         connection = get_key_connection(name)
-        _SEEN[value.strip()] = None
-        kept = _Kept(_checked(connection, value), details or KeyDetails())
+        kept = _Kept(read_key(name, value), details or KeyDetails())
         _check_memo(kept)
         with self._locked():
+            if not replace:
+                self._refuse_existing(connection)
             self._put("set", connection, kept)
             if self._keychain is not None:
                 self._drop_file(connection)
@@ -229,6 +245,22 @@ class KeyStore:
             raise locked
         return None
 
+    def _refuse_existing(self, connection: Connection) -> None:
+        """이미 키가 있으면 `KeyExistsError`를 낸다."""
+        found = self.find(connection.name)
+        if found is None:
+            return
+        label = with_particle(connection.key_label, "이가")
+        if found.source == "environment":
+            raise KeyExistsError(
+                f"{connection.title} {label} {connection.key_env} 환경 변수에 이미 있습니다. "
+                "바꾸려면 그 변수를 고치세요."
+            )
+        raise KeyExistsError(
+            f"{connection.title} {label} 이미 있습니다. 바꾸려면 터미널에서 "
+            f"automaticrest key set {connection.name} 명령을 실행하세요."
+        )
+
     def _place(self, source: Source) -> _Place:
         """키를 둔 곳."""
         return self._keychain if source == "keychain" and self._keychain else self._files
@@ -276,6 +308,16 @@ class KeyStore:
             raise KeyStoreError("다른 곳에서 키를 바꾸고 있습니다. 그쪽이 끝난 뒤에 다시 하세요.")
         with closing(lock):
             yield
+
+
+def read_key(name: str, value: str) -> ApiKey:
+    """입력받은 키의 앞뒤 공백을 떼고 모양을 확인한다. 보관하지 않는다.
+
+    키가 필요 없는 연결이거나 모양이 틀리면 `ValueError`고, 그 글에 값을 담지 않는다. 뒤에 나는
+    오류의 글에서도 가려지도록 `known_values`에 더한다.
+    """
+    _SEEN[value.strip()] = None
+    return _checked(get_key_connection(name), value)
 
 
 def known_values() -> list[str]:

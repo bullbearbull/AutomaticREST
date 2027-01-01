@@ -63,6 +63,7 @@ _EDINET_TERMS = (
     "상업적으로도 쓸 수 있고, 출처(EDINET 사이트의 주소와 PDL1.0)를 표시해야 합니다. "
     "고치거나 가공해서 쓰면 그 사실도 적어야 합니다."
 )
+_SEC_SIGNUP = "신청할 것이 없습니다. 요청을 보내는 사람의 이메일 주소를 넣습니다."
 _SEC_TERMS = (
     "자동으로 보내는 요청에는 연락처를 밝혀야 해서, 넣은 이메일을 요청마다 SEC에 보냅니다. "
     "받은 정보는 허락 없이 복제하고 나눠 줄 수 있고, 출처는 SEC로 적습니다."
@@ -81,7 +82,8 @@ class Connection:
     키의 끝 4자리도 보여 주지 않는다. 키 대신 연락처를 받는 서비스면 `key_label`에 그 이름을
     적고, 키와 똑같이 보관하고 가린다. 다른 연결의 키를 함께 쓰면 `key_from`이 그 연결의
     이름이고, 키는 그쪽에 하나만 보관한다. `key_life`는 키를 쓸 수 있는 기간이고, 비어 있으면
-    만료되지 않는다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
+    만료되지 않는다. `signup_url`은 키를 신청하는 페이지이고 `signup_note`는 신청할 때 알아야 할
+    것 한 줄이다. `terms`는 모으기 전에 알아야 할 이용 조건이다.
 
     `limits`는 서비스가 정한 요청 한도다. 한도를 API마다 따로 세는 서비스면 `api_segments`가
     API 하나를 가리키는 경로 조각의 수이고, 0이면 연결 전체를 함께 센다. 같은 서비스가 받는 요청을
@@ -102,6 +104,8 @@ class Connection:
     key_label: str = "API 키"
     key_from: str | None = None
     key_life: str = _KEY_LIFE
+    signup_url: str | None = None
+    signup_note: str = ""
     terms: str = ""
     limits: Limits = Limits(second=_PER_SECOND)
     api_segments: int = 0
@@ -136,6 +140,8 @@ def _connection(
     key_label: str = "API 키",
     key_from: str | None = None,
     key_life: str = _KEY_LIFE,
+    signup_url: str | None = None,
+    signup_note: str = "",
     terms: str = "",
     limits: Limits = Limits(second=_PER_SECOND),
     api_segments: int = 0,
@@ -154,6 +160,8 @@ def _connection(
         key_label,
         key_from,
         key_life,
+        signup_url,
+        signup_note,
         terms,
         limits,
         api_segments,
@@ -172,6 +180,9 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_param=data_go_kr.KEY_PARAM,
             key_env=data_go_kr.KEY_ENV_VAR,
             client=data_go_kr.DataGoKrClient,
+            signup_url="https://www.data.go.kr/data/15084084/openapi.do",
+            signup_note="회원가입한 뒤 쓸 데이터마다 활용신청을 해야 합니다. "
+            "이 주소는 기상청 단기예보이고, 아파트 실거래가는 따로 신청합니다.",
             terms="데이터마다 이용허락범위가 다릅니다. 기상청 단기예보는 출처를 표시해야 합니다.",
             # 개발계정의 하루 한도. /<기관>/<API>/<기능>에서 앞의 둘이 API 하나다.
             limits=Limits(second=_PER_SECOND, day=10_000),
@@ -186,6 +197,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_env=ecos.KEY_ENV_VAR,
             client=ecos.EcosClient,
             key_life="받은 날부터 2년이고, 끝나기 전에 신청하면 2년씩 늘어납니다.",
+            signup_url="https://ecos.bok.or.kr/api/#/AuthKeyApply",
+            signup_note="약관에 동의하고 이름과 이메일 주소를 적어 신청합니다.",
             terms="출처를 표시해야 합니다. 한국은행이 아닌 기관이 만든 통계는 상업적으로 쓰려면 "
             "그 기관의 승인을 받아야 합니다.",
         ),
@@ -196,6 +209,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_param=edinet.KEY_PARAM,
             key_env=edinet.KEY_ENV_VAR,
             client=edinet.EdinetClient,
+            signup_url="https://api.edinet-fsa.go.jp/api/auth/index.aspx?mode=1",
+            signup_note="이메일과 전화번호를 인증해 계정을 만들면 받습니다. 화면은 일본어입니다.",
             terms=_EDINET_TERMS,
         ),
         # 기업 목록은 다른 호스트에 있고 키 없이 받는다.
@@ -213,6 +228,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_env=finlife.KEY_ENV_VAR,
             client=finlife.FinlifeClient,
             key_life="12개월 동안 쓰지 않으면 지워집니다.",
+            signup_url="https://finlife.fss.or.kr/finlife/api/finlifeApiKey/list.do?menuNo=700034",
+            signup_note="약관에 동의하고 신청하면 금융감독원이 승인한 뒤에 쓸 수 있습니다.",
             terms="이용약관이 받은 정보를 복제하거나 저장하거나 전송하는 것을 금지합니다. "
             "모으기 전에 약관을 확인하세요.",
             # 개인의 하루 한도. 법인과 단체는 횟수를 제한하지 않는다.
@@ -225,6 +242,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_param=fred.KEY_PARAM,
             key_env=fred.KEY_ENV_VAR,
             client=fred.FredClient,
+            signup_url="https://fredaccount.stlouisfed.org/apikeys",
+            signup_note="계정을 만들어 로그인한 뒤 신청합니다. 화면은 영어입니다.",
             terms="이용약관이 받은 데이터를 저장하거나 데이터베이스에 넣는 것을 제한합니다. "
             "모으기 전에 약관을 확인하세요.",
             limits=Limits(second=_PER_SECOND, minute=120),
@@ -237,6 +256,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_env=kosis.KEY_ENV_VAR,
             client=kosis.KosisClient,
             key_life="승인받은 날부터 2년이고, 끝나기 한 달 전부터 마이페이지에서 늘립니다.",
+            signup_url="https://kosis.kr/openapi/serviceUse/serviceUseUnityReg_01Detail.do",
+            signup_note="회원가입하고 로그인한 뒤 활용신청을 합니다.",
             terms="출처를 표시해야 하고, 받은 그대로 제3자에게 유료로 제공할 수 없습니다.",
             limits=Limits(second=_PER_SECOND, minute=200),
         ),
@@ -248,6 +269,9 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_env=krx.KEY_ENV_VAR,
             client=krx.KrxClient,
             key_life="1년이고, 신청해서 늘립니다.",
+            signup_url="https://openapi.krx.co.kr/contents/OPP/MAIN/main/index.cmd",
+            signup_note="2026년 12월 24일부터 새 인증키를 내주지 않고, 서비스는 2027년 1월 29일에 "
+            "끝납니다. 이미 받은 키도 쓸 API마다 활용신청을 하고 승인을 받아야 합니다.",
             terms="비상업적인 목적으로만 쓸 수 있고, 제3자에게 제공할 수 없습니다. "
             "API마다 이용 승인을 받아야 합니다.",
             limits=Limits(second=_PER_SECOND, day=10_000, korean_day=True),
@@ -260,6 +284,9 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_env=law_go_kr.KEY_ENV_VAR,
             client=law_go_kr.LawClient,
             key_hidden=True,
+            signup_url="https://open.law.go.kr/LSO/usrJoin.do",
+            signup_note="가입할 때 인증키(OC)를 직접 정하고, 요청을 보낼 컴퓨터의 IP나 도메인과 "
+            "쓸 법령종류를 적어 활용신청을 합니다. 정한 OC를 넣습니다.",
             terms="출처를 표시해야 합니다. 요청을 보내는 IP나 도메인을 등록해야 합니다.",
         ),
         _connection(
@@ -269,6 +296,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_param=opendart.KEY_PARAM,
             key_env=opendart.KEY_ENV_VAR,
             client=opendart.OpenDartClient,
+            signup_url="https://opendart.fss.or.kr/uss/umt/EgovMberInsertView.do",
+            signup_note="이메일 주소로 신청합니다. 기업용으로 신청하면 사업자등록증도 내야 합니다.",
             # 분당 1,000회 이상이면 IP를 한 시간 막는다.
             limits=Limits(second=_PER_SECOND, minute=1_000, day=20_000),
         ),
@@ -279,6 +308,8 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_param=openfiscal.KEY_PARAM,
             key_env=openfiscal.KEY_ENV_VAR,
             client=openfiscal.OpenFiscalClient,
+            signup_url="https://www.openfiscaldata.go.kr/mo/ko/ds/UOPKODSA01",
+            signup_note="페이지의 '인증키 발급' 탭에서 신청합니다.",
             terms="상업적으로도 쓸 수 있고, 출처(기획예산처 공공데이터)를 표시해야 합니다. "
             "데이터마다 페이지에 공공누리 제3유형(출처표시, 변경 금지)이 붙어 있을 수 있습니다. "
             "인증키는 다른 사람에게 주거나 함께 쓸 수 없습니다.",
@@ -296,6 +327,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_hidden=True,
             key_label=sec.CONTACT_LABEL,
             key_life="",
+            signup_note=_SEC_SIGNUP,
             terms=_SEC_TERMS,
             limits=Limits(second=9),
         ),
@@ -310,6 +342,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             key_label=sec.CONTACT_LABEL,
             key_from=sec.SERVICE,
             key_life="",
+            signup_note=_SEC_SIGNUP,
             terms=_SEC_TERMS,
             limits=Limits(second=9),
             counted_with=sec.SERVICE,
@@ -336,6 +369,7 @@ CONNECTIONS: Mapping[str, Connection] = {
             client=ApiKey,
             key_label="토큰",
             key_life="토큰을 발급한 서버에서 날짜를 확인하세요.",
+            signup_note="데이터를 받을 서버의 화면에서 토큰을 발급합니다.",
             limits=Limits(minute=60, day=10_000),
             address="http://localhost:8710",
         ),

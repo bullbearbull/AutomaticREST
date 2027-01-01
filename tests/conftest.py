@@ -56,7 +56,9 @@ class FakeKeychain:
         self.windows = 0
 
     def open(self, account: str) -> FakeVault:
-        return FakeVault(self, account)
+        # 윈도우의 realpath는 경로를 푸는 사이에 상위 폴더가 생기면 앞에 \\?\를 남긴다. 진짜
+        # 키체인은 맥에만 있으므로, 여기서만 떼어 같은 폴더가 늘 같은 항목이 되게 한다.
+        return FakeVault(self, account.removeprefix("\\\\?\\"))
 
 
 class FakeVault:
