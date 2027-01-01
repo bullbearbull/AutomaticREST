@@ -22,11 +22,16 @@ OTHER = "other"
 
 _PARAGRAPH_MARKS = "①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳"
 _DURATION = re.compile(r"(\d+)\s*(년|개월|월|주|일)")
+_DURATION_SEQ = re.compile(r"(?:\d+\s*(?:년|개월|월|주|일)\s*)+")
 _FULL_DATE = re.compile(r"(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일")
 _DOT_DATE = re.compile(r"(\d{4})\.\s*(\d{1,2})\.\s*(\d{1,2})\.")
 _START_GAP = re.compile(
     r"(?:공포\s*(?:한\s*날|일|일로부터|한\s*날로부터)?\s*(?:부터|로부터|후)\s*|공포\s*후\s*)"
-    r"(\d+)\s*(년|개월|월|주|일)\s*(?:이|가|이란|의)?\s*(?:경과|지난|지나|지남)"
+    r"((?:\d+\s*(?:년|개월|월|주|일)\s*)+)(?:이|가|이란|의)?\s*(?:경과|지난|지나|지남)"
+)
+_START_AFTER = re.compile(
+    r"공포\s*(?:한\s*날|일)?\s*(?:부터|로부터|후|뒤)?\s*"
+    r"((?:\d+\s*(?:년|개월|월|주|일)\s*)+)(?:후|뒤|부터)"
 )
 _START_DAY = re.compile(r"공포(?:한\s*날|일)?\s*(?:부터|로부터)")
 _HEADING = re.compile(r"^부칙(?:\s*(?:<[^>]*>|\([^)]*\)))?\s*$")
@@ -147,11 +152,18 @@ def _add_period(base: date, amount: int, unit: str) -> date:
     return base + timedelta(days=amount)
 
 
-def _inclusive_end(base: date, amount: int, unit: str) -> date:
-    """시작 날을 넣어 센 기간의 마지막 날을 돌려준다."""
-    end = _add_period(base, amount, unit)
-    # 해당일이 없어 월말로 맞춘 달은 그 월말이 기간의 마지막 날이다.
-    if unit in ("년", "개월", "월") and end.day < base.day:
+def _add_durations(base: date, text: str) -> date:
+    """'1년 6개월'처럼 이어 적은 기간을 모두 더한 날을 돌려준다."""
+    for matched in _DURATION.finditer(text):
+        base = _add_period(base, int(matched.group(1)), matched.group(2))
+    return base
+
+
+def _inclusive_durations(base: date, text: str) -> date:
+    """이어 적은 기간을 시작 날을 넣어 센 마지막 날을 돌려준다."""
+    end = _add_durations(base, text)
+    units = [matched.group(2) for matched in _DURATION.finditer(text)]
+    if any(unit in ("년", "개월", "월") for unit in units) and end.day < base.day:
         return end
     return end - timedelta(days=1)
 
@@ -593,13 +605,15 @@ def _spot_pattern(prefix: str) -> str:
 _PLACE_RE = re.compile(_spot_pattern(""))
 _RANGE_RE = re.compile(
     _spot_pattern("a")
-    + r"\s*(?:부터|~|내지)\s*(?:"
+    + r"\s*(?:부터|~|\u223c|\uff5e|내지)\s*(?:"
     + _spot_pattern("b")
     + r"(?:\s*까지)?|제\s*(?P<snum>\d+)\s*(?P<sunit>항|호|목)(?:\s*까지)?)"
 )
 _SAME_REF = re.compile(r"같은\s*(개정규정|조|항|호|목)")
 _SAME_JO_TAIL = re.compile(r"\s*제\s*(\d+)\s*(항|호|목)")
-_SAME_JO_RANGE = re.compile(r"\s*(?:부터|~|내지)\s*제\s*(\d+)\s*(항|호|목)(?:\s*까지)?")
+_SAME_JO_RANGE = re.compile(
+    r"\s*(?:부터|~|\u223c|\uff5e|내지)\s*제\s*(\d+)\s*(항|호|목)(?:\s*까지)?"
+)
 _CONNECTOR = re.compile(r"^\s*(?:(?:의\s*)?(?:개정)?규정\s*)?(?:,|·|ㆍ|및|와|과|또는|내지)\s*$")
 #: 자리와 `개정규정` 사이에 올 수 있는 말.
 _PART_WORDS = re.compile(r"^(?:(?:단서|전단|후단|본문|각\s*호\s*외의\s*부분|각\s*호|각\s*목)\s*)+")
@@ -1004,10 +1018,10 @@ def _grace_until(body: str, act_start: date | None) -> date | None:
     """유예 기간의 끝 날을 계산한다."""
     if act_start is None:
         return None
-    matched = _DURATION.search(body)
+    matched = _DURATION_SEQ.search(body)
     if matched is None:
         return None
-    return _inclusive_end(act_start, int(matched.group(1)), matched.group(2))
+    return _inclusive_durations(act_start, matched.group(0))
 
 
 def _looks_expires(body: str) -> bool:
@@ -1025,7 +1039,7 @@ def _expires_until(body: str, act_start: date | None, promulgated: date) -> date
             return _safe_date(int(dated.group(1)), int(dated.group(2)), int(dated.group(3)))
     if dates:
         return None
-    matched = _DURATION.search(body)
+    matched = _DURATION_SEQ.search(body)
     if matched is None:
         return None
     base: date | None = None
@@ -1036,9 +1050,8 @@ def _expires_until(body: str, act_start: date | None, promulgated: date) -> date
     if base is None:
         return None
     if any(word in body for word in ("경과한 날", "지난 날", "지나")):
-        end = _add_period(base, int(matched.group(1)), matched.group(2))
-        return end + timedelta(days=1)
-    return _inclusive_end(base, int(matched.group(1)), matched.group(2))
+        return _add_durations(base, matched.group(0)) + timedelta(days=1)
+    return _inclusive_durations(base, matched.group(0))
 
 
 def _start_day(body: str, promulgated: date) -> date | None:
@@ -1051,8 +1064,10 @@ def _start_day(body: str, promulgated: date) -> date | None:
         return None
     matched = _START_GAP.search(body)
     if matched is not None:
-        end = _add_period(promulgated, int(matched.group(1)), matched.group(2))
-        return end + timedelta(days=1)
+        return _add_durations(promulgated, matched.group(1)) + timedelta(days=1)
+    after = _START_AFTER.search(body)
+    if after is not None:
+        return _add_durations(promulgated, after.group(1))
     if _START_DAY.search(body) is not None:
         return promulgated
     return None

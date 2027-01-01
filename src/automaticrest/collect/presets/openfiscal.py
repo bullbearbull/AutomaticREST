@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import re
 import urllib.parse
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -66,6 +67,11 @@ MESSAGE_CODES: dict[str, str] = {
     "ERROR-600": "데이터베이스 연결 오류입니다. 잠시 뒤 다시 시도해 주세요.",
     "ERROR-601": "SQL 문장 오류입니다. 잠시 뒤 다시 시도해 주세요.",
 }
+
+#: 연도 검색 인자 — 네 자리 ASCII 숫자만 받는다.
+YEAR_ARGS = frozenset({"ACNT_YR", "FSCL_YY", "OJ_YY"})
+_YEAR = re.compile(r"[0-9]{4}")
+_MONTH = re.compile(r"[0-9]{1,2}")
 
 #: 수집하는 여섯 API의 이름.
 REVENUE_STRUCTURE = "OPFI156"
@@ -247,6 +253,12 @@ def _checked_args(spec: ApiSpec, args: Mapping[str, str]) -> dict[str, str]:
         token = value.strip()
         if not token:
             raise ValueError(f"{name}가 비어 있습니다.")
+        if name in YEAR_ARGS and _YEAR.fullmatch(token) is None:
+            raise ValueError(f"{name}는 4자리 숫자여야 합니다.")
+        if name == "EXE_M":
+            if _MONTH.fullmatch(token) is None or not 1 <= int(token) <= 12:
+                raise ValueError("EXE_M은 1부터 12 사이의 월이어야 합니다.")
+            token = token.zfill(2)
         checked[name] = token
     missing = [name for name in spec.required if name not in checked]
     if missing:
@@ -268,12 +280,12 @@ def _rows_from_body(
 
 def _decode_body(body: bytes) -> object | None:
     """본문을 UTF-8 JSON으로 푼다. JSON 글자를 문자열 하나로 더 감싼 응답도 푼다."""
-    payload: object = decode_json(body)
+    payload: object = decode_json(body.removeprefix(b"\xef\xbb\xbf"))
     for _ in range(2):
         if not isinstance(payload, str):
             break
         try:
-            payload = decode_json(payload.encode("utf-8"))
+            payload = decode_json(payload.strip().removeprefix("\ufeff").encode("utf-8"))
         except UnicodeEncodeError:
             return None
     return None if isinstance(payload, str) else payload
@@ -294,10 +306,12 @@ def _rows_from_payload(
     head = next((part["head"] for part in parts if "head" in part), None)
     row_value = next((part["row"] for part in parts if "row" in part), None)
     total, code, message = _head_fields(head)
+    if code and code not in (CODE_OK, CODE_NO_DATA):
+        raise _code_error(code, message, status)
+    if total is not None and total < 0:
+        raise _invalid("전체 건수가 음수입니다.", status)
     if code == CODE_NO_DATA:
         return [], total
-    if code and code != CODE_OK:
-        raise _code_error(code, message, status)
     return _row_list(row_value, status), total
 
 

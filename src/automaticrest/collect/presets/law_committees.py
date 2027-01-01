@@ -319,14 +319,26 @@ def _normalise_record(record: Mapping[str, Any], target: str, status: int) -> di
 
 
 def _value(value: Any) -> Any:
-    """없거나 null인 필드만 빈 문자열로 바꾼다."""
-    return "" if value is None else value
+    """없거나 null인 필드는 빈 문자열로 바꾸고, 겹친 개인정보 필드는 지운다."""
+    if value is None:
+        return ""
+    if isinstance(value, Mapping):
+        return {
+            field: _value(item) if item is not None else None
+            for field, item in value.items()
+            if field not in PERSON_FIELDS
+        }
+    if isinstance(value, list):
+        return [_value(item) if item is not None else None for item in value]
+    return value
 
 
 def _footnotes(record: Mapping[str, Any], status: int) -> str:
     """각주 번호·내용을 줄 단위로 합치고 길이가 다르면 오류를 낸다."""
     numbers = _as_list(record.get(FOOTNOTE_FIELDS[0]))
     texts = _as_list(record.get(FOOTNOTE_FIELDS[1]))
+    if all(_is_empty(value) for value in numbers + texts):
+        return ""
     if len(numbers) != len(texts):
         raise ApiError(
             SERVICE,
@@ -339,9 +351,14 @@ def _footnotes(record: Mapping[str, Any], status: int) -> str:
     )
 
 
+def _is_empty(value: Any) -> bool:
+    """null이거나 빈 글자면 비어 있는 값으로 본다."""
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
 def _as_list(value: Any) -> list[Any]:
-    """한 객체는 한 항목 목록으로 감싼다."""
-    if value is None:
+    """한 객체는 한 항목 목록으로 감싸고, 빈 값은 없는 것으로 본다."""
+    if _is_empty(value):
         return []
     if isinstance(value, list):
         return value
