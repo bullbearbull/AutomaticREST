@@ -172,15 +172,19 @@ class RequestCounter:
         한도의 90%까지만 쓴다. `MAX_WAIT`보다 오래 기다려야 하면 적지 않고
         `RequestLimitReached`를 낸다. `title`은 오류의 글에 쓸 서비스 이름이다.
         """
+        deadline: float | None = None
         while True:
             with self._transaction() as db:
                 now = time.time()
+                if deadline is None:
+                    deadline = now + MAX_WAIT
                 _drop_old(db, scope, now)
                 free, reason = _next_free(db, scope, limits)
                 if free <= now:
                     db.execute("INSERT INTO sent VALUES (?, ?)", (scope, now))
                     return
-            if free - now > MAX_WAIT:
+            # 기다리는 동안 다른 멈춤이 더해져도 처음부터 센 대기가 한도를 넘지 않게 한다.
+            if free - now > MAX_WAIT or free > deadline:
                 error = RequestLimitReached(
                     f"{title}에 요청을 보내지 않고 멈췄습니다({reason}). {retry_text(free)}"
                 )
@@ -252,6 +256,8 @@ def _checked(values: object) -> dict[str, int | None]:
 def _drop_old(db: sqlite3.Connection, scope: str, now: float) -> None:
     """하루가 지난 요청을 지운다. 시계를 뒤로 돌려 아직 오지 않은 시각이 있으면 지금으로 당긴다."""
     db.execute("DELETE FROM sent WHERE scope = ? AND time <= ?", (scope, now - _DAY))
+    # 끝난 멈춤은 지운다. 남기면 시계를 뒤로 돌렸을 때 이미 끝난 멈춤이 되살아난다.
+    db.execute("DELETE FROM paused WHERE scope = ? AND until <= ?", (scope, now))
     db.execute("UPDATE sent SET time = ? WHERE scope = ? AND time > ?", (now, scope, now))
     latest = now + _DAY
     db.execute("UPDATE paused SET until = ? WHERE scope = ? AND until > ?", (latest, scope, latest))

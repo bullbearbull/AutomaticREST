@@ -309,7 +309,12 @@ def _rows_for_error_code(code: str, message: str, status: int) -> list[dict[str,
 
 
 def _xml_error(body: bytes) -> tuple[str, str] | None:
-    """XML 오류 응답의 `err`·`errMsg`를 읽는다. XML 오류 봉투가 아니면 `None`."""
+    """XML 오류 응답의 `err`·`errMsg`를 읽는다. XML 오류 봉투가 아니면 `None`.
+
+    DTD가 있으면 엔티티를 펼치지 않고 오류 봉투로 보지 않는다.
+    """
+    if b"<!DOCTYPE" in body:
+        return None
     try:
         root = ElementTree.fromstring(body)
     except (ElementTree.ParseError, ValueError, LookupError):

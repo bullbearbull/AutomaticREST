@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -29,8 +29,10 @@ def apt_trades(
 
     응답 필드 이름과 금액 표기(`"82,500"`)는 바꾸지 않고 그대로 둔다.
     """
+    code = _check_lawd_cd(lawd_cd)
+    month = _check_deal_ymd(deal_ymd)
     client = DataGoKrClient(api_key, transport=transport, limiter=limiter)
-    return _fetch_month(client, lawd_cd, deal_ymd)
+    return _fetch_month(client, code, month)
 
 
 def collect_apt_trades(
@@ -48,14 +50,16 @@ def collect_apt_trades(
     """
     raw_months: list[object] = (
         [deal_ymds]
-        if isinstance(deal_ymds, str) or not isinstance(deal_ymds, Iterable)
+        if isinstance(deal_ymds, (str, bytes, bytearray, Mapping))
+        or not isinstance(deal_ymds, Iterable)
         else list(deal_ymds)
     )
     if not raw_months:
         raise ValueError("DEAL_YMD는 하나 이상이어야 합니다.")
     months = list(dict.fromkeys(_check_deal_ymd(month) for month in raw_months))
+    code = _check_lawd_cd(lawd_cd)
     client = DataGoKrClient(api_key, transport=transport, limiter=limiter)
-    rows = [row for month in months for row in _fetch_month(client, lawd_cd, month)]
+    rows = [row for month in months for row in _fetch_month(client, code, month)]
     return write_rows_csv(rows, Path(out_dir) / CSV_NAME)
 
 

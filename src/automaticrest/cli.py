@@ -269,6 +269,12 @@ def _parser() -> Parser:
     show = _leaf(actions, "show", "저장한 행을 본다", _data_show)
     _add_dataset(show)
     _add_limit(show, 5, "볼 행의 수")
+    changes = _leaf(actions, "changes", "수집이 바꾼 행을 본다", _data_changes)
+    _add_dataset(changes)
+    changes.add_argument(
+        "--run", dest="run_id", metavar="번호", help="수집 번호. 없으면 마지막 수집"
+    )
+    _add_limit(changes, 20, "볼 행의 수")
     export = _leaf(actions, "export", "CSV 파일로 내보낸다", _data_export)
     _add_dataset(export)
     export.add_argument("path", type=Path, metavar="경로", help="만들 CSV 파일")
@@ -903,6 +909,7 @@ def _collect(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
             on_send=watch.report_send,
         )
     out.line(f"모았습니다: {found.dataset.name}, {_counts(result.loaded)}")
+    _changes_hint(out, found.dataset.name, result.run_id, result.loaded)
     if not result.loaded.received:
         out.note("받은 행이 없습니다. 조건을 확인하세요. 저장해 둔 행은 그대로 둡니다.")
     out.line(f"수집 번호: {result.run_id}")
@@ -1031,6 +1038,7 @@ def _run_resume(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         )
     if done != count:
         out.line(f"모았습니다: {record.dataset}, {_counts(result.loaded)}")
+        _changes_hint(out, record.dataset, record.run_id, result.loaded)
         out.line(f"수집 번호: {record.run_id}")
     out.result(
         {
@@ -1080,6 +1088,49 @@ def _data_show(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
                 out.line(f"  {name}: {_one_line(value)}")
     out.result({"dataset": args.dataset, "rows": rows})
     return EXIT_OK
+
+
+def _changes_hint(out: Output, dataset: str, run_id: str, loaded: Loaded) -> None:
+    """바뀌거나 없어진 행이 있을 때만 변경 내용을 보는 명령을 한 줄로 알린다."""
+    if loaded.changed or loaded.removed:
+        out.line(f"바뀐 내용을 보려면: automaticrest data changes {dataset} --run {run_id}")
+
+
+def _data_changes(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
+    """수집이 바꾼 행과 없어지거나 새로 생긴 행을 한 칸에 한 줄씩 적는다."""
+    found = DataStore().changes(CATALOG[args.dataset].dataset, args.run_id, args.limit)
+    if not (found.changed or found.added or found.disappeared):
+        out.line("보여 줄 변경이 없습니다.")
+    if found.changed:
+        out.line("바뀐 행:")
+        for number, change in enumerate(found.changed, start=1):
+            key = ", ".join(f"{name}={_shown(value)}" for name, value in change.key.items())
+            out.line(f"[{number}] {key}")
+            for column in change.columns:
+                out.line(f"  {column.column}: {_shown(column.old)} → {_shown(column.new)}")
+    for title, rows in (("없어진 행:", found.disappeared), ("새로 생긴 행:", found.added)):
+        if rows:
+            out.line(title)
+            for number, row in enumerate(rows, start=1):
+                out.line(f"[{number}]")
+                for name, value in row.items():
+                    if value is not None:
+                        out.line(f"  {name}: {_one_line(value)}")
+    out.result(
+        {
+            "dataset": args.dataset,
+            "run_id": found.run_id,
+            "changed": [asdict(change) for change in found.changed],
+            "added": found.added,
+            "disappeared": found.disappeared,
+        }
+    )
+    return EXIT_OK
+
+
+def _shown(value: str | None) -> str:
+    """없는 값은 없다고 적고, 있는 값은 한 줄로 적는다."""
+    return "(없음)" if value is None else _one_line(value)
 
 
 def _one_line(text: str) -> str:

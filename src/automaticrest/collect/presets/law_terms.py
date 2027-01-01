@@ -56,7 +56,8 @@ class TermClient:
         행은 `검색어`·`순서` 다음에 문서의 필드와 `용어출처`가 오고 끝에 `출처`가 붙는다.
         모르는 용어는 빈 목록이고, 정해진 필드가 없는 응답 가운데 빈 목록이나 0인 전체
         건수가 있으면 모르는 용어로 본다(짐작). 전체 건수가 받은 뜻보다 많으면 다음
-        쪽까지 모으고, 그래도 모자라면 `ApiError`다. 그 밖의 해석할 수 없는 응답도
+        쪽까지 모으되 쪽 경계에서 겹친 뜻은 한 번만 담고, 그래도 모자라면 `ApiError`다.
+        그 밖의 해석할 수 없는 응답도
         `ApiError`다. 용어가 비었거나 줄바꿈이 있으면 아무것도 보내지 않고
         `ValueError`다.
         """
@@ -77,10 +78,12 @@ class TermClient:
                 self._limiter.wait()
                 status, body = self._transport(url, 30.0)
                 page, total = _meanings_from_body(body, status)
-                if page and meanings and all(item in meanings for item in page):
+                # 쪽 경계에서 같은 뜻이 다시 오면 한 번만 담는다.
+                new_page = [item for item in page if item not in meanings] if meanings else page
+                if page and not new_page:
                     message = "다음 쪽이 앞쪽과 같은 뜻만 담고 있습니다."
                     raise c.ApiError(SERVICE, law.INVALID_RESPONSE, message, status=status)
-                meanings.extend(page)
+                meanings.extend(new_page)
                 if total is None or len(meanings) >= total:
                     break
                 if not page:
@@ -122,6 +125,8 @@ def _meanings_from_body(body: bytes, status: int) -> tuple[list[dict[str, Any]],
             envelope = _xml_envelope_text(body)
         raise c.ApiError(SERVICE, str(status), envelope or _UNREADABLE_RESPONSE, status=status)
     if payload is None:
+        if law._error_page(body):
+            raise c.ApiError(SERVICE, law.ACCESS_DENIED, law._DENIED, status=status)
         envelope = _xml_envelope_text(body)
         if envelope is not None:
             raise c.ApiError(SERVICE, law.ACCESS_DENIED, envelope, status=status)

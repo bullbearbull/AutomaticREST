@@ -161,6 +161,33 @@ def _write_bytes(path: Path, data: bytes) -> None:
         raise
 
 
+def _complete_pair(
+    json_path: Path, zip_path: Path, source: str, company_id: str, filing_id: str
+) -> bool:
+    """JSON과 ZIP이 서로 맞는 완료된 쌍인지 본다. 잘리거나 바뀐 파일은 완료로 보지 않는다."""
+    try:
+        metadata = json.loads(json_path.read_text(encoding="utf-8"))
+        if not isinstance(metadata, dict):
+            return False
+        if (
+            metadata.get("format") != 1
+            or metadata.get("source") != source
+            or metadata.get("company_id") != company_id
+            or metadata.get("filing_id") != filing_id
+            or type(metadata.get("zip_bytes")) is not int
+            or not isinstance(metadata.get("zip_sha256"), str)
+            or zip_path.stat().st_size != metadata["zip_bytes"]
+        ):
+            return False
+        digest = hashlib.sha256()
+        with zip_path.open("rb") as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+        return bool(digest.hexdigest() == metadata["zip_sha256"])
+    except (OSError, ValueError):
+        return False
+
+
 class FilingStore:
     """한 공개 자료를 ZIP과 JSON 한 쌍으로 저장한다.
 
@@ -177,9 +204,9 @@ class FilingStore:
         return folder / f"{filing_id}.json", folder / f"{filing_id}.zip"
 
     def has(self, source: str, company_id: str, filing_id: str) -> bool:
-        """ZIP이 있을 때만 완료된 자료로 본다."""
-        _, zip_path = self._paths(source, company_id, filing_id)
-        return zip_path.is_file()
+        """서로 맞는 JSON과 ZIP이 있을 때만 완료된 자료로 본다."""
+        json_path, zip_path = self._paths(source, company_id, filing_id)
+        return _complete_pair(json_path, zip_path, source, company_id, filing_id)
 
     @contextmanager
     def _saving(self) -> Iterator[None]:
@@ -198,9 +225,9 @@ class FilingStore:
             yield
 
     def save(self, filing: Filing, zip_data: bytes) -> bool:
-        """ZIP이 없으면 JSON을 먼저 쓰고 ZIP을 마지막에 쓴다. 이미 있으면 `False`다."""
+        """완료된 쌍이 없으면 JSON을 먼저 쓰고 ZIP을 마지막에 쓴다. 이미 있으면 `False`다."""
         json_path, zip_path = self._paths(filing.source, filing.company_id, filing.filing_id)
-        if zip_path.is_file():
+        if _complete_pair(json_path, zip_path, filing.source, filing.company_id, filing.filing_id):
             return False
         period_end, filed_at, source_urls = _filing_values(filing)
         data = _zip_bytes(zip_data)
@@ -227,7 +254,9 @@ class FilingStore:
         try:
             with self._saving():
                 # 기다리는 동안 다른 곳에서 저장을 끝냈을 수 있다.
-                if zip_path.is_file():
+                if _complete_pair(
+                    json_path, zip_path, filing.source, filing.company_id, filing.filing_id
+                ):
                     return False
                 json_path.parent.mkdir(parents=True, exist_ok=True)
                 _write_bytes(json_path, json_data)

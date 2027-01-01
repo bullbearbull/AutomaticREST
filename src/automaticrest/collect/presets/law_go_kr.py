@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import re
 import urllib.parse
@@ -139,31 +140,48 @@ class LawClient:
 
         `search_scope`는 1(이름)·2(본문)이고 `prec`는 3(참조판례)도 받는다.
         `filters`는 대상별 추가 조건이다.
-        빈 쪽이 오면 멈추고, `max_rows`를 주면 그만큼만 모은다. 받을 쪽이 상한을 넘으면
-        `TooManyPagesError`를 내고, 행이 있는 쪽의 쪽 번호가 요청한 값과 다르면 `ApiError`를 낸다.
+        빈 쪽이 오면 멈추고, `max_rows`를 주면 그만큼만 모은다. 쪽 경계에서 겹친 행은
+        한 번만 담고, 다음 쪽이 앞쪽 행만 다시 담으면 `ApiError`를 낸다. 받을 쪽이 상한을
+        넘으면 `TooManyPagesError`를 내고, 행이 있는 쪽의 쪽 번호가 요청한 값과 다르면
+        `ApiError`를 낸다.
         """
         name = _check_target(target)
         size = _check_display(display)
         limit = None if max_rows is None else _positive(max_rows, "max_rows")
         base = _base_params(name, query, search_scope, sort, size, filters)
         rows: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        duplicates = 0
         page_no = 1
         while True:
             page = self._fetch(name, {**base, PAGE_PARAM: str(page_no)})
             check_page_echo(SERVICE, "page", page_no, page.page_no, has_rows=bool(page.rows))
             # 빈 객체도 한 자리를 차지하므로 쪽을 넘길 때는 남기고 결과에서만 뺀다.
-            rows.extend(row for row in page.rows if row)
+            real_rows = [row for row in page.rows if row]
+            # 쪽 경계에서 같은 행이 다시 오면 한 번만 담는다.
+            # 행이 많아도 느려지지 않게, 앞쪽 행은 글로 바꾼 값으로 견준다.
+            marks = [json.dumps(row, ensure_ascii=False, sort_keys=True) for row in real_rows]
+            new_rows = [row for row, mark in zip(real_rows, marks, strict=True) if mark not in seen]
+            seen.update(marks)
+            if real_rows and not new_rows:
+                message = "다음 쪽이 앞쪽과 같은 행만 담고 있습니다."
+                raise ApiError(SERVICE, INVALID_RESPONSE, message)
+            duplicates += len(real_rows) - len(new_rows)
+            rows.extend(new_rows)
             if limit is not None and len(rows) >= limit:
                 return rows[:limit]
             if not page.rows or page.total_count is None:
                 return rows
-            if page_no * size >= page.total_count:
+            last_page = pages_for(page.total_count, size)
+            if page_no >= last_page and (
+                not duplicates or not real_rows or len(rows) >= page.total_count
+            ):
                 return rows
             next_page = page_no + 1
-            last_page = pages_for(page.total_count, size)
             if limit is not None:
                 last_page = min(last_page, pages_for(limit, size))
-            check_page_limit(SERVICE, next_page, last_page)
+            # 겹쳐 받은 행만큼은 다음 쪽을 더 받아야 전체 건수를 채울 수 있다.
+            check_page_limit(SERVICE, next_page, last_page + pages_for(duplicates, size))
             page_no = next_page
 
     def _fetch(self, target: str, params: Mapping[str, str]) -> _Page:
@@ -371,11 +389,25 @@ def _page(payload: Mapping[str, Any], target: str, status: int) -> _Page:
 
 
 def _find_section(payload: Mapping[str, Any], row_key: str) -> dict[str, Any] | None:
-    """최상위 값 가운데 행 키나 totalCnt를 가진 dict를 찾는다."""
-    for value in payload.values():
-        if isinstance(value, dict) and (row_key in value or TOTAL_COUNT in value):
-            return {str(key): item for key, item in value.items()}
-    return None
+    """겹쳐 온 값 가운데 행 키나 totalCnt를 가진 dict를 찾는다.
+
+    행 키를 가진 쪽을 전체 건수만 가진 쪽보다 먼저 고른다.
+    """
+    total_only: dict[str, Any] | None = None
+    stack: list[Any] = [payload]
+    while stack:
+        node = stack.pop()
+        if isinstance(node, dict):
+            if row_key in node:
+                return {str(key): item for key, item in node.items()}
+            if TOTAL_COUNT in node and total_only is None:
+                total_only = node
+            stack.extend(reversed(list(node.values())))
+        elif isinstance(node, list):
+            stack.extend(reversed(node))
+    if total_only is None:
+        return None
+    return {str(key): item for key, item in total_only.items()}
 
 
 def _int_field(section: Mapping[str, Any], name: str, status: int) -> int | None:

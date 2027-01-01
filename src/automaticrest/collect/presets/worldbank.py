@@ -85,9 +85,9 @@ _INDICATOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*", re.ASCII)
 #: 나라 코드 — ISO2(`KR`)·ISO3(`KOR`)·지역 묶음(`EAS`)·`all`이 모두 2~3자다.
 _COUNTRY = re.compile(r"[A-Za-z0-9]{2,3}", re.ASCII)
 #: 기간 하나 — `2020`, `2012M01`, `2013Q1`.
-_PERIOD = re.compile(r"\d{4}(?:M(?:0[1-9]|1[0-2])|Q[1-4])?", re.ASCII)
+_PERIOD = re.compile(r"(?!0000)\d{4}(?:M(?:0[1-9]|1[0-2])|Q[1-4])?", re.ASCII)
 #: 연도 하나 — `YTD:2013`의 끝 쪽.
-_YEAR = re.compile(r"\d{4}", re.ASCII)
+_YEAR = re.compile(r"(?!0000)\d{4}", re.ASCII)
 
 
 @dataclass(frozen=True)
@@ -275,7 +275,7 @@ def _check_indicator(value: object) -> str:
     """지표 코드가 문서의 모양인지 확인하고 앞뒤 공백만 다듬어 돌려준다."""
     token = value.strip() if isinstance(value, str) else ""
     if _INDICATOR.fullmatch(token) is None:
-        raise ValueError(f"지표 코드 모양이 올바르지 않습니다: {value!r}")
+        raise ValueError("지표 코드 모양이 올바르지 않습니다.")
     return token
 
 
@@ -283,7 +283,7 @@ def _check_country(value: object) -> str:
     """나라 코드가 2~3자인지 확인하고 앞뒤 공백만 다듬어 돌려준다."""
     token = value.strip() if isinstance(value, str) else ""
     if _COUNTRY.fullmatch(token) is None:
-        raise ValueError(f"나라 코드 모양이 올바르지 않습니다: {value!r}")
+        raise ValueError("나라 코드 모양이 올바르지 않습니다.")
     return token
 
 
@@ -355,7 +355,7 @@ def _check_date(value: object) -> str | None:
         raise ValueError(f"{DATE_LABEL}는 문자열이어야 합니다.")
     token = value.strip()
     if not _is_date(token):
-        raise ValueError(f"{DATE_LABEL} 모양이 올바르지 않습니다: {value!r}")
+        raise ValueError(f"{DATE_LABEL} 모양이 올바르지 않습니다.")
     return token
 
 
