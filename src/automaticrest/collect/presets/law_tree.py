@@ -280,7 +280,12 @@ def _basic_info(law: Mapping[str, Any]) -> dict[str, Any]:
     """법령 객체 안에서 기본정보 필드를 가진 객체를 찾는다."""
     direct = _basic_object(law.get(BASIC_FIELD))
     if direct is not None and any(field in direct for field in BASIC_FIELDS):
-        return {str(key): value for key, value in direct.items()}
+        basic = {str(key): value for key, value in direct.items()}
+        # 기본정보에 일부만 있으면 법령 객체에 바로 적힌 값으로 채운다.
+        for field in BASIC_FIELDS:
+            if field in law and basic.get(field) in (None, ""):
+                basic[field] = law[field]
+        return basic
     if any(field in law for field in BASIC_FIELDS):
         return {str(key): value for key, value in law.items()}
     pending: deque[object] = deque(law.values())

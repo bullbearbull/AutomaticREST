@@ -304,7 +304,7 @@ def _normalise_record(record: Mapping[str, Any], target: str, status: int) -> di
     for field, value in record.items():
         if (
             field in known
-            or field in PERSON_FIELDS
+            or field.strip() in PERSON_FIELDS
             or field in FOOTNOTE_FIELDS
             or field in RESERVED_FIELDS
         ):
@@ -326,7 +326,7 @@ def _value(value: Any) -> Any:
         return {
             field: _value(item) if item is not None else None
             for field, item in value.items()
-            if field not in PERSON_FIELDS
+            if str(field).strip() not in PERSON_FIELDS
         }
     if isinstance(value, list):
         return [_value(item) if item is not None else None for item in value]

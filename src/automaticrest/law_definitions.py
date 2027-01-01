@@ -207,7 +207,8 @@ def _scope_place(scope: str, ctx: _Ctx, place: str) -> str:
         match = re.match(r"(제\d+조(?:의\d+)?제\d+항(?:의\d+)?)", place)
         return match.group(1) if match else place
     if scope == "item":
-        match = re.match(r"(제\d+조(?:의\d+)?제\d+항(?:의\d+)?제\d+호(?:의\d+)?)", place)
+        # 항 없이 조 바로 아래에 호가 오는 조문도 있다.
+        match = re.match(r"(제\d+조(?:의\d+)?(?:제\d+항(?:의\d+)?)?제\d+호(?:의\d+)?)", place)
         return match.group(1) if match else place
     return place
 
