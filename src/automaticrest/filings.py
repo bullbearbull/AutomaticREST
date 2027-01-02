@@ -181,6 +181,15 @@ class FilingStore:
         _, zip_path = self._paths(source, company_id, filing_id)
         return zip_path.is_file()
 
+    def details(self, source: str, company_id: str, filing_id: str) -> dict[str, object]:
+        """저장할 때 적어 둔 JSON의 내용. 손으로 둔 ZIP처럼 JSON이 없으면 빈 사전이다."""
+        json_path, _ = self._paths(source, company_id, filing_id)
+        try:
+            found = json.loads(json_path.read_bytes())
+        except (OSError, ValueError):
+            return {}
+        return found if isinstance(found, dict) else {}
+
     @contextmanager
     def _saving(self) -> Iterator[None]:
         """저장하는 동안 폴더를 잠근다. 프로그램이 갑자기 끝나도 운영체제가 잠금을 푼다."""

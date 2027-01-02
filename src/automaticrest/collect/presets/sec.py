@@ -38,6 +38,9 @@ CONTACT_ENV_VAR = "AUTOMATICREST_SEC_CONTACT"
 #: 오류 글과 화면에서 연락처를 부르는 이름.
 CONTACT_LABEL = "연락처"
 
+#: 해마다, 분기마다 내는 보고서의 서식. 20-F와 40-F는 외국 회사가 낸다.
+PERIODIC_FORMS = ("10-K", "10-KT", "10-Q", "10-QT", "20-F", "40-F")
+
 COMPANIES_FILE = "sec_companies.csv"
 FILINGS_FILE = "sec_filings.csv"
 FACTS_FILE = "sec_facts.csv"
@@ -143,6 +146,18 @@ class SecClient:
         밖의 오래된 파일은 받지 않는다. `amendments`를 켜면 각 서식의 `/A` 수정 보고서도 함께
         남긴다.
         """
+        return self.named_filings(cik, forms=forms, amendments=amendments, start=start, end=end)[1]
+
+    def named_filings(
+        self,
+        cik: str,
+        *,
+        forms: str | Iterable[str] | None = None,
+        amendments: bool = False,
+        start: str | None = None,
+        end: str | None = None,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """회사의 이름과 공시 목록. 둘은 한 응답에 함께 온다. 인자는 `filings`와 같다."""
         code = cik_code(cik)
         if forms is None:
             wanted = None
@@ -156,7 +171,7 @@ class SecClient:
         first, last = _check_dates(start, end)
         payload = self._get(_submissions_path(code))
         if payload is None:
-            return []
+            return "", []
         listed = _object(payload.get("filings"))
         rows = _filing_rows(_object(listed.get("recent")))
         names = _older_files(listed.get("files"), first, last)
@@ -166,7 +181,8 @@ class SecClient:
             if older is None:
                 raise _invalid("목록에 있는 파일이 없습니다.")
             rows.extend(_filing_rows(older))
-        return self._masked(
+        (company,) = self._masked([{"name": str(payload.get("name") or "")}])
+        return company["name"], self._masked(
             [
                 {"cik": code, **row}
                 for row in rows
@@ -177,9 +193,7 @@ class SecClient:
 
     def xbrl_files(self, cik: str, accession: str) -> dict[str, bytes]:
         """한 공시의 값 XML과 이름 XML을 받는다. 값 파일이 없으면 빈 사전이다."""
-        code = cik_code(cik)
-        number = _accession_code(accession)
-        folder = f"/Archives/edgar/data/{int(code)}/{number}"
+        folder = _archive_folder(cik, accession)
         raw_index = self._get(f"{folder}/index.json", WWW_URL)
         if raw_index is None:
             return {}
@@ -319,6 +333,16 @@ def cik_code(cik: str) -> str:
     if _CIK.fullmatch(token) is None:
         raise ValueError("CIK는 1~10자리 숫자여야 합니다.")
     return token.zfill(10)
+
+
+def archive_url(cik: str, accession: str, name: str) -> str:
+    """공시 하나에 든 파일의 주소."""
+    return f"{WWW_URL}{_archive_folder(cik, accession)}/{name}"
+
+
+def _archive_folder(cik: str, accession: str) -> str:
+    """공시 하나의 파일이 모여 있는 주소의 경로."""
+    return f"/Archives/edgar/data/{int(cik_code(cik))}/{_accession_code(accession)}"
 
 
 def _accession_code(accession: str) -> str:

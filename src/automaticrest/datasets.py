@@ -16,13 +16,19 @@ class Dataset:
 
     `unique`가 참이면 열쇠가 같은 행은 하나뿐이다. 거짓이면 열쇠가 같은 행들이 한 묶음이고,
     다시 받으면 묶음을 통째로 새로 받은 것으로 바꾼다. 응답에 행 하나를 가리키는 번호가 없는
-    데이터에 쓴다.
+    데이터에 쓴다. `also`는 `connection`과 함께 켜야 하는 다른 연결이고, 같은 키를 쓰는 것만 된다.
     """
 
     name: str
     connection: str
     key: tuple[str, ...]
     unique: bool = True
+    also: tuple[str, ...] = ()
+
+    @property
+    def connections(self) -> tuple[str, ...]:
+        """요청을 보내는 연결 모두."""
+        return (self.connection, *self.also)
 
 
 class Sender(Protocol):

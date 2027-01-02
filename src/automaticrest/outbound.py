@@ -7,7 +7,7 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from email.utils import parsedate_to_datetime
 from http.client import BadStatusLine, HTTPException, HTTPMessage, IncompleteRead
@@ -145,7 +145,7 @@ class Outbound:
     ) -> _Reply:
         """한도 안에서 요청을 한 번 보낸다. 다시 보내는 것도 여기에서 똑같이 세고 기록한다."""
         connection = self._connection
-        self._require_enabled()
+        self.require_enabled()
         address = urllib.parse.urlsplit(self._store.address(connection.name))
         request = _build_request(
             url, host=address.netloc, headers=headers, scheme=address.scheme, body=body
@@ -153,7 +153,7 @@ class Outbound:
         scope = connection.counted_as(urllib.parse.urlsplit(url).path)
         self._counter.take(scope, self._limits.get(connection.name), connection.title)
         # 한도를 지키려고 기다리는 동안 껐을 수 있다.
-        self._require_enabled()
+        self.require_enabled()
         content = request_content(
             request.get_method(),
             request.host,
@@ -178,7 +178,7 @@ class Outbound:
             raise self._limit_exceeded(scope, reply.retry_after)
         return reply
 
-    def _require_enabled(self) -> None:
+    def require_enabled(self) -> None:
         """꺼진 연결이면 막은 일을 남기고 `ConnectionDisabledError`를 낸다."""
         connection = self._connection
         if self._store.is_enabled(connection.name):
@@ -202,6 +202,38 @@ class Outbound:
         )
         error.retry_at = None if free is None else moment(free)
         return error
+
+
+class JointOutbound:
+    """연결 여럿을 함께 쓰는 수집의 출구. 요청마다 주소의 호스트를 맡은 연결로 보낸다.
+
+    하나라도 꺼져 있으면 어느 쪽으로도 보내지 않는다. 그러지 않으면 목록만 받고 원본을 받기 전에
+    멈춘다. 맡은 연결이 없는 호스트는 첫 연결이 거절한다.
+    """
+
+    def __init__(
+        self,
+        names: Sequence[str],
+        *,
+        piece: PieceRef | None = None,
+        audit: AuditLog | None = None,
+    ) -> None:
+        """연결 이름들과, 기록에 함께 적을 수집의 조각, 감사 로그를 받는다."""
+        self._first = names[0]
+        self._outlets = {name: Outbound(name, piece=piece, audit=audit) for name in names}
+        self._names = {get_connection(name).host: name for name in names}
+
+    def __call__(
+        self,
+        url: str,
+        timeout: float = DEFAULT_TIMEOUT,
+        headers: Mapping[str, str] | None = None,
+    ) -> tuple[int, bytes]:
+        """요청을 보내 (상태 코드, 본문)을 돌려준다. 나머지는 `Outbound`와 같다."""
+        for outlet in self._outlets.values():
+            outlet.require_enabled()
+        host = urllib.parse.urlsplit(url).netloc
+        return self._outlets[self._names.get(host, self._first)](url, timeout, headers)
 
 
 class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
