@@ -8,6 +8,7 @@ from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
+from pathlib import Path
 from typing import Any
 
 from automaticrest.collect.client import RateLimiter, ascii_int
@@ -38,6 +39,8 @@ from automaticrest.datasets import (
     Sender,
     worldbank_data,
 )
+from automaticrest.filings import FilingStore
+from automaticrest.originals import default_folder, opendart_originals, sec_originals
 
 _Rows = list[dict[str, Any]]
 
@@ -54,7 +57,7 @@ _SAMPLE_CONTACT = "me@example.com"
 
 @dataclass(frozen=True)
 class Condition:
-    """수집 조건 하나. `many`면 값을 여러 개 받고, `number`면 정수를 받는다.
+    """수집 조건 하나. `many`면 값을 여러 개 받고, `number`면 정수, `folder`면 폴더를 받는다.
 
     `in_example`이면 꼭 필요하지는 않아도 예에 넣는다.
     """
@@ -68,6 +71,7 @@ class Condition:
     pattern: str | None = None
     choices: tuple[str, ...] = ()
     in_example: bool = False
+    folder: bool = False
 
     @property
     def option(self) -> str:
@@ -97,7 +101,8 @@ class Condition:
             raise ValueError(f"{self.name}: {', '.join(self.choices)} 가운데 하나여야 합니다.")
         if self.pattern is not None and not re.fullmatch(self.pattern, text, re.ASCII):
             raise ValueError(f"{self.name}: 모양이 다릅니다(예: {self.example_text}).")
-        return text
+        # 다른 폴더에서 이어받아도 같은 곳에 두도록 전체 경로로 적는다.
+        return str(Path(text).expanduser().absolute()) if self.folder else text
 
     @property
     def example_text(self) -> str:
@@ -108,12 +113,17 @@ class Condition:
 
 @dataclass(frozen=True)
 class Collection:
-    """모을 수 있는 데이터셋 하나. `split`은 확인한 조건을 받아 수집을 조각으로 나눈다."""
+    """모을 수 있는 데이터셋 하나. `split`은 확인한 조건을 받아 수집을 조각으로 나눈다.
+
+    `originals`가 참이면 원본 파일을 폴더에 두는 데이터셋이다. 조건에 `start`와 `end`가 있고,
+    주지 않은 기간은 `runner.since_last`가 마지막으로 끝낸 수집에 이어서 채운다.
+    """
 
     dataset: Dataset
     title: str
     conditions: tuple[Condition, ...]
     split: Callable[..., list[Piece]]
+    originals: bool = False
 
     @property
     def example(self) -> tuple[Condition, ...]:
@@ -1580,6 +1590,184 @@ _SEC = (
 )
 
 
+# 공시 원본(XBRL)
+
+
+def originals_folder(folder: str | None = None) -> Path:
+    """원본을 두는 폴더. 조건으로 정하지 않았으면 데이터 폴더의 `filings`다."""
+    return default_folder() if folder is None else Path(folder)
+
+
+def _dashed_date(value: str) -> datetime.date:
+    """`YYYY-MM-DD`가 달력에 있는 날짜인지 확인한다."""
+    return _calendar_date(value.replace("-", ""))
+
+
+def _original_dates(start: str | None, end: str | None) -> tuple[datetime.date, datetime.date]:
+    """원본을 받을 기간을 확인한다. 처음과 끝이 모두 있어야 이어받을 때 똑같이 나눌 수 있다."""
+    if start is None or end is None:
+        raise ValueError("원본을 받으려면 start와 end 조건이 모두 필요합니다.")
+    first, last = _dashed_date(start), _dashed_date(end)
+    if last < first:
+        raise ValueError("end는 start보다 앞설 수 없습니다.")
+    return first, last
+
+
+def _opendart_xbrl(
+    start: str | None = None,
+    end: str | None = None,
+    corp_codes: list[str] | None = None,
+    reports: list[str] | None = None,
+    folder: str | None = None,
+) -> list[Piece]:
+    """접수한 날마다 한 조각이다. 회사를 주면 회사마다 한 조각이다."""
+    first, last = _original_dates(start, end)
+    given = {} if reports is None else {"reports": reports}
+
+    def piece(
+        corp_code: str | None, left: datetime.date, right: datetime.date, named: dict[str, object]
+    ) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = opendart.OpenDartClient(key, transport=send, limiter=limiter)
+            listed = client.disclosures(
+                corp_code=corp_code,
+                bgn_de=left.strftime("%Y%m%d"),
+                end_de=right.strftime("%Y%m%d"),
+                pblntf_ty="A",
+            )
+            return opendart_originals(
+                client, FilingStore(originals_folder(folder)), listed, reports
+            )
+
+        return Piece({**named, **given}, fetch)
+
+    if corp_codes is None:
+        days = [first + _ONE_DAY * number for number in range((last - first).days + 1)]
+        return [piece(None, day, day, {"date": day.isoformat()}) for day in days]
+    return [
+        piece(code, first, last, {"corp_code": code, "start": start, "end": end})
+        for code in _unique(corp_codes)
+    ]
+
+
+def _dart_xbrl_taxonomy(sj_divs: list[str] | None = None) -> list[Piece]:
+    """재무제표 구분마다 한 조각이다."""
+
+    def piece(sj_div: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            return opendart.OpenDartClient(key, transport=send, limiter=limiter).xbrl_taxonomy(
+                sj_div
+            )
+
+        return Piece({"sj_div": sj_div}, fetch)
+
+    return [piece(name) for name in _unique(sj_divs or opendart.TAXONOMY_STATEMENTS)]
+
+
+def _sec_xbrl(
+    ciks: list[str],
+    start: str | None = None,
+    end: str | None = None,
+    forms: list[str] | None = None,
+    folder: str | None = None,
+) -> list[Piece]:
+    """회사마다 한 조각이다."""
+    first, last = (day.isoformat() for day in _original_dates(start, end))
+    wanted = list(sec.PERIODIC_FORMS) if forms is None else forms
+    given = {} if forms is None else {"forms": forms}
+
+    def piece(cik: str) -> Piece:
+        def fetch(send: Sender, limiter: RateLimiter, key: str) -> _Rows:
+            client = sec.SecClient(key, transport=send, limiter=limiter)
+            store = FilingStore(originals_folder(folder))
+            return sec_originals(client, store, cik, wanted, first, last)
+
+        return Piece({"cik": cik, "start": first, "end": last, **given}, fetch)
+
+    return [piece(cik) for cik in _unique(map(sec.cik_code, ciks))]
+
+
+_ORIGINAL_KEY = ("company_id", "filing_id")
+_ORIGINAL_START = Condition(
+    "start",
+    "접수한 첫날. 없으면 마지막으로 끝낸 수집에 이어서 받으므로, 처음 모을 때는 준다",
+    "2024-10-31",
+    pattern=_DASHED_DAY,
+    in_example=True,
+)
+_ORIGINAL_END = Condition(
+    "end", "접수한 마지막 날. 없으면 오늘", "2024-11-01", pattern=_DASHED_DAY, in_example=True
+)
+_ORIGINAL_FOLDER = Condition(
+    "folder", "원본을 둘 폴더. 없으면 데이터 폴더의 filings", "~/filings", folder=True
+)
+
+_OPENDART_XBRL = (
+    Collection(
+        Dataset("opendart_xbrl", opendart.SERVICE, _ORIGINAL_KEY),
+        "정기보고서의 재무제표 원본(XBRL) 파일",
+        (
+            _ORIGINAL_START,
+            _ORIGINAL_END,
+            Condition(
+                "corp_codes",
+                "고유번호 8자리(opendart_corp_code에서 찾음). 없으면 모든 회사",
+                ("00126380",),
+                many=True,
+                pattern=_CORP_CODE,
+            ),
+            Condition(
+                "reports",
+                "보고서 종류. 없으면 모두",
+                opendart.PERIODIC_REPORTS[:1],
+                many=True,
+                choices=opendart.PERIODIC_REPORTS,
+            ),
+            _ORIGINAL_FOLDER,
+        ),
+        _opendart_xbrl,
+        originals=True,
+    ),
+    Collection(
+        # 같은 계정이 한 재무제표에 되풀이될 수 있어, 재무제표 구분 하나를 묶음으로 바꾼다.
+        Dataset("opendart_xbrl_taxonomy", opendart.SERVICE, ("sj_div",), unique=False),
+        "XBRL 표준 계정의 이름",
+        (
+            Condition(
+                "sj_divs",
+                "재무제표 구분(BS1 연결 재무상태표 등, OpenDART 개발 가이드에 있음). 없으면 모두",
+                ("BS1",),
+                many=True,
+                pattern=r"[A-Z]+\d",
+                in_example=True,
+            ),
+        ),
+        _dart_xbrl_taxonomy,
+    ),
+)
+_SEC_XBRL = (
+    Collection(
+        Dataset("sec_xbrl", sec.SERVICE, _ORIGINAL_KEY, also=(sec.WWW_SERVICE,)),
+        "미국 공시의 재무제표 원본(XBRL) 파일",
+        (
+            _CIKS,
+            _ORIGINAL_START,
+            _ORIGINAL_END,
+            Condition(
+                "forms",
+                "서식. 수정 보고서(10-K/A 등)도 함께 받는다. 없으면 "
+                + ", ".join(sec.PERIODIC_FORMS),
+                ("10-K",),
+                many=True,
+            ),
+            _ORIGINAL_FOLDER,
+        ),
+        _sec_xbrl,
+        originals=True,
+    ),
+)
+
+
 # 대만 증권거래소
 
 
@@ -1735,8 +1923,10 @@ CATALOG: Mapping[str, Collection] = {
         _KRX,
         _LAW,
         _OPENDART,
+        _OPENDART_XBRL,
         _OPENFISCAL,
         _SEC,
+        _SEC_XBRL,
         _TWSE,
         _WORLDBANK,
     )

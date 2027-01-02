@@ -67,7 +67,8 @@ def _needed(dataset: str) -> dict[str, object]:
 
 
 def _enable(dataset: str) -> None:
-    ConnectionStore().enable(CATALOG[dataset].dataset.connection)
+    for name in CATALOG[dataset].dataset.connections:
+        ConnectionStore().enable(name)
 
 
 def _collect(dataset: str, given: dict[str, object]) -> Loaded:
@@ -92,8 +93,8 @@ def test_the_catalog_covers_every_preset() -> None:
         "krx": len(krx.APIS),
         "law": 6,
         "openfiscal": 6,
-        "opendart": 98,
-        "sec": 4,
+        "opendart": 100,
+        "sec": 5,
         "sec_www": 1,
         "twse": 5,
         "worldbank": 3,

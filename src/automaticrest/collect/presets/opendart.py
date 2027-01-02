@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import calendar
 import io
 import re
 import urllib.parse
@@ -10,8 +11,9 @@ import zipfile
 import zlib
 from collections.abc import Mapping
 from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from automaticrest.collect.client import (
     ApiError,
@@ -42,6 +44,8 @@ STATUS_OK = "000"
 STATUS_NO_DATA = "013"
 STATUS_NO_FILE = "014"
 STATUS_LIMIT_EXCEEDED = "020"
+#: 받은 ZIP이 온전하지 않을 때의 오류 코드.
+INVALID_ZIP = "invalid-zip"
 
 #: 공시검색 한 페이지 최대 건수(문서: `page_count` 1~100).
 MAX_PAGE_COUNT = 100
@@ -65,6 +69,18 @@ INDEX_CODES: dict[str, str] = {
     "M230000": "성장성지표",
     "M240000": "활동성지표",
 }
+#: 정기보고서의 종류. 공시 목록의 보고서명에 이대로 나온다.
+PERIODIC_REPORTS = ("사업보고서", "반기보고서", "분기보고서")
+#: XBRL 표준 계정의 재무제표 구분. 이름이 같은 것은 연결과 개별, 표시 방법이 다르다.
+TAXONOMY_STATEMENTS: dict[str, str] = {
+    **{f"BS{number}": "재무상태표" for number in range(1, 5)},
+    **{f"IS{number}": "별개의 손익계산서" for number in range(1, 5)},
+    **{f"CIS{number}": "포괄손익계산서" for number in range(1, 5)},
+    **{f"DCIS{number}": "단일 포괄손익계산서" for number in range(1, 9)},
+    **{f"CF{number}": "현금흐름표" for number in range(1, 5)},
+    **{f"SCE{number}": "자본변동표" for number in range(1, 3)},
+}
+
 #: 개발 가이드(공시정보·재무정보 상세)의 공통 상태 코드 표.
 STATUS_CODES: dict[str, str] = {
     "000": "정상",
@@ -172,6 +188,7 @@ REPORT_APIS: dict[str, ReportApi] = {
     "stkExtrDecsn": ReportApi("주식교환·이전 결정", "period"),
 }
 
+_XBRL_ENDPOINT = "fnlttXbrl.xml"
 _STATUS_KEYS = frozenset({"status", "message"})
 _CORP_CODE_FIELDS = ("corp_code", "corp_name", "corp_eng_name", "stock_code", "modify_date")
 _NO_FILE_STATUSES = frozenset({STATUS_NO_DATA, STATUS_NO_FILE})
@@ -180,7 +197,7 @@ _YEAR_TEXT = re.compile(r"[0-9]{4}", re.ASCII)
 _DAY_TEXT = re.compile(r"[0-9]{8}", re.ASCII)
 _SJ_DIV = re.compile(r"[A-Z]+[0-9]", re.ASCII)
 _REPORT_NM = re.compile(
-    r"(?:\[[^\[\]]+\]\s*)*(사업보고서|반기보고서|분기보고서)\s*\(([0-9]{4})\.([0-9]{2})\)"
+    rf"((?:\[[^\[\]]+\]\s*)*)({'|'.join(PERIODIC_REPORTS)})\s*\(([0-9]{{4}})\.([0-9]{{2}})\)"
 )
 
 
@@ -361,7 +378,7 @@ class OpenDartClient:
         if not isinstance(reprt_code, str) or reprt_code not in REPORT_CODES:
             raise ValueError(f"보고서 코드는 {', '.join(REPORT_CODES)} 중 하나여야 합니다.")
         with masked_errors(self._api_key.secret):
-            status, body = self._get("fnlttXbrl.xml", {"rcept_no": token, "reprt_code": reprt_code})
+            status, body = self._get(_XBRL_ENDPOINT, {"rcept_no": token, "reprt_code": reprt_code})
             if status == HTTP_OK:
                 if _looks_like_zip(body):
                     _check_xbrl_zip(body)
@@ -422,6 +439,50 @@ class OpenDartClient:
         return payload
 
 
+class PeriodicReport(NamedTuple):
+    """정기보고서의 이름에서 읽은 것 — 종류, 정정 공시인지, 보고 기간의 마지막 날."""
+
+    name: str
+    amended: bool
+    period_end: date
+
+    @property
+    def code(self) -> str:
+        """원본 XBRL을 부를 때 쓰는 보고서 코드.
+
+        분기보고서는 12월 결산으로 보고 고른다. 결산월이 다른 회사면 1분기와 3분기가 바뀔 수
+        있지만, OpenDART는 코드가 틀려도 그 접수번호의 파일을 준다.
+        """
+        if self.name == "사업보고서":
+            return "11011"
+        if self.name == "반기보고서":
+            return "11012"
+        return "11013" if self.period_end.month <= 6 else "11014"
+
+
+def periodic_report(report_nm: object) -> PeriodicReport | None:
+    """공시 목록의 보고서명을 읽는다. 사업·반기·분기보고서가 아니면 `None`이다.
+
+    이름 앞에 `[기재정정]`, `[첨부추가]` 같은 표시가 있으면 정정 공시로 본다. 유동화전문회사나
+    회계법인의 보고서처럼 이름이 비슷한 다른 서류는 받지 않는다.
+    """
+    match = _REPORT_NM.fullmatch(report_nm.strip()) if isinstance(report_nm, str) else None
+    if match is None:
+        return None
+    marks, name, year, month = match.groups()
+    try:
+        last_day = calendar.monthrange(int(year), int(month))[1]
+        return PeriodicReport(name, bool(marks), date(int(year), int(month), last_day))
+    except ValueError:
+        return None
+
+
+def xbrl_url(rcept_no: str, reprt_code: str) -> str:
+    """원본 XBRL을 받는 주소에서 키를 뺀 것."""
+    query = urllib.parse.urlencode({"rcept_no": rcept_no, "reprt_code": reprt_code})
+    return f"{BASE_URL}/{_XBRL_ENDPOINT}?{query}"
+
+
 def report_code(report_nm: str, fiscal_month: str) -> str:
     """정기보고서명과 결산월(`fiscal_month`)로 보고서 코드를 구한다."""
     month_text = fiscal_month.strip() if isinstance(fiscal_month, str) else ""
@@ -433,7 +494,7 @@ def report_code(report_nm: str, fiscal_month: str) -> str:
     match = _REPORT_NM.fullmatch(report_nm.strip()) if isinstance(report_nm, str) else None
     if match is None:
         raise ValueError("보고서명은 정기보고서 이름과 (YYYY.MM) 모양이어야 합니다.")
-    name, year_text, report_month_text = match.groups()
+    _, name, year_text, report_month_text = match.groups()
     month = int(report_month_text)
     if int(year_text) < 1 or not 1 <= month <= 12:
         raise ValueError("보고서명의 연월이 올바르지 않습니다.")
@@ -585,9 +646,9 @@ def _check_xbrl_zip(data: bytes) -> None:
             bad_name = archive.testzip()
     except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, ValueError):
         # 암호가 걸렸거나 압축 방법을 모르는 ZIP이면 RuntimeError나 NotImplementedError가 난다.
-        raise ApiError(SERVICE, "invalid-zip", "XBRL ZIP이 온전하지 않습니다.") from None
+        raise ApiError(SERVICE, INVALID_ZIP, "XBRL ZIP이 온전하지 않습니다.") from None
     if bad_name is not None:
-        raise ApiError(SERVICE, "invalid-zip", "XBRL ZIP이 온전하지 않습니다.")
+        raise ApiError(SERVICE, INVALID_ZIP, "XBRL ZIP이 온전하지 않습니다.")
 
 
 def _zip_xml(data: bytes, *, max_bytes: int) -> bytes:
@@ -597,7 +658,7 @@ def _zip_xml(data: bytes, *, max_bytes: int) -> bytes:
             return _first_xml(archive, max_bytes)
     except (zipfile.BadZipFile, zlib.error, EOFError, OSError, RuntimeError, ValueError):
         # 암호가 걸렸거나 압축 방법을 모르는 ZIP이면 RuntimeError나 NotImplementedError가 난다.
-        raise ApiError(SERVICE, "invalid-zip", "고유번호 ZIP을 열 수 없습니다.") from None
+        raise ApiError(SERVICE, INVALID_ZIP, "고유번호 ZIP을 열 수 없습니다.") from None
 
 
 def _first_xml(archive: zipfile.ZipFile, max_bytes: int) -> bytes:
@@ -607,7 +668,7 @@ def _first_xml(archive: zipfile.ZipFile, max_bytes: int) -> bytes:
             continue
         with archive.open(info) as handle:
             return read_limited(handle, max_bytes)
-    raise ApiError(SERVICE, "invalid-zip", "고유번호 ZIP 안에 XML 파일이 없습니다.")
+    raise ApiError(SERVICE, INVALID_ZIP, "고유번호 ZIP 안에 XML 파일이 없습니다.")
 
 
 def _parse_corp_codes(xml_bytes: bytes) -> list[dict[str, str]]:

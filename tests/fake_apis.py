@@ -296,6 +296,13 @@ def _opendart(path: str, query: Query, note: str) -> bytes:
         return stream.getvalue()
     if endpoint == "company.json":
         return _json({**ok, **corp, "hm_url": note})
+    if endpoint == "list.json" and query.get("pblntf_ty") == "A":
+        return _json(_periodic_reports(corp, query, note))
+    if endpoint == "fnlttXbrl.xml":
+        if query["rcept_no"] != "20241101000001":
+            missing = f"<status>014</status><message>{escape(note)}</message>"
+            return f"<result>{missing}</result>".encode()
+        return _zip("entity00126380_2024-09-30.xbrl", b"<xbrl/>")
     if endpoint == "list.json":
         row = {**corp, "rcept_no": "20240101000001", "report_nm": note}
         return _json({**ok, "page_no": 1, "total_page": 1, "list": [row]})
@@ -314,7 +321,29 @@ def _opendart(path: str, query: Query, note: str) -> bytes:
     )
 
 
-def _sec_www(_path: str, _query: Query, note: str) -> bytes:
+def _periodic_reports(corp: dict[str, str], query: Query, note: str) -> dict[str, Any]:
+    """2024년 11월 1일에 접수한 공시 셋 — 정기보고서가 아닌 서류와, 원본이 없는 정정 공시가 있다."""
+    if not query["bgn_de"] <= "20241101" <= query["end_de"]:
+        return {"status": "013", "message": "조회된 데이타가 없습니다."}
+    names = (
+        "분기보고서 (2024.09)",
+        "[기재정정]사업보고서 (2023.12)",
+        "회계법인사업보고서 (2024.06)",
+    )
+    rows = [
+        {**corp, "corp_name": note, "report_nm": name, "rcept_no": f"2024110100000{number}"}
+        for number, name in enumerate(names, start=1)
+    ]
+    found = [{**row, "rcept_dt": "20241101"} for row in rows]
+    return {"status": "000", "message": "정상", "page_no": 1, "total_page": 1, "list": found}
+
+
+def _sec_www(path: str, _query: Query, note: str) -> bytes:
+    if path.endswith("/index.json"):
+        names = ("aapl-20240928_htm.xml", "aapl-20240928_lab.xml", "aapl-20240928.xsd")
+        return _json({"directory": {"item": [{"name": name} for name in names]}})
+    if path.startswith("/Archives/"):
+        return b"<xbrl/>"
     rows = [[320193, note, "AAPL", "Nasdaq"], [1067983, "BERKSHIRE", "BRK-A", None]]
     return _json({"fields": ["cik", "name", "ticker", "exchange"], "data": rows})
 
@@ -324,7 +353,9 @@ def _sec(path: str, _query: Query, note: str) -> bytes:
         filing = {
             "accessionNumber": ["0000320193-24-000123", "0000320193-24-000081"],
             "filingDate": ["2024-11-01", "2024-08-02"],
+            "reportDate": ["2024-09-28", "2024-06-29"],
             "form": ["10-K", "10-Q"],
+            "isXBRL": [1, 0],
             "primaryDocDescription": [note, note],
         }
         listed = {"recent": filing, "files": []}

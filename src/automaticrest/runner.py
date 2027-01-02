@@ -4,18 +4,24 @@ from __future__ import annotations
 
 import json
 import secrets
-from collections.abc import Callable, Container
-from dataclasses import dataclass
-from datetime import datetime, timezone
+from collections.abc import Callable, Container, Mapping, Sequence
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta, timezone
+from typing import Any
 
 from automaticrest.audit import AuditLog, PieceRef
 from automaticrest.catalog import CATALOG
 from automaticrest.collect.client import CollectError, RateLimiter, mask_secret_in_rows
-from automaticrest.datasets import Piece, Plan
+from automaticrest.datasets import Dataset, Piece, Plan, Sender
 from automaticrest.keys import KeyStore
 from automaticrest.load import DataStore, Loaded, RunRecord
-from automaticrest.outbound import Outbound
+from automaticrest.outbound import JointOutbound, Outbound
 from automaticrest.sending import LiveSending, PieceSender, Sent
+
+#: 마지막으로 끝낸 수집에 이어서 받을 때 겹쳐 보는 날. 원본이 며칠 늦게 올라오는 공시를 다시 본다.
+OVERLAP = timedelta(days=7)
+#: 공시를 접수한 날을 세는 시간대. 한국의 오늘은 미국의 오늘보다 늦지 않으므로 둘 다 이것으로 센다.
+_KOREA = timezone(timedelta(hours=9))
 
 
 class ResumeError(CollectError):
@@ -32,12 +38,66 @@ class RunResult:
 
 @dataclass(frozen=True)
 class Progress:
-    """방금 저장을 마친 조각."""
+    """방금 저장을 마친 조각. `rows`는 그 조각에서 받은 행이다."""
 
     run_id: str
     piece_no: int
     piece_count: int
     loaded: Loaded
+    rows: Sequence[Mapping[str, Any]] = field(default=(), repr=False)
+
+
+def since_last(
+    name: str,
+    given: Mapping[str, object],
+    *,
+    store: DataStore | None = None,
+    today: date | None = None,
+) -> dict[str, object]:
+    """원본을 받는 데이터셋에서, 주지 않은 기간을 채운 조건을 돌려준다.
+
+    `end`는 오늘(한국 시각)이고, `start`는 조건이 같은 수집 가운데 끝까지 마친 것의 마지막 날보다
+    `OVERLAP`만큼 앞이다. 그런 수집이 없으면 어디부터 받을지 알 수 없으므로 `ValueError`를 낸다.
+    다른 데이터셋의 조건은 그대로 돌려준다.
+    """
+    found = CATALOG[name]
+    filled = {key: value for key, value in given.items() if value is not None}
+    if not found.originals:
+        return filled
+    today = datetime.now(_KOREA).date() if today is None else today
+    filled.setdefault("end", today.isoformat())
+    if "start" in filled:
+        return filled
+    # 기간 말고 다른 조건이 틀렸으면 그것부터 알린다.
+    wanted = found.plan({**filled, "start": filled["end"]}).conditions
+    days = [
+        _last_day(record)
+        for record in (DataStore() if store is None else store).finished_runs(name)
+        if _targets(record.conditions) == _targets(wanted)
+    ]
+    if not days:
+        raise ValueError(
+            "이 조건으로 끝까지 모은 적이 없어 어디부터 받을지 알 수 없습니다. --start로 첫날을 "
+            "정하세요. 한 번 끝까지 모으면 다음부터는 주지 않아도 이어서 받습니다."
+        )
+    start = max(days) - OVERLAP
+    filled["start"] = min(start.isoformat(), str(wanted["end"]))
+    return filled
+
+
+def _last_day(record: RunRecord) -> date:
+    """끝난 수집이 공시를 빠짐없이 본 마지막 날. 수집한 날보다 뒤의 공시는 보지 못했다."""
+    seen = datetime.fromisoformat(record.started_at).astimezone(_KOREA).date()
+    return min(seen, date.fromisoformat(record.conditions["end"]))
+
+
+def _targets(conditions: Mapping[str, object]) -> dict[str, object]:
+    """기간을 뺀 조건. 값이 여럿이면 차례와 겹친 것을 가리지 않는다."""
+    return {
+        key: sorted(set(value)) if isinstance(value, list) else value
+        for key, value in conditions.items()
+        if key not in ("start", "end")
+    }
 
 
 def collect(
@@ -171,6 +231,13 @@ def _usable_key(plan: Plan, keys: KeyStore | None) -> str:
     return key
 
 
+def _outlet(dataset: Dataset, piece: PieceRef, audit: AuditLog | None) -> Sender:
+    """조각 하나의 요청이 나갈 출구."""
+    if dataset.also:
+        return JointOutbound(dataset.connections, piece=piece, audit=audit)
+    return Outbound(dataset.connection, piece=piece, audit=audit)
+
+
 def _fetch(
     plan: Plan,
     run_id: str,
@@ -190,7 +257,7 @@ def _fetch(
             if piece_no in done:
                 continue
             ref = PieceRef(plan.dataset.name, run_id, piece_no)
-            send = Outbound(plan.dataset.connection, piece=ref, audit=audit)
+            send = _outlet(plan.dataset, ref, audit)
             started = datetime.now(timezone.utc)
             received = piece.fetch(send, limiter, key)
             loaded = store.load_piece(
@@ -198,7 +265,7 @@ def _fetch(
             )
             total += loaded
             if on_piece is not None:
-                on_piece(Progress(run_id, piece_no, len(plan.pieces), loaded))
+                on_piece(Progress(run_id, piece_no, len(plan.pieces), loaded, received))
             sending.piece_saved()
     except CollectError:
         # 한도에 닿아 멈춘 때에도 그때까지 저장한 조각은 보낸다.

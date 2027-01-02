@@ -9,6 +9,7 @@ import sys
 import time
 import traceback
 import warnings
+from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from datetime import date, datetime
@@ -18,7 +19,7 @@ from types import TracebackType
 from typing import Any
 
 from automaticrest.audit import AuditLog, AuditLogError, AuditRecord
-from automaticrest.catalog import CATALOG, Collection, Condition
+from automaticrest.catalog import CATALOG, Collection, Condition, originals_folder
 from automaticrest.collect.client import (
     ApiError,
     ApiLimitExceeded,
@@ -54,8 +55,9 @@ from automaticrest.load import (
     RunInUseError,
     RunRecord,
 )
+from automaticrest.originals import BROKEN, NO_FILE, SAVED
 from automaticrest.outbound import ConnectionDisabledError
-from automaticrest.runner import Progress, ResumeError, collect, resume
+from automaticrest.runner import Progress, ResumeError, collect, resume, since_last
 from automaticrest.sending import (
     ANSWERED,
     CONFLICT,
@@ -823,7 +825,7 @@ def _dataset_list(args: argparse.Namespace, out: Output, audit: AuditLog) -> int
     found = []
     for name, item in CATALOG.items():
         connection = item.dataset.connection
-        if args.connection in (None, connection):
+        if args.connection is None or args.connection in item.dataset.connections:
             out.line(f"{name:<30}  {connection:<12}  {item.title}")
             found.append({"name": name, "connection": connection, "title": item.title})
     out.result({"datasets": found})
@@ -836,7 +838,8 @@ def _dataset_describe(args: argparse.Namespace, out: Output, audit: AuditLog) ->
     connection = get_connection(found.dataset.connection)
     example = _example(found)
     out.line(f"{found.dataset.name}: {found.title}")
-    out.line(f"연결: {connection.name} ({connection.title}, {connection.host})")
+    for used in map(get_connection, found.dataset.connections):
+        out.line(f"연결: {used.name} ({used.title}, {used.host})")
     if connection.terms:
         out.line(f"이용 조건: {connection.terms}")
     out.line("조건:" if found.conditions else "조건: 없음")
@@ -851,6 +854,7 @@ def _dataset_describe(args: argparse.Namespace, out: Output, audit: AuditLog) ->
             "name": found.dataset.name,
             "title": found.title,
             "connection": connection.name,
+            "connections": list(found.dataset.connections),
             "terms": connection.terms,
             "conditions": [_described(condition) for condition in found.conditions],
             "example": example,
@@ -890,7 +894,9 @@ def _collect(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         for name, value in vars(args).items()
         if name.startswith(prefix)
     }
-    plan = found.plan(given)
+    plan = found.plan(since_last(args.dataset, given))
+    if found.originals:
+        out.note(f"기간: {plan.conditions['start']}부터 {plan.conditions['end']}까지")
     keys = KeyStore(audit=audit)
     _note_expiry(found.dataset.connection, keys, out)
     with _Watch(out, len(plan.pieces)) as watch:
@@ -903,7 +909,8 @@ def _collect(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
             on_send=watch.report_send,
         )
     out.line(f"모았습니다: {found.dataset.name}, {_counts(result.loaded)}")
-    if not result.loaded.received:
+    originals = _originals(found, plan.conditions, watch, out)
+    if not result.loaded.received and not found.originals:
         out.note("받은 행이 없습니다. 조건을 확인하세요. 저장해 둔 행은 그대로 둡니다.")
     out.line(f"수집 번호: {result.run_id}")
     out.result(
@@ -912,9 +919,37 @@ def _collect(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
             "dataset": found.dataset.name,
             "piece_count": len(plan.pieces),
             **asdict(result.loaded),
+            **originals,
         }
     )
     return EXIT_OK
+
+
+def _originals(
+    found: Collection, conditions: Mapping[str, Any], watch: _Watch, out: Output
+) -> dict[str, object]:
+    """원본을 받는 수집이면 받은 공시를 원본의 상태로 나누어 세고, 원본을 둔 폴더를 알린다."""
+    if not found.originals:
+        return {}
+    counts = {status: watch.statuses[status] for status in (SAVED, NO_FILE, BROKEN)}
+    folder = originals_folder(conditions.get("folder"))
+    if any(counts.values()):
+        out.line(
+            f"원본을 둔 공시 {counts[SAVED]:,}건, 원본이 없는 공시 {counts[NO_FILE]:,}건. "
+            f"폴더: {folder}"
+        )
+    else:
+        out.line(
+            "이번에 본 기간에는 해당하는 공시가 없습니다. 날마다 모으면 이런 날도 있습니다. 처음 "
+            "모으는 것이면 조건을 확인하세요."
+        )
+    if counts[BROKEN]:
+        out.note(
+            f"받은 파일이 올바르지 않아 두지 않은 공시가 {counts[BROKEN]:,}건 있습니다. "
+            f"automaticrest data export {found.dataset.name} 명령으로 내보내면 status가 "
+            f"{BROKEN}인 행에 까닭이 있습니다."
+        )
+    return {"folder": str(folder), "originals": counts}
 
 
 class _Watch:
@@ -926,6 +961,8 @@ class _Watch:
         self._piece_count = piece_count
         self._done = done
         self._told: list[str] = []
+        #: 받은 행을 `status` 칸의 값마다 센 것. 원본을 받는 데이터셋에만 그 칸이 있다.
+        self.statuses: Counter[object] = Counter()
 
     def start(self, run_id: str) -> None:
         """시작한 수집의 번호를 적어 둔다."""
@@ -934,6 +971,7 @@ class _Watch:
     def report(self, progress: Progress) -> None:
         """저장을 마친 조각을 알린다."""
         self._done += 1
+        self.statuses.update(row.get("status") for row in progress.rows)
         self._out.note(
             f"{progress.piece_no}/{progress.piece_count} 저장함: {_counts(progress.loaded)}"
         )
@@ -1020,6 +1058,7 @@ def _run_resume(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         out.note(f"이어받습니다: {record.dataset}, 조각 {count}개 가운데 {count - done}개 남음")
         if record.dataset in CATALOG:
             _note_expiry(CATALOG[record.dataset].dataset.connection, keys, out)
+    originals: dict[str, object] = {}
     with _Watch(out, count, done) as watch:
         watch.start(record.run_id)
         result = resume(
@@ -1031,6 +1070,7 @@ def _run_resume(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
         )
     if done != count:
         out.line(f"모았습니다: {record.dataset}, {_counts(result.loaded)}")
+        originals = _originals(CATALOG[record.dataset], record.conditions, watch, out)
         out.line(f"수집 번호: {record.run_id}")
     out.result(
         {
@@ -1039,6 +1079,7 @@ def _run_resume(args: argparse.Namespace, out: Output, audit: AuditLog) -> int:
             "piece_count": count,
             "pieces_skipped": done,
             **asdict(result.loaded),
+            **originals,
         }
     )
     return EXIT_OK

@@ -89,10 +89,10 @@ automaticrest collect ecos_key_statistic
 | [KOSIS](https://kosis.kr) | `kosis` | 국가통계 | `AUTOMATICREST_KOSIS_API_KEY` |
 | [KRX](https://openapi.krx.co.kr) | `krx` | 한국거래소 시세와 지수 등 31종 | `AUTOMATICREST_KRX_AUTH_KEY` |
 | [국가법령정보](https://open.law.go.kr) | `law` | 법령, 판례, 행정규칙, 자치법규, 법령해석례 목록, 법령의 현재 전문 | `AUTOMATICREST_LAW_OC` |
-| [OpenDART](https://opendart.fss.or.kr) | `opendart` | 기업 개황, 공시 목록, 재무제표 | `AUTOMATICREST_OPENDART_API_KEY` |
+| [OpenDART](https://opendart.fss.or.kr) | `opendart` | 기업 개황, 공시 목록, 재무제표, [재무제표 원본 파일](#공시-원본-받기) | `AUTOMATICREST_OPENDART_API_KEY` |
 | [열린재정](https://www.openfiscaldata.go.kr/mo/ko/ds/UOPKODSA01) | `openfiscal` | 재정수입구조, 국세수입, 세부사업 예산, 월별 지출집행, 국가채무, 국유재산 | `AUTOMATICREST_OPENFISCAL_API_KEY` |
-| [미국 SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | `sec` | 미국 회사 정보, 공시 목록, 재무제표의 값(XBRL) | `AUTOMATICREST_SEC_CONTACT`([연락처](#sec에-알리는-연락처)) |
-| [미국 SEC 기업 목록](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) | `sec_www` | 종목 기호가 있는 회사의 이름, 종목 기호, 거래소, CIK 번호 | `sec`과 같음 |
+| [미국 SEC EDGAR](https://www.sec.gov/search-filings/edgar-application-programming-interfaces) | `sec` | 미국 회사 정보, 공시 목록, 재무제표의 값(XBRL), [재무제표 원본 파일](#공시-원본-받기) | `AUTOMATICREST_SEC_CONTACT`([연락처](#sec에-알리는-연락처)) |
+| [미국 SEC 기업 목록](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) | `sec_www` | 종목 기호가 있는 회사의 이름, 종목 기호, 거래소, CIK 번호, 재무제표 원본 파일 | `sec`과 같음 |
 | [대만 증권거래소](https://openapi.twse.com.tw) | `twse` | 대만 상장사 목록, 재무제표, 월 매출, 중대 공시 | 필요 없음 |
 | [세계은행](https://data.worldbank.org) | `worldbank` | 나라별 지표 | 필요 없음 |
 
@@ -175,7 +175,7 @@ SEC의 API에는 키가 없습니다. 대신 SEC는 자동으로 보내는 요�
 automaticrest key set sec
 ```
 
-기업 목록을 받는 `sec_www` 연결도 이 연락처를 함께 씁니다. 한 번만 넣으면 되고, 지우면 둘 다 지워집니다.
+기업 목록과 원본 파일을 받는 `sec_www` 연결도 이 연락처를 함께 씁니다. 한 번만 넣으면 되고, 지우면 둘 다 지워집니다.
 
 ## 요청 한도
 
@@ -260,6 +260,56 @@ automaticrest data export sec_ticker sec_ticker.csv
 * 뉴욕증권거래소와 나스닥뿐 아니라 장외(OTC)에서 거래하는 회사와 외국 회사도 들어 있습니다. 한 회사에 종목 기호가 여럿이면 행도 여럿입니다.
 * SEC는 이 목록을 때때로 고치며, [범위와 정확성은 보장하지 않는다고](https://www.sec.gov/search-filings/edgar-search-assistance/accessing-edgar-data) 합니다. 종목 기호가 없는 회사는 [EDGAR의 회사 검색](https://www.sec.gov/search-filings)에서 찾습니다.
 * 다시 모으면 바뀐 이름과 종목 기호를 새것으로 바꿉니다. SEC의 목록에서 빠진 회사는 지우지 않고 남겨 둡니다.
+
+### 공시 원본 받기
+
+`opendart_xbrl`과 `sec_xbrl`은 한국과 미국의 정기보고서를 찾아 재무제표의 원본(XBRL) 파일을 폴더에 둡니다. 이미 받은 공시는 다시 받지 않습니다. 파일을 열어 값을 꺼내지는 않습니다.
+
+```bash
+automaticrest connection enable opendart
+automaticrest collect opendart_xbrl --start 2026-12-01 --folder ~/filings
+
+automaticrest connection enable sec
+automaticrest connection enable sec_www
+automaticrest collect sec_xbrl --ciks 320193 789019 --start 2026-01-01 --folder ~/filings
+```
+
+* 처음에는 `--start`로 접수한 첫날을 정합니다. 한 번 끝까지 모으면 다음부터는 `--start`를 빼고 같은 명령을 실행합니다. 마지막으로 끝낸 수집의 마지막 날보다 7일 앞부터 오늘까지의 공시를 다시 보고, 없는 원본만 받습니다. 회사, 서식, 폴더 가운데 하나라도 바꾸면 처음 모으는 것으로 보고 `--start`를 달라고 합니다.
+* 새 공시가 없는 날은 오류가 아닙니다.
+* `opendart_xbrl`은 모든 회사의 사업보고서, 반기보고서, 분기보고서를 받습니다. `--corp-codes`로 회사를, `--reports`로 종류를 고릅니다. 마감일에는 하루에 2,000건이 넘게 접수되고 한 해에 10,000건이 넘어서, 모두 받으면 오래 걸리고 [하루 한도](#요청-한도)에 닿을 수 있습니다. 멈추면 [이어받습니다](#끊긴-수집-이어받기). 그때도 이미 받은 원본은 다시 받지 않습니다.
+* `sec_xbrl`은 `--ciks`로 준 회사의 10-K, 10-KT, 10-Q, 10-QT, 20-F, 40-F를 받습니다. `--forms`로 서식을 고릅니다. 10-K/A 같은 수정 보고서도 늘 함께 받습니다.
+* 정정 공시는 접수번호가 새로 나오므로 새 파일로 들어옵니다. 한번 둔 파일은 고치거나 지우지 않습니다.
+* `--folder`를 주지 않으면 [설정 폴더](#설정-폴더)의 `data/filings`에 둡니다.
+
+공시마다 ZIP 하나와 JSON 하나가 생기고, 이름은 접수번호입니다. 폴더 이름은 한국이 고유번호 8자리, 미국이 CIK 10자리입니다.
+
+```text
+filings/opendart/00126380/20250311001085.json
+filings/opendart/00126380/20250311001085.zip
+filings/sec/0000320193/0000320193-24-000123.json
+filings/sec/0000320193/0000320193-24-000123.zip
+```
+
+* JSON을 먼저 쓰고 ZIP을 마지막에 둡니다. 그래서 ZIP이 보이면 다 받은 것입니다.
+* 한국은 OpenDART가 준 ZIP 그대로입니다. 미국은 값이 든 XML과 계정 이름이 든 XML(없으면 XSD)을 ZIP 하나로 묶습니다.
+
+| JSON의 칸 | 뜻 |
+| -- | -- |
+| `format` | 이 모양의 판. 지금은 1 |
+| `source` | `opendart` 또는 `sec` |
+| `filing_id` | 접수번호 |
+| `company_id`, `company_name` | 회사의 번호(폴더 이름과 같음)와 이름 |
+| `report` | 보고서 종류(`사업보고서`, `10-K` 등). 정정 표시는 뺀 것 |
+| `amended` | 정정 공시인지. 한국은 보고서 이름 앞에 `[기재정정]`, `[첨부추가]` 같은 표시가 있는 것, 미국은 서식 끝에 `/A`가 있는 것 |
+| `period_end` | 보고 기간의 마지막 날. 한국은 보고서 이름에 있는 달의 마지막 날 |
+| `filed_at` | 접수한 날 |
+| `received_at` | 받은 시각(UTC) |
+| `source_urls` | 받은 주소. API 키는 뺀 것 |
+| `zip_bytes`, `zip_sha256` | ZIP의 크기와 해시 |
+
+찾은 공시는 저장소의 표에도 한 행씩 들어가고, `data show`와 `data export`로 봅니다. `status`가 `saved`면 원본이 폴더에 있고 `file`이 그 자리입니다. `no_file`은 서비스에 원본이 없는 공시입니다. 늦게 올라올 수 있어 7일 동안은 다시 봅니다. `broken`은 받은 파일이 올바르지 않아 두지 않은 공시이고, 까닭은 `message`에 있습니다. 더 앞의 공시를 다시 보려면 `--start`를 줍니다.
+
+`opendart_xbrl_taxonomy`는 OpenDART가 알려 주는 XBRL 표준 계정의 ID와 한글·영문 이름을 재무제표 구분마다 표로 받습니다.
 
 ### 일본 공시
 
@@ -358,6 +408,7 @@ AutomaticREST에는 예약 실행 기능이 없습니다. 운영체제에 있는
   0 3 * * * /home/계정/.local/bin/automaticrest collect worldbank_data --indicators SP.POP.TOTL --countries KOR --date 2015:2024
   ```
 
+* [공시 원본](#공시-원본-받기)은 `--start`를 빼고 예약합니다. 예를 들어 `collect opendart_xbrl --folder /Users/계정/filings`를 매일 돌리면 새 공시의 원본만 받습니다. 먼저 같은 명령에 `--start`를 더해 직접 한 번 끝까지 모아 둡니다.
 * 연결은 미리 켜 두어야 합니다. 꺼져 있으면 요청을 보내지 않고 종료 코드 3으로 끝납니다.
 * 컴퓨터가 꺼져 있으면 그날은 건너뜁니다. `automaticrest run show`로 마지막 수집을 확인하고, 빠졌으면 명령을 직접 실행합니다.
 
@@ -461,6 +512,8 @@ print(result.loaded)
 
 DataStore().export_csv(population.dataset, Path("out/population.csv"))
 ```
+
+[공시 원본](#공시-원본-받기)에서 주지 않은 기간은 `automaticrest` 명령만 저절로 채웁니다. 파이썬에서는 `automaticrest.runner`의 `since_last("opendart_xbrl", 조건)`이 돌려준 조건을 `plan()`에 넘깁니다.
 
 끊긴 수집은 `automaticrest.runner`의 `resume(run_id)`으로 이어받습니다. `collect()`의 `on_start`에 함수를 주면 시작할 때 수집 번호를 받고, `on_send`에 함수를 주면 [데이터베이스로 보낸](#데이터베이스로-보내기) 결과를 받습니다. 지금 다른 곳에서 돌고 있는 수집이면 `RunInUseError`(`automaticrest.load`)가 납니다. 한도에 닿으면 `RequestLimitReached`(`automaticrest.limits`)가 나고, `retry_at`에 다시 할 수 있는 시각이 있습니다.
 

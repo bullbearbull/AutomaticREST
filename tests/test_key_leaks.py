@@ -200,7 +200,9 @@ def test_nothing_keeps_the_key_after_collecting(
 ) -> None:
     key = KEYS[name]
     assert _set_key(monkeypatch, name, key) == 0
-    ConnectionStore().enable(name)
+    for dataset in _datasets(name):
+        for used in CATALOG[dataset].dataset.connections:
+            ConnectionStore().enable(used)
     capsys.readouterr()
     _end(apis, ending)
     for dataset in _datasets(name):

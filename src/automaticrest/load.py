@@ -273,6 +273,10 @@ class DataStore:
         """번호로 수집을 찾는다."""
         return next(iter(self._runs("r.run_id = ?", (run_id,), 1)), None)
 
+    def finished_runs(self, dataset: str) -> list[RunRecord]:
+        """데이터셋의 끝까지 마친 수집을 마지막에 시작한 것부터 모두 돌려준다."""
+        return self._runs("r.dataset = ? AND COUNT(p.piece_no) = r.piece_count", (dataset,), -1)
+
     def last_unfinished(self) -> RunRecord | None:
         """끝나지 않고 멈춘 수집 가운데 마지막에 시작한 것. 지금 돌고 있는 수집은 뺀다."""
         found = self._runs("COUNT(p.piece_no) < r.piece_count", (), -1)

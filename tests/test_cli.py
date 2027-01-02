@@ -530,7 +530,8 @@ def test_the_example_of_a_description_can_be_run(
     found = _json(capsys)
     connection = CONNECTIONS[found["connection"]]
     assert found["terms"] == connection.terms
-    ConnectionStore().enable(connection.name)
+    for name in found["connections"]:
+        ConnectionStore().enable(name)
     if connection.key_env is not None:
         KeyStore().save(connection.name, CONTACT if connection.key_label == "연락처" else KEY)
     assert main(shlex.split(found["example"])[1:]) == 0
